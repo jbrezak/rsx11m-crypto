@@ -1,0 +1,151 @@
+;======================================================================
+; TSTSKP -- SHAKE absorb/finalize/squeeze target timing.
+;======================================================================
+
+        .TITLE  TSTSKP - SHAKE performance
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, PUSH, POP, RETURN
+
+SKCNT   = 100.
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+        .INCLUDE /shakevec.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CTX:    .BLKB   KCKCSZ
+OUT:    .BLKB   200.
+OUTLEN: .BLKW   1
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TPS:    .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4>
+        MOV     #32.,OUTLEN
+        MOV     #SKCNT,R3
+        DIR$    #GTIMB
+10$:
+        MOV     #168.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        JSR     PC,SKHASH
+        SOB     R3,10$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SK128 e32 x100 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #200.,OUTLEN
+        MOV     #SKCNT,R3
+        DIR$    #GTIMB
+20$:
+        MOV     #168.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        JSR     PC,SKHASH
+        SOB     R3,20$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SK128 e200 x100 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #32.,OUTLEN
+        MOV     #SKCNT,R3
+        DIR$    #GTIMB
+30$:
+        MOV     #136.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        JSR     PC,SKHASH
+        SOB     R3,30$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SK256 e32 x100 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #200.,OUTLEN
+        MOV     #SKCNT,R3
+        DIR$    #GTIMB
+40$:
+        MOV     #136.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        JSR     PC,SKHASH
+        SOB     R3,40$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SK256 e200 x100 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #32.,OUTLEN
+        MOV     #SKCNT,R3
+        DIR$    #GTIMB
+50$:
+        MOV     #168.,R0
+        MOV     #SK200,R1
+        MOV     #200.,R2
+        JSR     PC,SKHASH
+        SOB     R3,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SK128 m200 x100 %P.%P %D">,<R1,R0,TPS>
+        .MSG    <"Result: ALL TESTS PASSED">
+        POP     <R4,R3>
+        EXIT$S
+
+; SKHASH: one complete SHAKE operation; rate/input/count in R0-R2.
+        .ENABL  LSB
+SKHASH:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,R3
+        MOV     #CTX,R0
+        MOV     R5,R1
+        JSR     PC,SHKINI
+        MOV     #CTX,R0
+        MOV     R4,R1
+        MOV     R3,R2
+        JSR     PC,SHKABS
+        MOV     #CTX,R0
+        JSR     PC,SHKFIN
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     OUTLEN,R2
+        JSR     PC,SHKSQZ
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; Return elapsed GTIM$ ticks in R1:R0 and retain tick rate in TPS.
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+        MOV     TMEND+G.TICP,TPS
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

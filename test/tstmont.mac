@@ -1,0 +1,369 @@
+;======================================================================
+;  TSTMONT.MAC TSTMONT
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTMONT test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTMONT
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTMONT - Curve25519 DIFFAD/DBLPT Micro Tests
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+LDA1:   .ASCIZ  /DIFFAD case1/
+        .EVEN
+LDB1:   .ASCIZ  /DBLPT case1/
+        .EVEN
+LDA2:   .ASCIZ  /DIFFAD case2/
+        .EVEN
+LDB2:   .ASCIZ  /DBLPT case2/
+        .EVEN
+LDA3:   .ASCIZ  /DIFFAD case3 t253/
+        .EVEN
+
+; Case 1: ladder-like small values
+; X1=9, X2=1, Z2=0, X3=9, Z3=1
+; Expected:
+;   DIFFAD -> X5=324, Z5=36
+;   DBLPT(9,1) -> X4=6400, Z4=157681440
+C1X1:   .WORD   9.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1X2:   .WORD   1.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1Z2:   .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1X3:   .WORD   9.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1Z3:   .WORD   1.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1X5E:  .WORD   324.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1Z5E:  .WORD   36.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1DX2:  .WORD   9.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1DZ2:  .WORD   1.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1X4E:  .WORD   6400.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C1Z4E:  .WORD   1824.,2406.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+; Case 3: exact t=253 ladder-state DIFFAD check
+C3X1:   .WORD   9.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3X2:   .WORD   324.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3Z2:   .WORD   36.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3X3:   .WORD   6400.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3Z3:   .WORD   1824.,2406.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3X5E:  .WORD   0.,18865.,5233.,64366.
+        .WORD   6.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+C3Z5E:  .WORD   0.,9737.,8857.,43318.
+        .WORD   5093.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+; Case 2: carry-heavy values
+C2X1:   .WORD   48042.,56780.,65518.,4352.
+        .WORD   13090.,21828.,30566.,39304.
+        .WORD   48042.,56780.,65518.,256.
+        .WORD   770.,1284.,1798.,2312.
+C2X2:   .WORD   65280.,56814.,48076.,39338.
+        .WORD   30600.,21862.,13124.,4386.
+        .WORD   65280.,56814.,48076.,39338.
+        .WORD   30600.,21862.,13124.,4386.
+C2Z2:   .WORD   7968.,7454.,6940.,6426.
+        .WORD   5912.,5398.,4884.,4370.
+        .WORD   3856.,3342.,2828.,2314.
+        .WORD   1800.,1286.,772.,258.
+C2X3:   .WORD   9029.,1.,0.,0.
+        .WORD   0.,0.,0.,65520.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,32767.
+C2Z3:   .WORD   3856.,3342.,2828.,2314.
+        .WORD   1800.,1286.,772.,258.
+        .WORD   256.,770.,1284.,1798.
+        .WORD   2312.,2826.,3340.,3854.
+C2X5E:  .WORD   26807.,31423.,6754.,34756.
+        .WORD   27058.,39829.,1514.,30373.
+        .WORD   60648.,2953.,44357.,17389.
+        .WORD   57535.,32266.,6927.,13883.
+C2Z5E:  .WORD   30793.,13818.,30612.,57734.
+        .WORD   37012.,40482.,48819.,8468.
+        .WORD   46488.,25004.,35262.,4708.
+        .WORD   10470.,61715.,60288.,30956.
+C2X4E:  .WORD   35054.,13324.,11151.,63985.
+        .WORD   5989.,17978.,53594.,55290.
+        .WORD   61636.,36491.,14233.,61934.
+        .WORD   37213.,25848.,41431.,29381.
+C2Z4E:  .WORD   27289.,42346.,38613.,29071.
+        .WORD   15142.,10459.,9406.,10256.
+        .WORD   21295.,18803.,32432.,37151.
+        .WORD   58843.,8308.,10763.,30953.
+
+        .PSECT  DATA,D,RW
+        .EVEN
+OUTA:   .BLKW   16.
+OUTB:   .BLKW   16.
+SAVSP:  .BLKW   1.
+FWORK:  .BLKB   FLDWSZ
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+        ; DIFFAD case 1
+        MOV     #OUTA,-(SP)             ; X5 out
+        MOV     #OUTB,-(SP)             ; Z5 out
+        MOV     #C1X2,R1
+        MOV     #C1Z2,R2
+        MOV     #C1X3,R3
+        MOV     #C1Z3,R4
+        MOV     #C1X1,R5
+        MOV     #FWORK,R0
+        JSR     PC,DIFFAD
+        ADD     #4.,SP
+
+        MOV     OUTA,R1
+        MOV     OUTB,R2
+        MOV     C1X5E,R3
+        MOV     C1Z5E,R4
+        .MSG    <"INFO: DAD1 X5=%P Z5=%P EX=%P EZ=%P">,<R1,R2,R3,R4>
+
+        MOV     #OUTA,R1
+        MOV     #C1X5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     10$
+        MOV     #LDA1,R0
+        JMP     FAIL
+10$:    MOV     #OUTB,R1
+        MOV     #C1Z5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     15$
+        MOV     #LDA1,R0
+        JMP     FAIL
+
+        ; DBLPT case 1
+15$:    MOV     SP,SAVSP
+        MOV     #OUTA,-(SP)             ; X4 out
+        MOV     #OUTB,-(SP)             ; Z4 out
+        MOV     #C1DX2,R1
+        MOV     #C1DZ2,R2
+        MOV     #FWORK,R0
+        JSR     PC,DBLPT
+        ADD     #4.,SP
+        CMP     SP,SAVSP
+        BEQ     20$
+        .MSG    <"INFO: SP mismatch after C25DBL1">
+        MOV     #LDB1,R0
+        JMP     FAIL
+20$:
+
+        MOV     OUTA,R1
+        MOV     OUTB,R2
+        MOV     C1X4E,R3
+        MOV     C1Z4E,R4
+        .MSG    <"INFO: DBL1 X4=%P Z4=%P EX=%P EZ=%P">,<R1,R2,R3,R4>
+        MOV     OUTB+2.,R1
+        MOV     C1Z4E+2.,R2
+        .MSG    <"INFO: DBL1 Z4[1]=%P EZ[1]=%P">,<R1,R2>
+
+        MOV     #OUTA,R1
+        MOV     #C1X4E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     25$
+        MOV     #LDB1,R0
+        JMP     FAIL
+25$:    MOV     #OUTB,R1
+        MOV     #C1Z4E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     30$
+        MOV     #LDB1,R0
+        JMP     FAIL
+
+        ; DIFFAD case 3 (t=253 reference)
+30$:    MOV     SP,SAVSP
+        MOV     #OUTA,-(SP)             ; X5 out
+        MOV     #OUTB,-(SP)             ; Z5 out
+        MOV     #C3X2,R1
+        MOV     #C3Z2,R2
+        MOV     #C3X3,R3
+        MOV     #C3Z3,R4
+        MOV     #C3X1,R5
+        MOV     #FWORK,R0
+        JSR     PC,DIFFAD
+        ADD     #4.,SP
+        CMP     SP,SAVSP
+        BEQ     35$
+        .MSG    <"INFO: SP mismatch after C25DAD3">
+        MOV     #LDA3,R0
+        JMP     FAIL
+35$:    .MSG    <"INFO: after C25DAD3">
+
+        MOV     #OUTA,R1
+        MOV     #C3X5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     40$
+        MOV     OUTA,R1
+        MOV     OUTA+2.,R2
+        MOV     OUTA+16.,R3
+        MOV     OUTA+30.,R4
+        .MSG    <"INFO: DAD3 X5 got=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     C3X5E,R1
+        MOV     C3X5E+2.,R2
+        MOV     C3X5E+16.,R3
+        MOV     C3X5E+30.,R4
+        .MSG    <"INFO: DAD3 X5 exp=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #LDA3,R0
+        JMP     FAIL
+40$:    MOV     #OUTB,R1
+        MOV     #C3Z5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     45$
+        MOV     OUTB,R1
+        MOV     OUTB+2.,R2
+        MOV     OUTB+16.,R3
+        MOV     OUTB+30.,R4
+        .MSG    <"INFO: DAD3 Z5 got=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     C3Z5E,R1
+        MOV     C3Z5E+2.,R2
+        MOV     C3Z5E+16.,R3
+        MOV     C3Z5E+30.,R4
+        .MSG    <"INFO: DAD3 Z5 exp=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #LDA3,R0
+        JMP     FAIL
+
+        ; DIFFAD case 2
+45$:    MOV     SP,SAVSP
+        MOV     #OUTA,-(SP)             ; X5 out
+        MOV     #OUTB,-(SP)             ; Z5 out
+        MOV     #C2X2,R1
+        MOV     #C2Z2,R2
+        MOV     #C2X3,R3
+        MOV     #C2Z3,R4
+        MOV     #C2X1,R5
+        MOV     #FWORK,R0
+        JSR     PC,DIFFAD
+        ADD     #4.,SP
+        CMP     SP,SAVSP
+        BEQ     50$
+        .MSG    <"INFO: SP mismatch after C25DAD2">
+        MOV     #LDA2,R0
+        JMP     FAIL
+50$:
+        .MSG    <"INFO: after C25DAD2">
+
+        MOV     OUTA,R1
+        MOV     OUTB,R2
+        MOV     C2X5E,R3
+        MOV     C2Z5E,R4
+        .MSG    <"INFO: DAD2 X5=%P Z5=%P EX=%P EZ=%P">,<R1,R2,R3,R4>
+
+        MOV     #OUTA,R1
+        MOV     #C2X5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     55$
+        MOV     #LDA2,R0
+        JMP     FAIL
+55$:    MOV     #OUTB,R1
+        MOV     #C2Z5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     60$
+        MOV     #LDA2,R0
+        JMP     FAIL
+
+        ; DBLPT case 2
+60$:    MOV     #OUTA,-(SP)             ; X4 out
+        MOV     #OUTB,-(SP)             ; Z4 out
+        MOV     #C2X2,R1
+        MOV     #C2Z2,R2
+        MOV     #FWORK,R0
+        JSR     PC,DBLPT
+        ADD     #4.,SP
+
+        MOV     OUTA,R1
+        MOV     OUTB,R2
+        MOV     C2X4E,R3
+        MOV     C2Z4E,R4
+        .MSG    <"INFO: DBL2 X4=%P Z4=%P EX=%P EZ=%P">,<R1,R2,R3,R4>
+
+        MOV     #OUTA,R1
+        MOV     #C2X4E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     65$
+        MOV     #LDB2,R0
+        JMP     FAIL
+65$:    MOV     #OUTB,R1
+        MOV     #C2Z4E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     70$
+        MOV     #LDB2,R0
+        JMP     FAIL
+
+70$:    .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"INFO: %I">,R0
+        .MSG    <"FAIL">
+        EXIT$S
+
+        .END    START

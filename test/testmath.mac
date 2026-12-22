@@ -1,0 +1,188 @@
+;======================================================================
+;  TESTMATH.MAC MATHTEST
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements MATHTEST test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   MATHTEST
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  MATHTEST - Arithmetic and big-int function tests
+	.IDENT	/V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  EXIT$S, RETURN
+
+        .PSECT  CODE,I,RO
+
+.MACRO CHKHEX LAB,BUF,NDIG,EXP
+        MOV     #BUF,R0
+        MOV     #HEXBUF,R1
+        MOV     #NDIG,R2
+        JSR     PC,HEXENC
+        MOV     #LAB,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        JSR     PC,VERIFY
+.ENDM
+
+        .ENABL  LSB
+MAIN::
+; -------------------------
+; $MULL (R0 * R2 -> R0:R1)
+; 300 * (-2) = -600 = 0xFFFFFDA8
+; -------------------------
+        MOV     #300.,R0
+        MOV     #-2.,R2
+        JSR     PC,$MULL
+        MOV     R0,MULLR
+        MOV     R1,MULLR+2
+        CHKHEX  LABMUL,MULLR,8.,EXPMUL
+
+; -------------------------
+; $ADDX (64-bit add)
+; 0x0000_0000_0000_FFFF + 1 = 0x0000_0000_0001_0000
+; -------------------------
+        MOV     #ADST,R0
+        MOV     #ASRC,R1
+        MOV     #4.,R2
+        JSR     PC,$ADDX
+        CHKHEX  LABADX,ADST,16.,EXPADX
+        CHKHEX  LABADZ,$ZEROX,4.,EXPNZ2
+
+; -------------------------
+; $SUBX (64-bit subtract with borrow propagation)
+; 0x0000_0000_0001_0000 - 1 = 0x0000_0000_0000_FFFF
+; -------------------------
+        MOV     #SDST,R0
+        MOV     #SSRC,R1
+        MOV     #4.,R2
+        JSR     PC,$SUBX
+        CHKHEX  LABSBX,SDST,16.,EXPSBX
+        CHKHEX  LABSBZ,$ZEROX,4.,EXPNZ2
+
+; -------------------------
+; $MULX (32-bit multiply)
+; 3 * 4 = 12
+; -------------------------
+        MOV     #MXA,R0
+        MOV     #MXB,R1
+        MOV     #2.,R2
+        MOV     #MXD,R3
+        JSR     PC,$MULX
+        CHKHEX  LABMLX,MXD,8.,EXPMLX
+
+; -------------------------
+; $ROLX / $RORX (32-bit shifts)
+; [0x8001,0x0000] << 1 => [0x0002,0x0001]
+; then >> 1 => [0x8001,0x0000]
+; -------------------------
+        CLC
+        MOV     #RXV,R1
+        MOV     #2.,R2
+        JSR     PC,$ROLX
+        CHKHEX  LABRLX,RXV,8.,EXPRLX
+
+        CLC
+        MOV     #RXV,R1
+        MOV     #2.,R2
+        JSR     PC,$RORX
+        CHKHEX  LABRRX,RXV,8.,EXPRRX
+
+; -------------------------
+; $CMPX
+; First > Second => $ZEROX = 1
+; Equal => $ZEROX = 0
+; -------------------------
+        MOV     #CMPB,R0               ; second arg
+        MOV     #CMPA,R1               ; first arg
+        MOV     #2.,R2
+        JSR     PC,$CMPX
+        CHKHEX  LABCMG,$ZEROX,4.,EXPNZ1
+
+        MOV     #CMPA,R0
+        MOV     #CMPA,R1
+        MOV     #2.,R2
+        JSR     PC,$CMPX
+        CHKHEX  LABCME,$ZEROX,4.,EXPZ0
+
+; -------------------------
+; $DIVX
+; 100 / 7 => q=14, r=2
+; -------------------------
+        MOV     #DVDN,R0
+        MOV     #DVSR,R1
+        MOV     #2.,R2
+        MOV     #DVQ,R3
+        MOV     #DVR,R4
+        JSR     PC,$DIVX
+        CHKHEX  LABDVQ,DVQ,8.,EXPDVQ
+        CHKHEX  LABDVR,DVR,8.,EXPDVR
+
+        EXIT$S
+
+        .PSECT  DATA,D,RW
+        .EVEN
+
+MULLR:  .BLKW   2
+
+ADST:   .WORD   177777,0,0,0
+ASRC:   .WORD   1,0,0,0
+
+SDST:   .WORD   0,1,0,0
+SSRC:   .WORD   1,0,0,0
+
+MXA:    .WORD   3,0
+MXB:    .WORD   4,0
+MXD:    .BLKW   2
+
+RXV:    .WORD   ^X8001,0
+
+CMPA:   .WORD   2,0
+CMPB:   .WORD   1,0
+
+DVDN:   .WORD   100.,0
+DVSR:   .WORD   7.,0
+DVQ:    .BLKW   2
+DVR:    .BLKW   2
+
+HEXBUF: .BLKB   65.
+
+        .EVEN
+
+LABMUL: .ASCIZ /MULL 300 * -2/
+EXPMUL: .ASCIZ /FDFFA8FD/
+
+LABADX: .ASCIZ /ADDX 64-bit carry/
+EXPADX: .ASCIZ /0000010000000000/
+LABADZ: .ASCIZ /ADDX $ZEROX/
+
+LABSBX: .ASCIZ /SUBX 64-bit borrow/
+EXPSBX: .ASCIZ /FFFF000000000000/
+LABSBZ: .ASCIZ /SUBX $ZEROX/
+
+LABMLX: .ASCIZ /MULX 3*4/
+EXPMLX: .ASCIZ /0C000000/
+
+LABRLX: .ASCIZ /ROLX 32-bit/
+EXPRLX: .ASCIZ /02000100/
+LABRRX: .ASCIZ /RORX 32-bit/
+EXPRRX: .ASCIZ /01800000/
+
+LABCMG: .ASCIZ /CMPX greater/
+LABCME: .ASCIZ /CMPX equal/
+
+LABDVQ: .ASCIZ /DIVX quotient/
+EXPDVQ:  .ASCIZ /0E000000/
+LABDVR: .ASCIZ /DIVX remainder/
+EXPDVR:  .ASCIZ /02000000/
+
+EXPNZ1:  .ASCIZ /0180/
+EXPNZ2:  .ASCIZ /0100/
+EXPZ0:   .ASCIZ /0000/
+
+        .END    MAIN

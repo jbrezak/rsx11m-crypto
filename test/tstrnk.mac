@@ -1,0 +1,318 @@
+;======================================================================
+;  TSTRNK.MAC TSTRNK
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Known-answer test of RNGET: fast key erasure, erasure of delivered
+;  output, and reseeding.  This module supplies its own RNMIX so that
+;  the seeds are known and a failed read can be forced.  Expected
+;  values come from tools/rngcore_model.py.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTRNK
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTRNK - RNGET known-answer test
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXST$S, RETURN, PUSH, POP
+
+LUN     =4
+EFN     =3
+C20IDX  =48.                    ; RNG context index byte
+ENTROF  =112.                   ; RNG context seed offset
+FILL    =252                    ; output sentinel
+MARK    =123456                 ; R5 sentinel
+CHUNK   =251.                   ; odd size, to cross block boundaries
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CTX:    .BLKB   RNGCSZ
+OUT:    .BLKB   256.
+LEFT:   .BLKW   1               ; bytes still to be discarded
+CALLS:  .BLKW   1               ; RNMIX calls
+SVAL:   .BLKW   1               ; first byte of the next seed
+SFAIL:  .BLKW   1               ; nonzero: RNMIX fails
+SLUN:   .BLKW   1               ; arguments of the last RNMIX call
+SEFN:   .BLKW   1
+
+        .PSECT  RODATA,D,RO
+V1:
+        .BYTE   017,152,347,174,115,311,013,061
+        .BYTE   007,072,243,032,224,311,276,211
+        .BYTE   173,211,246,160,052,246,301,311
+        .BYTE   203,261,253,042,121,147,141,040
+        .BYTE   014,034,230,035,115,144,144,066
+        .BYTE   063,147,016,223,215,104,005,035
+        .BYTE   224,027,145,112,304,263,360,225
+        .BYTE   321,032,363,354,230,370,164,131
+        .BYTE   004,000,016,103,136,121,131,176
+        .BYTE   262,245,306,356,102,272,013,310
+V2:
+        .BYTE   227,062,233,336,112,351,304,066
+        .BYTE   114,221,264,323,130,233,022,225
+        .BYTE   043,040,372,162,351,006,143,010
+        .BYTE   120,225,203,356,031,030,060,024
+V3:
+        .BYTE   066,355,363,022,126,042,027,040
+        .BYTE   252,003,144,253,204,360,231,246
+        .BYTE   124,135,221,005,200,005,347,366
+        .BYTE   000,022,043,013,146,171,254,101
+V4:
+        .BYTE   351,302,007,022,355,356,144,146
+        .BYTE   325,026,221,375,335,327,132,302
+        .BYTE   037,231,263,115,145,240,070,171
+        .BYTE   033,231,212,115,234,300,275,116
+V5:
+        .BYTE   165,024,331,323,063,263,274,130
+        .BYTE   167,042,256,370,375,371,140,321
+        .BYTE   331,244,005,031,076,171,152,005
+        .BYTE   350,230,071,231,332,301,106,147
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        ; --- an unseeded context must fail when the read fails ---
+        MOV     #OUT,R0
+        MOV     #32.,R1
+10$:    MOVB    #FILL,(R0)+
+        SOB     R1,10$
+        MOV     #1,SFAIL
+        MOV     #32.,R2
+        CALL    GET
+        BCC     80$
+        TSTB    CTX+C20IDX
+        BNE     80$
+        MOV     #OUT,R0
+        MOV     #32.,R1
+20$:    CMPB    #FILL,(R0)+
+        BNE     80$
+        SOB     R1,20$
+        .MSG    <"TSTRNK: unseeded context refused: PASS">
+
+        ; --- first seed; 80 bytes in two calls ---
+        CLR     SFAIL
+        CLR     CALLS
+        MOV     #1,SVAL
+        MOV     #1,R2
+        MOV     #OUT,R1
+        CALL    GETAT
+        BCS     80$
+        MOV     #79.,R2
+        MOV     #OUT+1,R1
+        CALL    GETAT
+        BCS     80$
+        MOV     #V1,R0
+        MOV     #80.,R1
+        CALL    CHECK
+        BCS     80$
+        CALL    CHKERA
+        BCS     80$
+        .MSG    <"TSTRNK: seeded output and erasure: PASS">
+        BR      30$
+80$:    JMP     FAILED
+
+        ; --- the rest of the first 4 KB needs no second read ---
+30$:    MOV     #4096.-80.-32.,R2
+        CALL    SKIP
+        BCS     80$
+        MOV     #32.,R2
+        CALL    GET
+        BCS     80$
+        MOV     #V2,R0
+        MOV     #32.,R1
+        CALL    CHECK
+        BCS     80$
+        CMP     #1,CALLS
+        BNE     80$
+        .MSG    <"TSTRNK: 4 KB from one seed: PASS">
+
+        ; --- reseed ---
+        MOV     #101.,SVAL
+        MOV     #32.,R2
+        CALL    GET
+        BCS     80$
+        CMP     #2,CALLS
+        BNE     80$
+        CMP     #LUN,SLUN
+        BNE     80$
+        CMP     #EFN,SEFN
+        BNE     80$
+        MOV     #V3,R0
+        MOV     #32.,R1
+        CALL    CHECK
+        BCS     80$
+        CALL    CHKERA
+        BCS     80$
+        .MSG    <"TSTRNK: reseed: PASS">
+
+        ; --- a failed reseed is not an error ---
+        MOV     #4096.-32.,R2
+        CALL    SKIP
+        BCS     FAILED
+        MOV     #1,SFAIL
+        MOV     #32.,R2
+        CALL    GET
+        BCS     FAILED
+        CMP     #3,CALLS
+        BNE     FAILED
+        MOV     #V4,R0
+        MOV     #32.,R1
+        CALL    CHECK
+        BCS     FAILED
+        .MSG    <"TSTRNK: refused reseed keeps running: PASS">
+
+        ; --- and is retried 16 blocks later ---
+        CLR     SFAIL
+        MOV     #201.,SVAL
+        MOV     #15.*32.,R2
+        CALL    SKIP
+        BCS     FAILED
+        CMP     #3,CALLS
+        BNE     FAILED
+        MOV     #32.,R2
+        CALL    GET
+        BCS     FAILED
+        CMP     #4,CALLS
+        BNE     FAILED
+        MOV     #V5,R0
+        MOV     #32.,R1
+        CALL    CHECK
+        BCS     FAILED
+        .MSG    <"TSTRNK: reseed retried: PASS">
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXST$S  #EX$SUC
+FAILED: .MSG    <"TSTRNK: TEST FAILED">
+        EXST$S  #EX$SEV
+
+;----------------------------------------------------------------------
+; GET - RNGET R2 bytes into OUT (GETAT: into the buffer in R1)
+;
+; Output:
+;   C from RNGET.  Exits the task if R3, R4 or R5 is not preserved.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+GET:
+        MOV     #OUT,R1
+GETAT:
+        MOV     #CTX,R0
+        MOV     #LUN,R3
+        MOV     #EFN,R4
+        MOV     #MARK,R5
+        CALL    RNGET
+        BCS     20$
+        CALL    30$
+        CLC
+        RETURN
+20$:    CALL    30$
+        SEC
+        RETURN
+30$:    CMP     R3,#LUN
+        BNE     FAILED
+        CMP     R4,#EFN
+        BNE     FAILED
+        CMP     R5,#MARK
+        BNE     FAILED
+        RETURN
+
+;----------------------------------------------------------------------
+; SKIP - generate and discard R2 bytes
+;
+; Output:
+;   C set if RNGET failed.  R0-R5 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SKIP:
+        MOV     R2,LEFT
+10$:    MOV     LEFT,R2
+        BEQ     30$
+        CMP     R2,#CHUNK
+        BLOS    20$
+        MOV     #CHUNK,R2
+20$:    SUB     R2,LEFT
+        CALL    GET
+        BCC     10$
+        RETURN
+30$:    CLC
+        RETURN
+
+;----------------------------------------------------------------------
+; CHECK - compare R1 bytes of OUT with the table at R0
+;
+; Output:
+;   C clear if equal, else set.  R0-R2 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHECK:
+        MOV     #OUT,R2
+10$:    CMPB    (R0)+,(R2)+
+        BNE     80$
+        SOB     R1,10$
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; CHKERA - the context holds no seed copy and no delivered output:
+; block bytes 1 to index-1, and the 32-byte seed area, are zero.
+;
+; Output:
+;   C clear if so, else set.  R0-R1 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHKERA:
+        CLR     R1
+        BISB    CTX+C20IDX,R1
+        DEC     R1
+        MOV     #CTX+C20IDX+1,R0
+10$:    TSTB    (R0)+
+        BNE     80$
+        SOB     R1,10$
+        MOV     #CTX+ENTROF,R0
+        MOV     #32.,R1
+20$:    TSTB    (R0)+
+        BNE     80$
+        SOB     R1,20$
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; RNMIX - stub for the RN0: read: 32 bytes SVAL, SVAL+1, ...
+;
+; Inputs:
+;   R0 = context, R1 = lun, R2 = efn
+;
+; Output:
+;   C clear: seed written.  C set (SFAIL): nothing written.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNMIX::
+        MOV     R1,SLUN
+        MOV     R2,SEFN
+        INC     CALLS
+        TST     SFAIL
+        BNE     80$
+        PUSH    <R0,R1,R2>
+        ADD     #ENTROF,R0
+        MOV     SVAL,R1
+        MOV     #32.,R2
+10$:    MOVB    R1,(R0)+
+        INC     R1
+        SOB     R2,10$
+        POP     <R2,R1,R0>
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+        .DSABL  LSB
+
+        .END    START

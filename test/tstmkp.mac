@@ -1,0 +1,284 @@
+;======================================================================
+; TSTMKP -- Mod-3329 reducers and ML-KEM NTT oracle tests.
+;======================================================================
+
+        .TITLE  TSTMKP - ML-KEM NTT tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+CNRWD   = 052652
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /nttvec.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CNRLO:  .BLKW   16.
+TWDL:   .BLKB   MLKTWZ
+CNRHI:  .BLKW   16.
+; Exercise both NTT loops across the 16-bit signed-address boundary.
+KPPAD:  .BLKB   26300.
+WORK:   .BLKW   256.
+OUTPTR: .BLKW   1
+FAILID: .BLKW   1
+BARINP: .BLKW   1
+BARACT: .BLKW   1
+BAREXP: .BLKW   1
+POLIDX: .BLKW   1
+POLACT: .BLKW   1
+POLEXP: .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #CNRLO,R0
+        MOV     #544.,R1
+        MOV     #CNRWD,R2
+        JSR     PC,FILLWR
+        MOV     #TWDL,R0
+        JSR     PC,MLKTJI
+
+        MOV     #CNRLO,R0
+        MOV     #16.,R1
+        MOV     #1.,FAILID
+        JSR     PC,TSTCAN
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        MOV     #CNRHI,R0
+        MOV     #16.,R1
+        MOV     #2.,FAILID
+        JSR     PC,TSTCAN
+        TST     R0
+        BEQ     15$
+        JMP     80$
+15$:
+        MOV     #TWDL,R0
+        ADD     #256.,R0
+        MOV     #384.,R1
+        MOV     #3.,FAILID
+        JSR     PC,TSTCAN
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+
+        MOV     #4.,FAILID
+        MOV     #4.,FAILID
+        JSR     PC,TSTZET
+        TST     R0
+        BEQ     25$
+        JMP     80$
+25$:
+        MOV     #5.,FAILID
+        JSR     PC,TSTRED
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        MOV     #6.,FAILID
+        JSR     PC,TSTBAR
+        TST     R0
+        BEQ     35$
+        JMP     80$
+35$:
+
+        MOV     #WORK,R0
+        MOV     #256.,R1
+        CLR     R2
+        JSR     PC,FILLWR
+        MOV     #1.,WORK
+        MOV     #WORK,R0
+        MOV     #TWDL,R1
+        MOV     #7.,FAILID
+        JSR     PC,MLKNTT
+        MOV     #WORK,R0
+        MOV     #NTTUV,R1
+        JSR     PC,TSTPOL
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:
+
+        MOV     #RTIN,R0
+        MOV     #WORK,R1
+        MOV     #256.,R2
+        JSR     PC,CPYWR
+        MOV     #7.,FAILID
+        MOV     #WORK,R0
+        MOV     #RTIN,R1
+        JSR     PC,TSTPOL
+        TST     R0
+        BEQ     45$
+        JMP     80$
+45$:
+        MOV     #WORK,R0
+        MOV     #TWDL,R1
+        MOV     #8.,FAILID
+        JSR     PC,MLKNTT
+        MOV     #WORK,R0
+        MOV     #RTNTT,R1
+        JSR     PC,TSTPOL
+        TST     R0
+        BEQ     50$
+        .MSG    <"NTT %D %D %D %D">,<WORK,WORK+2,WORK+4,WORK+6>
+        .MSG    <"REF %D %D %D %D">,<RTNTT,RTNTT+2,RTNTT+4,RTNTT+6>
+        JMP     80$
+50$:
+        MOV     #9.,FAILID
+        MOV     #WORK,R0
+        MOV     #TWDL,R1
+        JSR     PC,MLKINT
+        MOV     #WORK,R0
+        MOV     #RTOUT,R1
+        JSR     PC,TSTPOL
+        TST     R0
+        BEQ     60$
+        JMP     80$
+60$:
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: TEST FAILED step %D">,<FAILID>
+90$:    POP     <R5,R4,R3>
+        EXIT$S
+
+; FILLWR: store R2 in R1 words beginning at R0.
+        .ENABL  LSB
+FILLWR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R3
+        MOV     R2,R4
+10$:
+        MOV     R4,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; TSTCAN: verify R1 words at R0 still contain the canary pattern.
+        .ENABL  LSB
+TSTCAN:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R3
+        MOV     #CNRWD,R4
+10$:
+        CMP     (R5)+,R4
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; TSTRED: compare all 16 Montgomery reduction boundary vectors.
+        .ENABL  LSB
+TSTZET:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #TWDL,R4
+        MOV     #ZTVEC,R5
+        MOV     #128.,R3
+10$:
+        CMP     (R5)+,(R4)+
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; TSTRED: compare all 16 Montgomery reduction boundary vectors.
+        .ENABL  LSB
+TSTRED:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #REDINH,R4
+        MOV     #REDINL,R5
+        MOV     #REDOUT,OUTPTR
+        MOV     #16.,R3
+10$:
+        MOV     (R4)+,R0
+        MOV     (R5)+,R1
+        JSR     PC,MLKRED
+        MOV     OUTPTR,R2
+        CMP     (R2)+,R0
+        BNE     80$
+        MOV     R2,OUTPTR
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; TSTBAR: compare all 16 signed Barrett reduction boundary vectors.
+        .ENABL  LSB
+TSTBAR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #BARIN,R4
+        MOV     #BAROUT,R5
+        MOV     #16.,R3
+10$:
+        MOV     (R4)+,R0
+        MOV     R0,BARINP
+        JSR     PC,MLKBAR
+        MOV     R0,BARACT
+        MOV     (R5)+,R1
+        MOV     R1,BAREXP
+        CMP     R1,R0
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    .MSG    <"Barrett input %D got %D expected %D">,<BARINP,BARACT,BAREXP>
+        MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; CPYWR: copy R2 words from R0 to R1; preserve registers for caller.
+        .ENABL  LSB
+CPYWR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,R3
+10$:
+        MOV     (R4)+,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; TSTPOL: compare 256 words at R0 against the fixture at R1.
+        .ENABL  LSB
+TSTPOL:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     #256.,R3
+        CLR     POLIDX
+10$:
+        MOV     (R4)+,R0
+        MOV     (R5)+,R1
+        MOV     R0,POLACT
+        MOV     R1,POLEXP
+        INC     POLIDX
+        CMP     R1,R0
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    .MSG    <"Poly %D: %D != %D">,<POLIDX,POLACT,POLEXP>
+        MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END    START

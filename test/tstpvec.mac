@@ -1,0 +1,218 @@
+; Generated oracle vectors for Phase 1 Poly1305 validation.
+; Regenerate expected tags with spec/chacha20poly1305.py. Random seed: 1305.
+; All persistent state is in the caller-owned CTXP; both context guards
+; are checked after each complete MAC. Used by direct-linked and /SV tasks.
+        .TITLE  TSTPVEC - Poly1305 oracle differential vectors
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN, PUSH, POP
+
+CNRSZ   = 16.
+CNRWD   = 052652
+NVECS   = 11.
+
+        .PSECT  CONST,D,RO
+
+
+KRAND:
+        .BYTE   ^X04C,^X0FC,^X0B0,^X02B,^X0D3,^X09D,^X04D,^X078
+        .BYTE   ^X0C3,^X0C9,^X044,^X065,^X00D,^X050,^X04B,^X0ED
+        .BYTE   ^X032,^X019,^X0FF,^X040,^X032,^X0EC,^X071,^X0D0
+        .BYTE   ^X0EA,^X0CE,^X0E5,^X06B,^X067,^X022,^X0F4,^X079
+        .EVEN
+
+MRAND:
+        .BYTE   ^X006,^X0E3,^X0F1,^X096,^X0A8,^X0C4,^X034,^X0C1
+        .BYTE   ^X0CB,^X0F6,^X06E,^X0DE,^X0E0,^X065,^X07A,^X066
+        .BYTE   ^X003,^X0F4,^X0C7,^X05A,^X026,^X009,^X07D,^X0EB
+        .BYTE   ^X060,^X051,^X095,^X01A,^X063,^X0F1,^X056,^X0C5
+        .BYTE   ^X0D0,^X09B,^X08E,^X016,^X099,^X09F,^X03B,^X045
+        .BYTE   ^X02C,^X09C,^X090,^X023,^X0A3,^X0A4,^X0C8,^X020
+        .BYTE   ^X000,^X0C5,^X0B2,^X022,^X0CD,^X0B8,^X091,^X0BF
+        .BYTE   ^X017,^X09F,^X014,^X090,^X031,^X027,^X0B4,^X090
+        .EVEN
+
+KEYFF:  .REPT   32.
+        .BYTE   255.
+        .ENDR
+MSGFF:  .REPT   32.
+        .BYTE   255.
+        .ENDR
+KEYZER: .REPT   32.
+        .BYTE   0.
+        .ENDR
+MSGZER: .REPT   32.
+        .BYTE   0.
+        .ENDR
+        .EVEN
+
+ER00:
+        .BYTE   ^X032,^X019,^X0FF,^X040,^X032,^X0EC,^X071,^X0D0
+        .BYTE   ^X0EA,^X0CE,^X0E5,^X06B,^X067,^X022,^X0F4,^X079
+        .EVEN
+
+ER01:
+        .BYTE   ^X009,^X04F,^X021,^X038,^X01E,^X06F,^X0E1,^X04F
+        .BYTE   ^X073,^X049,^X04C,^X0D0,^X0B4,^X00E,^X008,^X015
+        .EVEN
+
+ER15:
+        .BYTE   ^X0FF,^X01D,^X0FC,^X0AF,^X09A,^X015,^X015,^X00B
+        .BYTE   ^X0AC,^X067,^X08D,^X0A7,^X01C,^X06E,^X06B,^X0D4
+        .EVEN
+
+ER16:
+        .BYTE   ^X0CD,^X061,^X05D,^X098,^X0F2,^X061,^X08E,^X009
+        .BYTE   ^X05B,^X090,^X0BC,^X09B,^X065,^X0F6,^X097,^X0E7
+        .EVEN
+
+ER17:
+        .BYTE   ^X047,^X037,^X087,^X0B2,^X059,^X000,^X0FB,^X086
+        .BYTE   ^X0DE,^X07D,^X0C5,^X08A,^X0F7,^X0C6,^X0C8,^X0AE
+        .EVEN
+
+ER31:
+        .BYTE   ^X046,^X001,^X08F,^X0F4,^X081,^X028,^X0DE,^X06C
+        .BYTE   ^X0BF,^X0BA,^X030,^X09A,^X09B,^X0A1,^X08B,^X074
+        .EVEN
+
+ER32:
+        .BYTE   ^X01C,^X09E,^X05C,^X01E,^X0CE,^X075,^X031,^X03F
+        .BYTE   ^X004,^X08C,^X0D1,^X021,^X046,^X0D9,^X0E2,^X0C1
+        .EVEN
+
+ER33:
+        .BYTE   ^X08D,^X0D7,^X06A,^X076,^X08C,^X07B,^X05A,^X06C
+        .BYTE   ^X0BA,^X017,^X0F8,^X0CB,^X032,^X0AE,^X0B0,^X0E0
+        .EVEN
+
+ER64:
+        .BYTE   ^X01E,^X049,^X0AB,^X0D9,^X051,^X0F5,^X0BE,^X00E
+        .BYTE   ^X0F2,^X03D,^X07E,^X02A,^X049,^X01E,^X050,^X0A5
+        .EVEN
+
+EF32:
+        .BYTE   ^X054,^X000,^X080,^X01F,^X03F,^X000,^X020,^X04F
+        .BYTE   ^X039,^X000,^X0C0,^X07E,^X033,^X000,^X060,^X0AE
+        .EVEN
+
+EZ32:
+        .BYTE   ^X000,^X000,^X000,^X000,^X000,^X000,^X000,^X000
+        .BYTE   ^X000,^X000,^X000,^X000,^X000,^X000,^X000,^X000
+        .EVEN
+
+VECT:
+
+        .WORD   KRAND,MRAND,0.,0.,ER00
+
+        .WORD   KRAND,MRAND,1.,1.,ER01
+
+        .WORD   KRAND,MRAND,15.,7.,ER15
+
+        .WORD   KRAND,MRAND,16.,15.,ER16
+
+        .WORD   KRAND,MRAND,17.,1.,ER17
+
+        .WORD   KRAND,MRAND,31.,15.,ER31
+
+        .WORD   KRAND,MRAND,32.,16.,ER32
+
+        .WORD   KRAND,MRAND,33.,17.,ER33
+
+        .WORD   KRAND,MRAND,64.,31.,ER64
+
+        .WORD   KEYFF,MSGFF,32.,16.,EF32
+
+        .WORD   KEYZER,MSGZER,32.,8.,EZ32
+
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CLO:    .BLKW   CNRSZ
+CTXP:   .BLKB   PLYCSZ
+CHI:    .BLKW   CNRSZ
+TAG:    .BLKB   16.
+CASE:   .BLKW
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        MOV     #VECT,R4
+        MOV     #NVECS,R5
+10$:    MOV     R5,CASE
+        MOV     #CLO,R0
+        JSR     PC,CANINI
+        MOV     #CHI,R0
+        JSR     PC,CANINI
+
+        MOV     (R4),R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+        MOV     #CTXP,R0
+        MOV     2.(R4),R1
+        MOV     6.(R4),R2
+        JSR     PC,POLYUP
+        MOV     #CTXP,R0
+        MOV     2.(R4),R1
+        ADD     6.(R4),R1
+        MOV     4.(R4),R2
+        SUB     6.(R4),R2
+        JSR     PC,POLYUP
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+
+        MOV     #TAG,R0
+        MOV     8.(R4),R1
+        JSR     PC,CHK16
+        TST     R0
+        BNE     80$
+        MOV     #CLO,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        MOV     #CHI,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        ADD     #10.,R4
+        DEC     R5
+        BNE     10$
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"FAIL: Poly1305 oracle vector remaining=%U">,<CASE>
+        .MSG    <"Result: SOME TESTS FAILED">
+90$:    EXIT$S
+
+        .ENABL  LSB
+CHK16:
+        MOV     #16.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+90$:    POP     <R1>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        MOV     #CNRSZ,R2
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+        .END    START

@@ -1,0 +1,663 @@
+;======================================================================
+;  TSTAPERF.MAC TSTAPERF
+;  AES-128/AES-256 raw, AES-CMAC (SMBv3 signing) and SMBKDF performance.
+;
+;  Baseline/regression harness for the AES speed-up work.  It uses only
+;  the public register ABI (AESI12, AESINI, AESENC, AESDEC, CMACIN,
+;  CMAC1S, CMACRS, CMACUP, CMACFI, CMACVF, SMBKDF) and the AESCSZ/CMCSZ
+;  sizes from crypto.inc, so the same source measures every phase.
+;
+;  Each workload prints one INFO line:  name xCOUNT ticks=HI.LO tps=N
+;  Workload sizes keep the unoptimized run above ~20 ticks (60 Hz).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTAPERF
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTAPERF - AES/CMAC/SMBKDF performance
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP
+
+CNRSZ   =       16.             ; Canary words on each side
+CNRWD   =       052652
+MSGMAX  =       4096.           ; Largest timed CMAC message
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+KEY128: .BYTE   ^X2B,^X7E,^X15,^X16,^X28,^X0AE,^X0D2,^X0A6
+        .BYTE   ^X0AB,^X0F7,^X15,^X88,^X09,^X0CF,^X4F,^X3C
+KEY256: .BYTE   ^X60,^X3D,^X0EB,^X10,^X15,^X0CA,^X71,^X0BE
+        .BYTE   ^X2B,^X73,^X0AE,^X0F0,^X85,^X7D,^X77,^X81
+        .BYTE   ^X1F,^X35,^X2C,^X07,^X3B,^X61,^X08,^X0D7
+        .BYTE   ^X2D,^X98,^X10,^X0A3,^X09,^X14,^X0DF,^X0F4
+PLAIN:  .BYTE   ^X6B,^X0C1,^X0BE,^X0E2,^X2E,^X40,^X9F,^X96
+        .BYTE   ^X0E9,^X3D,^X7E,^X11,^X73,^X93,^X17,^X2A
+CT128:  .BYTE   ^X3A,^X0D7,^X7B,^X0B4,^X0D,^X7A,^X36,^X60
+        .BYTE   ^X0A8,^X9E,^X0CA,^X0F3,^X24,^X66,^X0EF,^X97
+CT256:  .BYTE   ^X0F3,^X0EE,^X0D1,^X0BD,^X0B5,^X0D2,^X0A0,^X3C
+        .BYTE   ^X06,^X4B,^X5A,^X7E,^X3D,^X0B1,^X81,^X0F8
+
+; RFC 4493 64-byte message and tag (CMAC sanity check).
+MSG64:  .BYTE   ^X6B,^X0C1,^X0BE,^X0E2,^X2E,^X40,^X9F,^X96
+        .BYTE   ^X0E9,^X3D,^X7E,^X11,^X73,^X93,^X17,^X2A
+        .BYTE   ^X0AE,^X2D,^X8A,^X57,^X1E,^X03,^X0AC,^X9C
+        .BYTE   ^X9E,^X0B7,^X6F,^X0AC,^X45,^X0AF,^X8E,^X51
+        .BYTE   ^X30,^X0C8,^X1C,^X46,^X0A3,^X5C,^X0E4,^X11
+        .BYTE   ^X0E5,^X0FB,^X0C1,^X19,^X1A,^X0A,^X52,^X0EF
+        .BYTE   ^X0F6,^X9F,^X24,^X45,^X0DF,^X4F,^X9B,^X17
+        .BYTE   ^X0AD,^X2B,^X41,^X7B,^X0E6,^X6C,^X37,^X10
+TAG64:  .BYTE   ^X51,^X0F0,^X0BE,^X0BF,^X7E,^X3B,^X9D,^X92
+        .BYTE   ^X0FC,^X49,^X74,^X17,^X79,^X36,^X3C,^X0FE
+
+; Data-class patterns for the constant-time comparison.  Decimal bytes
+; avoid the leading-alpha hex pitfall.
+KEYZ:   .REPT   32.
+        .BYTE   0.
+        .ENDR
+KEYF:   .REPT   32.
+        .BYTE   255.
+        .ENDR
+KEYR:   .BYTE   36.,63.,106.,136.,133.,163.,8.,211.
+        .BYTE   25.,19.,138.,46.,3.,112.,115.,68.
+        .BYTE   164.,9.,56.,34.,137.,40.,244.,9.
+        .BYTE   101.,128.,244.,60.,25.,18.,69.,178.
+BLKR:   .BYTE   199.,12.,233.,90.,4.,171.,66.,148.
+        .BYTE   27.,254.,81.,119.,205.,38.,160.,7.
+ZERO16: .REPT   16.
+        .BYTE   0.
+        .ENDR
+SKSES:  .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+A1LO:   .BLKW   CNRSZ
+A1CTX:  .BLKB   AESCSZ
+A1HI:   .BLKW   CNRSZ
+A6LO:   .BLKW   CNRSZ
+A6CTX:  .BLKB   AESCSZ
+A6HI:   .BLKW   CNRSZ
+CMLO:   .BLKW   CNRSZ
+CMCTX:  .BLKB   CMCSZ
+CMHI:   .BLKW   CNRSZ
+        .EVEN
+BLKA:   .BLKB   18.             ; BLKA+1 is the odd-aligned block
+BLKZ:   .BLKB   16.
+BLKF:   .BLKB   16.
+TAGA:   .BLKB   16.
+TAGB:   .BLKB   16.
+; SMBKDF argument block and workspaces (word aligned).
+SKARG:  .BLKB   SK.ASZ
+SKOUT:  .BLKB   16.
+SKPRE:  .BLKB   64.
+SKTMP:  .BLKB   32.
+SKWRK:  .BLKB   HS256CSZ
+        .EVEN
+MSGBUF: .BLKB   MSGMAX
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+NFAIL:  .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #A1LO,R0
+        JSR     PC,CANINI
+        MOV     #A1HI,R0
+        JSR     PC,CANINI
+        MOV     #A6LO,R0
+        JSR     PC,CANINI
+        MOV     #A6HI,R0
+        JSR     PC,CANINI
+        MOV     #CMLO,R0
+        JSR     PC,CANINI
+        MOV     #CMHI,R0
+        JSR     PC,CANINI
+        JSR     PC,FILMSG
+
+        ; Fixed block patterns for the data-class runs.
+        MOV     #BLKZ,R0
+        MOV     #16.,R1
+        JSR     PC,ZEROBY
+        MOV     #BLKF,R0
+        MOV     #16.,R1
+        MOV     #255.,R2
+        JSR     PC,FILLBY
+
+        ; ---- Sanity: the code being timed must be correct.
+        MOV     #KEY128,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        BCS     80$
+        MOV     #PLAIN,R0
+        MOV     #BLKA,R1
+        JSR     PC,CPY16
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESENC
+        BCS     80$
+        MOV     #BLKA,R0
+        MOV     #CT128,R1
+        JSR     PC,CMP16
+        BNE     80$
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESDEC
+        BCS     80$
+        MOV     #BLKA,R0
+        MOV     #PLAIN,R1
+        JSR     PC,CMP16
+        BNE     80$
+        MOV     #KEY256,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESINI
+        BCS     80$
+        MOV     #PLAIN,R0
+        MOV     #BLKA,R1
+        JSR     PC,CPY16
+        MOV     #BLKA,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESENC
+        BCS     80$
+        MOV     #BLKA,R0
+        MOV     #CT256,R1
+        JSR     PC,CMP16
+        BNE     80$
+        .MSG    <"AES sanity: PASS">
+        BR      10$
+80$:    .MSG    <"AES sanity: FAIL">
+        INC     NFAIL
+
+        ; ---- Raw AES: key setup.
+10$:    DIR$    #GTIMB
+        MOV     #2000.,R3
+12$:    MOV     #KEY128,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        SOB     R3,12$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: AESI12 init x2000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        DIR$    #GTIMB
+        MOV     #1500.,R3
+14$:    MOV     #KEY256,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESINI
+        SOB     R3,14$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: AESINI init x1500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- Raw AES: block throughput (contexts re-keyed above).
+        MOV     #KEY128,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        MOV     #PLAIN,R0
+        MOV     #BLKA,R1
+        JSR     PC,CPY16
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        MOV     #500.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        MOV     #200.,R3
+        JSR     PC,TIMDEC
+        .MSG    <"INFO: A128 dec x200 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #BLKA,R0
+        MOV     #A6CTX,R4
+        MOV     #300.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A256 enc x300 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #BLKA,R0
+        MOV     #A6CTX,R4
+        MOV     #150.,R3
+        JSR     PC,TIMDEC
+        .MSG    <"INFO: A256 dec x150 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; Window-length probe: 2000 blocks must cost 4x the x500 time if the
+        ; host clock is steady; a longer window that costs more per block
+        ; means the host slowed under sustained load (thermal throttling).
+        MOV     #PLAIN,R0
+        MOV     #BLKA,R1
+        JSR     PC,CPY16
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        MOV     #2000.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc long x2000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; Odd-aligned block pointer (contract: any byte address).
+        MOV     #BLKA+1,R0
+        MOV     #A1CTX,R4
+        MOV     #500.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc odd x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- Data classes: equal ticks expected from a constant-time core.
+        MOV     #KEYZ,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        MOV     #BLKZ,R0
+        MOV     #A1CTX,R4
+        MOV     #500.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc zeros x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #KEYF,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        MOV     #BLKF,R0
+        MOV     #A1CTX,R4
+        MOV     #500.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc ones x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #KEYR,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        MOV     #BLKR,R0
+        MOV     #BLKA,R1
+        JSR     PC,CPY16
+        MOV     #BLKA,R0
+        MOV     #A1CTX,R4
+        MOV     #500.,R3
+        JSR     PC,TIMENC
+        .MSG    <"INFO: A128 enc random x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- SMBv3 CMAC.
+        DIR$    #GTIMB
+        MOV     #500.,R3
+20$:    MOV     #KEY128,R0
+        MOV     #CMCTX,R4
+        JSR     PC,CMACIN
+        SOB     R3,20$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: CMACIN x500 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; One-shot sanity against the RFC 4493 64-byte vector.
+        MOV     #CMCTX,R0
+        MOV     #MSG64,R1
+        MOV     #64.,R2
+        MOV     #TAGA,R3
+        JSR     PC,CMAC1S
+        BCS     84$
+        MOV     #TAGA,R0
+        MOV     #TAG64,R1
+        JSR     PC,CMP16
+        BNE     84$
+        .MSG    <"CMAC sanity: PASS">
+        BR      30$
+84$:    .MSG    <"CMAC sanity: FAIL">
+        INC     NFAIL
+
+30$:    MOV     #64.,R2
+        MOV     #150.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 64B x150 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #256.,R2
+        MOV     #40.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 256B x40 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #512.,R2
+        MOV     #20.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 512B x20 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #1024.,R2
+        MOV     #10.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 1024B x10 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #2048.,R2
+        MOV     #5.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 2048B x5 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #1460.,R2
+        MOV     #8.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 1460B x8 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #4096.,R2
+        MOV     #3.,R5
+        JSR     PC,TIMC1S
+        .MSG    <"INFO: CMAC1S 4096B x3 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; Streaming SMB shape: 48 B header, 16 B zero signature, remainder.
+        MOV     #CMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #1460.,R2
+        MOV     #TAGA,R3
+        JSR     PC,CMAC1S
+        JSR     PC,STRMSG
+        BCS     86$
+        MOV     #TAGB,R0
+        MOV     #TAGA,R1
+        JSR     PC,CMP16
+        BNE     86$
+        .MSG    <"CMAC stream==oneshot: PASS">
+        BR      40$
+86$:    .MSG    <"CMAC stream==oneshot: FAIL">
+        INC     NFAIL
+
+        ; The signature field is logically zero in the stream, so the
+        ; one-shot and stream tags only match if the buffer holds zeros there.
+        ; (Checked above after FILMSG zeroed bytes 48..63.)
+40$:    DIR$    #GTIMB
+        MOV     #8.,R5
+42$:    JSR     PC,STRMSG
+        SOB     R5,42$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: CMAC stream 1460B x8 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; Constant-time verify of a 64-byte message.
+        MOV     #CMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #64.,R2
+        MOV     #TAGA,R3
+        JSR     PC,CMAC1S
+        DIR$    #GTIMB
+        MOV     #150.,R5
+44$:    MOV     #CMCTX,R0
+        JSR     PC,CMACRS
+        MOV     #CMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #64.,R2
+        JSR     PC,CMACUP
+        MOV     #CMCTX,R0
+        MOV     #TAGA,R1
+        JSR     PC,CMACVF
+        BCS     88$
+        SOB     R5,44$
+        BR      46$
+88$:    .MSG    <"CMACVF accept: FAIL">
+        INC     NFAIL
+46$:    DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: CMACVF 64B x150 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- SMBKDF (HMAC-SHA256 based, once per session).
+        MOV     #SKOUT,SKARG+SK.OUT
+        MOV     #SKSES,SKARG+SK.KEY
+        MOV     #SKD300,SKARG+SK.DIA
+        MOV     #SKPRE,SKARG+SK.PRE
+        MOV     #SKWRK,SKARG+SK.WRK
+        MOV     #SKTMP,SKARG+SK.TMP
+        DIR$    #GTIMB
+        MOV     #20.,R5
+50$:    MOV     #SKARG,R0
+        JSR     PC,SMBKDF
+        SOB     R5,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SMBKDF 3.0 x20 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #SKD311,SKARG+SK.DIA
+        DIR$    #GTIMB
+        MOV     #20.,R5
+52$:    MOV     #SKARG,R0
+        JSR     PC,SMBKDF
+        SOB     R5,52$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SMBKDF 3.1.1 x20 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- Canaries after everything.
+        MOV     #A1LO,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        MOV     #A1HI,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        MOV     #A6LO,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        MOV     #A6HI,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        MOV     #CMLO,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        MOV     #CMHI,R0
+        JSR     PC,CANCHK
+        BNE     90$
+        .MSG    <"Context canaries: PASS">
+        TST     NFAIL
+        BNE     91$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+90$:    .MSG    <"Context canaries: FAIL">
+91$:    .MSG    <"Result: FAIL">
+        EXIT$S
+
+;----------------------------------------------------------------------
+; TIMENC / TIMDEC - time R3 AESENC/AESDEC calls on the block at R0.
+;
+; Inputs:
+;   R0 = block, R3 = count, R4 = AES context
+; Output:
+;   R0,R1,R2 = PRFTIM tick values for the INFO message
+;----------------------------------------------------------------------
+        .ENABL  LSB
+TIMENC:
+        PUSH    <R5>
+        MOV     R0,R5
+        DIR$    #GTIMB
+10$:    MOV     R5,R0
+        JSR     PC,AESENC
+        SOB     R3,10$
+        DIR$    #GTIME
+        POP     <R5>
+        JMP     PRFTIM
+
+        .ENABL  LSB
+TIMDEC:
+        PUSH    <R5>
+        MOV     R0,R5
+        DIR$    #GTIMB
+10$:    MOV     R5,R0
+        JSR     PC,AESDEC
+        SOB     R3,10$
+        DIR$    #GTIME
+        POP     <R5>
+        JMP     PRFTIM
+
+;----------------------------------------------------------------------
+; TIMC1S - time R5 one-shot CMAC1S calls over R2 bytes of MSGBUF.
+;
+; Inputs:
+;   R2 = message length, R5 = count
+; Output:
+;   R0,R1,R2 = PRFTIM tick values
+;----------------------------------------------------------------------
+        .ENABL  LSB
+TIMC1S:
+        PUSH    <R4>
+        MOV     R2,R4
+        DIR$    #GTIMB
+10$:    MOV     #CMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     R4,R2
+        MOV     #TAGA,R3
+        JSR     PC,CMAC1S
+        SOB     R5,10$
+        DIR$    #GTIME
+        POP     <R4>
+        JMP     PRFTIM
+
+;----------------------------------------------------------------------
+; STRMSG - one SMB-shaped streaming CMAC of 1460 bytes into TAGB:
+; 48 header bytes, 16 zero signature bytes, 1396 remaining bytes.
+;
+; Output:
+;   C clear on success
+;----------------------------------------------------------------------
+        .ENABL  LSB
+STRMSG:
+        MOV     #CMCTX,R0
+        JSR     PC,CMACRS
+        MOV     #CMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #48.,R2
+        JSR     PC,CMACUP
+        BCS     90$
+        MOV     #CMCTX,R0
+        MOV     #ZERO16,R1
+        MOV     #16.,R2
+        JSR     PC,CMACUP
+        BCS     90$
+        MOV     #CMCTX,R0
+        MOV     #MSGBUF+64.,R1
+        MOV     #1396.,R2
+        JSR     PC,CMACUP
+        BCS     90$
+        MOV     #CMCTX,R0
+        MOV     #TAGB,R1
+        JSR     PC,CMACFI
+90$:    RETURN
+
+;----------------------------------------------------------------------
+; FILMSG - fill MSGBUF: bytes 0..63 = RFC 4493 message; bytes 48..63 of
+; an SMB-shaped buffer are the signature, so the rest is a deterministic
+; byte pattern and the 1460-byte one-shot tag covers a zero signature.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FILMSG:
+        PUSH    <R0,R1,R2>
+        MOV     #MSGBUF,R0
+        MOV     #MSGMAX,R1
+        CLR     R2
+10$:    MOVB    R2,(R0)+
+        ADD     #13.,R2
+        SOB     R1,10$
+        MOV     #MSG64,R0
+        MOV     #MSGBUF,R1
+        MOV     #64.,R2
+20$:    MOVB    (R0)+,(R1)+
+        SOB     R2,20$
+        ; Zero bytes 48..63 so one-shot == 48 + 16 zero + remainder stream.
+        MOV     #MSGBUF+48.,R0
+        MOV     #16.,R1
+30$:    CLRB    (R0)+
+        SOB     R1,30$
+        POP     <R2,R1,R0>
+        RETURN
+
+        .ENABL  LSB
+ZEROBY:
+        PUSH    <R0,R1>
+10$:    CLRB    (R0)+
+        SOB     R1,10$
+        POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+FILLBY:
+        PUSH    <R0,R1>
+10$:    MOVB    R2,(R0)+
+        SOB     R1,10$
+        POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CPY16:
+        PUSH    <R0,R1,R2>
+        MOV     #16.,R2
+10$:    MOVB    (R0)+,(R1)+
+        SOB     R2,10$
+        POP     <R2,R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CMP16:
+        PUSH    <R1,R2>
+        MOV     #16.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R2,R1>
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R0,R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+        POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        PUSH    <R1,R2>
+        MOV     #CNRSZ,R1
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R1,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R2,R1>
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+;----------------------------------------------------------------------
+; PRFTIM - elapsed ticks between the GTIMB and GTIME snapshots.
+;
+; Works on deltas of hour/minute/second/tick, so a measurement may cross
+; a minute or hour boundary.  (The CVTTK helper used by older tests folds
+; the minute into a high word and returns garbage across a minute
+; boundary.)  Midnight crossings are not handled.
+;
+; Output:
+;   R0 = low word of ticks, R1 = high word, R2 = ticks per second
+;----------------------------------------------------------------------
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1         ; hours delta
+        MUL     #60.,R1                 ; odd register: low product only
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1         ; minutes delta
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1         ; seconds delta (signed)
+        MOV     TMEND+G.TICP,R2         ; ticks per second
+        MOV     R1,R0
+        MUL     R2,R0                   ; R0:R1 = seconds * tps
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3         ; tick-of-second delta (signed)
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3                   ; return low in R0, high in R1
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

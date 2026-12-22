@@ -1,0 +1,175 @@
+;======================================================================
+;  RNGIMP.MAC RNGIMP
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  IMPORT: absorb a seed supplied as 64 hexadecimal text digits.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGIMP
+;  VERSION:  1.00
+;----------------------------------------------------------------------
+;  Records are read in locate mode, so each one can be erased where it
+;  lies in the FCS block buffer.  The whole file is read and validated
+;  before RN0: is written.
+;======================================================================
+
+        .TITLE  RNGIMP
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  FDRC$R, FDBF$R, OPEN$R, GET$, RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+NDIG    =SEEDSZ*2               ; hex digits in a seed
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNGIMP - Import a hexadecimal seed file into the RN0: pool
+;
+; Accepts upper or lower case digits.  Spaces and HT, LF, VT, FF and CR
+; are ignored anywhere, including across records.  Records longer than
+; LINSZ bytes may be rejected.
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context (RNLUN assigned to RN0:)
+;
+; Output:
+;   C clear on success; else C set and R0 = RXE.xx.
+;   R1-R4 clobbered.  Seed and text buffers erased.
+;
+; Errors:
+;   RXE.FI  file parse, open, read or close failed
+;   RXE.FM  not exactly 64 hex digits
+;   RXE.QI  RN0: write or read failed
+;   RXE.CM  RN0: output equals the seed
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNGIMP::
+        CALL    SFPARS
+        BCS     80$
+        MOV     R5,R2
+        ADD     #RX.LIN,R2
+        FDRC$R  R5,#FD.PLC,R2,#LINSZ
+        FDBF$R  R5,#FSEFN,,#1,#FD.RAH
+        OPEN$R  R5,,,,,,70$
+        INC     RX.OPN(R5)
+        CLR     RX.BAD(R5)
+        CLR     R2                      ; digits accepted
+10$:    GET$    R5,,,30$
+        MOV     F.NRBD+2(R5),R0         ; record address
+        MOV     F.NRBD(R5),R1           ; record length
+        CALL    HXREC
+        BR      10$
+30$:    TST     (SP)+                   ; FCS calls the error routine
+        CMPB    #IE.EOF,F.ERR(R5)
+        BNE     75$
+        CALL    SFCLOS
+        BCS     80$
+        TST     RX.BAD(R5)
+        BNE     60$
+        CMP     #NDIG,R2
+        BNE     60$
+        CALL    RNABS
+        BCS     90$
+        JMP     RNCLR                   ; returns with C clear
+60$:    MOV     #RXE.FM,R0
+        BR      90$
+70$:    TST     (SP)+
+75$:    CALL    SFCLOS
+80$:    MOV     #RXE.FI,R0
+90$:    CALL    RNCLR
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; HXREC - Decode one text record into the seed buffer and erase it
+;
+; The buffer starts zeroed or is overwritten high nibble first, so it
+; needs no preset.
+;
+; Inputs:
+;   R0 = record address
+;   R1 = record length (may be zero)
+;   R2 = digits accepted so far
+;   R5 = context
+;
+; Output:
+;   R2 updated; RX.BAD set on an invalid or excess character; record
+;   bytes cleared.  R0, R1, R3, R4 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+HXREC:
+        TST     R1
+        BEQ     90$
+10$:    CLR     R3
+        BISB    (R0),R3                 ; zero-extended character
+        CLRB    (R0)+
+        CMP     R3,#40
+        BEQ     80$
+        CMP     R3,#11
+        BLO     20$
+        CMP     R3,#15
+        BLOS    80$
+20$:    CALL    HEXCHR
+        BCS     70$
+30$:    CMP     R2,#NDIG
+        BHIS    70$
+        MOV     R2,R4
+        ASR     R4
+        ADD     R5,R4
+        BIT     #1,R2
+        BNE     40$
+        ASL     R3                      ; even digit is the high nibble
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        MOVB    R3,RX.SD(R4)
+        BR      50$
+40$:    BISB    R3,RX.SD(R4)
+50$:    INC     R2
+        BR      80$
+70$:    INC     RX.BAD(R5)
+80$:    SOB     R1,10$
+90$:    CLR     R3
+        RETURN
+
+        ;----------------------------------------------------------------------
+; HEXCHR - Convert an ASCII hex digit to its value
+;
+; Adapted from tests/mkcert.mac in rsx11m-httpd.
+;
+; Inputs:
+;   R3 = character, zero-extended
+;
+; Output:
+;   C clear and R3 = 0..15, or C set for any other character.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+HEXCHR:
+        CMP     R3,#'0
+        BLO     80$
+        CMP     R3,#'9
+        BHI     10$
+        SUB     #'0,R3                  ; clears C
+        RETURN
+10$:    CMP     R3,#'A
+        BLO     80$
+        CMP     R3,#'F
+        BHI     20$
+        SUB     #<'A-10.>,R3
+        RETURN
+20$:    CMP     R3,#'a
+        BLO     80$
+        CMP     R3,#'f
+        BHI     80$
+        SUB     #<'a-10.>,R3
+        RETURN
+80$:    SEC
+        RETURN
+
+        .END

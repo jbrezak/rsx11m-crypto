@@ -1,0 +1,374 @@
+;======================================================================
+;  HKDF.MAC HKDF
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  HKDF (HMAC-based Extract-and-Expand) using HMAC-SHA-256.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;---------------------------------------------------------------------
+;  MODULE:   HKDF
+;  VERSION:  1.00
+;======================================================================
+
+	.TITLE  HKDF - HKDF-SHA-256
+	.IDENT	/V01.00/
+
+	.INCLUDE /crypto.inc/
+
+	.LIBRARY /LB:[1,1]BQTMAC/
+	.LIBRARY /CRYPTO/
+	.MCALL  RETURN, PUSH, POP
+
+;======================================================================
+; Context layout (bytes)
+;======================================================================
+HKFHMC      =      0.
+HKFTPR      =      HKFHMC + HS256CSZ
+HKFSCT      =      HKFTPR + 32.
+HKFDIG      =      HKFSCT + SH2CSZ
+HKCALC      =      HKFDIG + 32.
+
+	.IF NE, <HKCALC-HKFCSZ>
+	.ERROR ; HKDF context size mismatch
+	.ENDC
+
+;======================================================================
+; Constants
+;======================================================================
+TLS13L  = 6.
+
+	.PSECT  CODE,I,RO
+
+;======================================================================
+; HKEXTR -- HKDF-Extract
+;
+;  R0 = PRK (32-byte output)
+;  R1 = salt pointer
+;  R2 = salt length
+;  R3 = IKM pointer
+;  R4 = IKM length
+;  R5 = HKDFCTX (caller-owned)
+;======================================================================
+	.ENABL  LSB
+HKEXTR::
+	MOV     R0,-(SP)
+	MOV     R1,-(SP)
+	MOV     R2,-(SP)
+	MOV     R3,-(SP)
+	MOV     R4,-(SP)
+	MOV     R5,-(SP)
+
+	MOV     8.(SP),R1
+	MOV     6.(SP),R2
+	MOV     0.(SP),R0
+	JSR     PC,HMACSI
+
+	MOV     0.(SP),R0
+	MOV     4.(SP),R1
+	MOV     2.(SP),R2
+	JSR     PC,HMACSU
+
+	MOV     0.(SP),R0
+	MOV     10.(SP),R1
+	JSR     PC,HMACSF
+
+	POP     R5
+	POP     R4
+	POP     R3
+	POP     R2
+	POP     R1
+	POP     R0
+	RETURN
+
+
+;======================================================================
+; HKEXPD -- HKDF-Expand
+;
+;  R0 = OKM output buffer
+;  R1 = PRK (32-byte key)
+;  R2 = info pointer
+;  R3 = info length
+;  R4 = requested output length
+;  R5 = HKDFCTX (caller-owned)
+;======================================================================
+	.ENABL  LSB
+HKEXPD::
+	MOV     R0,-(SP)
+	MOV     R1,-(SP)
+	MOV     R2,-(SP)
+	MOV     R3,-(SP)
+	MOV     R4,-(SP)
+	MOV     R5,-(SP)
+
+	TST     2.(SP)
+	BEQ     90$
+
+	MOV     10.(SP),R5      ; output cursor
+	MOV     2.(SP),R4       ; remaining bytes
+	MOV     #1.,R3          ; counter
+
+10$:
+	MOV     0.(SP),R0
+	MOV     8.(SP),R1
+	MOV     #32.,R2
+	JSR     PC,HMACSI
+
+	CMP     R3,#1.
+	BEQ     20$
+
+	MOV     0.(SP),R0
+	MOV     0.(SP),R1
+	ADD     #HKFTPR,R1
+	MOV     #32.,R2
+	JSR     PC,HMACSU
+
+20$:
+	TST     4.(SP)
+	BEQ     30$
+
+	MOV     0.(SP),R0
+	MOV     6.(SP),R1
+	MOV     4.(SP),R2
+	JSR     PC,HMACSU
+
+30$:
+	MOV     R3,-(SP)
+	MOV     2.(SP),R0
+	MOV     SP,R1
+	MOV     #1.,R2
+	JSR     PC,HMACSU
+	TST     (SP)+
+
+	MOV     0.(SP),R0
+	MOV     0.(SP),R1
+	ADD     #HKFTPR,R1
+	JSR     PC,HMACSF
+
+	MOV     #32.,R2
+	CMP     R4,R2
+	BGE     40$
+	MOV     R4,R2
+40$:
+	SUB     R2,R4
+
+	MOV     0.(SP),R1
+	ADD     #HKFTPR,R1
+	MOV     R2,R0
+50$:
+	TST     R0
+	BEQ     60$
+	MOVB    (R1)+,(R5)+
+	DEC     R0
+	BR      50$
+
+60$:
+	INC     R3
+	CMP     R3,#256.
+	BEQ     90$
+
+	TST     R4
+	BNE     10$
+
+90$:
+	POP     R5
+	POP     R4
+	POP     R3
+	POP     R2
+	POP     R1
+	POP     R0
+	RETURN
+
+
+;======================================================================
+; HKEXPL -- HKDF-Expand-Label (RFC 8446)
+;
+;  R0 = caller-owned argument block (HX.* fields from CRYPTO.INC)
+;
+;  The public entry uses no stack-passed parameters, so it is safe through
+;  an RSX-11M-PLUS supervisor-library transfer vector.
+;======================================================================
+	.ENABL  LSB
+HKEXPL::
+	MOV     R0,-(SP)
+	MOV     R1,-(SP)
+	MOV     R2,-(SP)
+	MOV     R3,-(SP)
+	MOV     R4,-(SP)
+	MOV     R5,-(SP)
+
+	MOV     10.(SP),R5
+	MOV     HX.OLN(R5),-(SP)
+	MOV     HX.OUT(R5),R0
+	MOV     HX.SEC(R5),R1
+	MOV     HX.LAB(R5),R2
+	MOV     HX.LLN(R5),R3
+	MOV     HX.CTX(R5),R4
+	MOV     HX.WRK(R5),R5
+	JSR     PC,HKXLCM
+	TST     (SP)+
+
+	POP     R5
+	POP     R4
+	POP     R3
+	POP     R2
+	POP     R1
+	POP     R0
+	RETURN
+
+; Private register ABI used only by routines already executing in this
+; module.  R0-R5 retain the former meanings and 2(SP) is output length.
+	.ENABL  LSB
+HKXLCM:
+	TST     2.(SP)
+	BNE     10$
+	RETURN
+
+10$:
+	MOV     R0,-(SP)
+	MOV     R1,-(SP)
+	MOV     R2,-(SP)
+	MOV     R3,-(SP)
+	MOV     R4,-(SP)
+	MOV     R5,-(SP)
+
+	; Keep the output length in R5 until the HKEXPD call.
+	MOV     14.(SP),R5
+
+	MOV     4.(SP),R0
+	ADD     #<TLS13L+4.>,R0
+	TST     2.(SP)
+	BEQ     20$
+	ADD     #32.,R0
+20$:
+	CMP     R0,#64.
+	BGT     95$
+
+	SUB     #64.,SP
+
+	; Build HkdfLabel per RFC 8446 Section 7.1:
+	;   uint16  length          (big-endian output length)
+	;   uint8   label_length    (TLS13L + user label length)
+	;   opaque  label<7..255>   ("tls13 " + user label string)
+	;   opaque  context<0..255> (SHA-256 transcript hash or empty 0x00)
+	MOV     SP,R0
+	MOV     R5,R1
+	SWAB    R1
+	MOVB    R1,(R0)+              ; length high byte (big-endian)
+	SWAB    R1
+	MOVB    R1,(R0)+              ; length low byte
+
+	MOV     68.(SP),R1
+	ADD     #TLS13L,R1
+	MOVB    R1,(R0)+              ; label_length = TLS13L + user label len
+
+	; .ASCII  /tls13 /
+	MOVB	#'t,(R0)+
+	MOVB	#'l,(R0)+
+	MOVB	#'s,(R0)+
+	MOVB	#'1,(R0)+
+	MOVB	#'3,(R0)+
+	MOVB	#' ,(R0)+
+
+	MOV     70.(SP),R1
+	MOV     68.(SP),R2
+	TST     R2
+	BEQ     40$
+30$:
+	MOVB    (R1)+,(R0)+
+	SOB     R2,30$
+40$:
+
+	TST     66.(SP)
+	BEQ     60$
+	MOVB    #32.,(R0)+
+	MOV     66.(SP),R1
+	MOV     #32.,R2
+50$:
+	MOVB    (R1)+,(R0)+
+	SOB     R2,50$
+	BR      70$
+60$:
+	CLRB    (R0)+
+
+70$:
+	MOV     R0,R3
+	SUB     SP,R3
+
+	CMP     R3,#64.
+	BGT     90$
+
+	MOV     74.(SP),R0
+	MOV     72.(SP),R1
+	MOV     SP,R2
+	MOV     R5,R4
+	MOV     64.(SP),R5
+	JSR     PC,HKEXPD
+
+90$:
+	ADD     #64.,SP
+95$:
+	POP     R5
+	POP     R4
+	POP     R3
+	POP     R2
+	POP     R1
+	POP     R0
+	RETURN
+
+
+;======================================================================
+; DRSECR -- Derive-Secret (RFC 8446)
+;
+;  R0 = out buffer (32 bytes)
+;  R1 = secret pointer
+;  R2 = label string (without "tls13 " prefix)
+;  R3 = label length in bytes
+;  R4 = running SHA-256 transcript context pointer
+;  R5 = HKDFCTX (caller-owned)
+;======================================================================
+	.ENABL  LSB
+DRSECR::
+	MOV     R0,-(SP)
+	MOV     R1,-(SP)
+	MOV     R2,-(SP)
+	MOV     R3,-(SP)
+	MOV     R4,-(SP)
+	MOV     R5,-(SP)
+
+	MOV     0.(SP),R0
+	ADD     #HKFSCT,R0
+	MOV     2.(SP),R1
+	MOV     #SH2CSZ,R2
+10$:
+	MOVB    (R1)+,(R0)+
+	SOB     R2,10$
+
+	MOV     0.(SP),R0
+	ADD     #HKFSCT,R0
+	MOV     0.(SP),R1
+	ADD     #HKFDIG,R1
+	JSR     PC,SHAFIN
+
+	MOV     0.(SP),R4
+	ADD     #HKFDIG,R4
+
+	MOV     #32.,-(SP)
+	MOV     12.(SP),R0
+	MOV     10.(SP),R1
+	MOV     8.(SP),R2
+	MOV     6.(SP),R3
+	MOV     2.(SP),R5
+	JSR     PC,HKXLCM
+	TST     (SP)+
+
+	POP     R5
+	POP     R4
+	POP     R3
+	POP     R2
+	POP     R1
+	POP     R0
+	RETURN
+
+	.DSABL  LSB
+	.END

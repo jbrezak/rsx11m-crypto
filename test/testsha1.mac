@@ -1,0 +1,125 @@
+;======================================================================
+;  TESTSHA1.MAC TSTSHA1
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTSHA1 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTSHA1
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTSHA1 - SHA-1 RFC 3174 Test Driver
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S
+
+.PSECT  DATA,D,RW
+.EVEN
+
+; Context and Buffers
+CTX:    .BLKB   SH1CSZ              ; SHA-1 Context (96 bytes)
+OUT:    .BLKB   20.                 ; 160-bit Binary Digest
+HEXBUF: .BLKB   41.                 ; 40 Hex Chars + Null
+.EVEN
+
+; --- RFC 3174 Test Vectors ---
+
+; Vector 1: "abc"
+MSGAB1:   .ASCIZ /abc/
+LENAB1    = 3.
+.EVEN
+EXPAB1:   .ASCIZ /A9993E364706816ABA3E25717850C26C9CD0D89D/
+.EVEN
+
+; Vector 2: "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+MSGLN1:  .ASCIZ /abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq/
+LENLN1   = 56.
+.EVEN
+EXPLN1:  .ASCIZ /84983E441C3BD26EBAAE4AA1F95129E5E54670F1/
+.EVEN
+
+; Vector 3: 1,000,000 x 'a'
+MSGA1K:
+        .REPT   1000.
+        .BYTE   'a
+        .ENDR
+LENA1K    = 1000.
+CNTA1M    = 1000.
+.EVEN
+EXPA1M:   .ASCIZ /34AA973CD4C4DAA4F61EEB2BDBAD27316534016F/
+.EVEN
+
+; Labels for output
+LABAB1:   .ASCIZ /SHA1("abc") = /
+.EVEN
+LABLN1:  .ASCIZ /SHA1("a..q") = /
+.EVEN
+LABA1M:   .ASCIZ /SHA1("a" * 1,000,000) = /
+.EVEN
+
+.MACRO TSHA1 MSG, LEN, EXP, LABEL
+        MOV     #CTX, R0
+        JSR     PC, SHA1INI
+
+        MOV     #CTX, R0
+        MOV     #MSG, R1
+        MOV     #LEN, R2
+        JSR     PC, SHA1UPD
+
+        MOV     #CTX, R0
+        MOV     #OUT, R1
+        JSR     PC, SHA1FIN
+
+        MOV     #OUT, R0
+        MOV     #HEXBUF, R1
+        MOV     #40., R2
+        JSR     PC, HEXENC
+
+        MOV     #LABEL, R0
+        MOV     #EXP, R1
+        MOV     #HEXBUF, R2
+        JSR     PC, VERIFY
+.ENDM
+
+.MACRO TSHA1M MSG, LEN, CNT, EXP, LABEL
+        MOV     #CTX, R0
+        JSR     PC, SHA1INI
+
+        MOV     #CNT, R4
+10$:
+        MOV     #CTX, R0
+        MOV     #MSG, R1
+        MOV     #LEN, R2
+        JSR     PC, SHA1UPD
+        SOB     R4, 10$
+
+        MOV     #CTX, R0
+        MOV     #OUT, R1
+        JSR     PC, SHA1FIN
+
+        MOV     #OUT, R0
+        MOV     #HEXBUF, R1
+        MOV     #40., R2
+        JSR     PC, HEXENC
+
+        MOV     #LABEL, R0
+        MOV     #EXP, R1
+        MOV     #HEXBUF, R2
+        JSR     PC, VERIFY
+.ENDM
+
+.PSECT  CODE,I,RO
+.ENABL  LSB
+
+MAIN::
+        TSHA1  MSGAB1, LENAB1, EXPAB1, LABAB1
+        TSHA1  MSGLN1, LENLN1, EXPLN1, LABLN1
+        TSHA1M MSGA1K, LENA1K, CNTA1M, EXPA1M, LABA1M
+
+        EXIT$S
+        .END MAIN

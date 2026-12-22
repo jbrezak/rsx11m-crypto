@@ -1,0 +1,101 @@
+;======================================================================
+;  TSTS256.MAC TSTS256
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements the TSTS256 test harness and verification
+;  routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTS256
+;  VERSION:  1.00
+;======================================================================
+
+.TITLE  TSTS256 - SHA256 Test
+	.IDENT	/V01.00/
+
+.INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S
+
+.PSECT  DATA,D,RW
+.EVEN
+
+CTX:    .BLKB   SH2CSZ
+OUT:    .BLKB   32.
+HEXBUF: .BLKB   65.
+
+; Reference: https://cryptii.com/pipes/sha256-hash-calculator
+MSGEM6:     .ASCIZ /""/
+LENEM6      = 0.
+EXPEM6:     .ASCII /E3B0C44298FC1C149AFBF4C8996FB92/
+            .ASCIZ /427AE41E4649B934CA495991B7852B855/
+        .EVEN
+MSGAB6:     .ASCIZ /abc/
+LENAB6      = 3.
+EXPAB6:     .ASCII /BA7816BF8F01CFEA414140DE5DAE2223/
+            .ASCIZ /B00361A396177A9CB410FF61F20015AD/
+        .EVEN
+MSGLN6:     .ASCII /ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef/
+            .ASCIZ /ghijklmnopqrstuvwxyz0123456789/
+LENLN6      = 62.
+        .EVEN
+EXPLN6:     .ASCII /DB4BFCBD4DA0CD85A60C3C37D3FBD8805/
+            .ASCIZ /C77F15FC6B1FDFE614EE0A7C8FDB4C0/
+
+; Independent hybrid-KDF oracle: K_PQ=00..1F || K_CL=20..3F.
+HYBMSG: .BYTE ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .BYTE ^X20,^X21,^X22,^X23,^X24,^X25,^X26,^X27
+        .BYTE ^X28,^X29,^X2A,^X2B,^X2C,^X2D,^X2E,^X2F
+        .BYTE ^X30,^X31,^X32,^X33,^X34,^X35,^X36,^X37
+        .BYTE ^X38,^X39,^X3A,^X3B,^X3C,^X3D,^X3E,^X3F
+LENHY6      = 64.
+EXPHY6:     .ASCII /FDEAB9ACF3710362BD2658CDC9A29E8F/
+            .ASCIZ /9C757FCF9811603A8C447CD1D9151108/
+        .EVEN
+
+LABEM6:     .ASCIZ /SHA256("") = /
+        .EVEN
+LABAB6:     .ASCIZ /SHA256("abc") = /
+        .EVEN
+LABLN6:     .ASCIZ /SHA256("A..Z a..z 0..9") = /
+        .EVEN
+LABHY6:     .ASCIZ /SHA256(K_PQ || K_CL) = /
+        .EVEN
+
+.MACRO TSH256 MSG,LEN,EXP,LABEL
+        MOV     #CTX,R0
+        JSR     PC,SHAINI
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        JSR     PC,SHAUPD
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        JSR     PC,SHAFIN
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.PSECT  CODE,I,RO
+.ENABL  LSB
+
+MAIN::
+        TSH256 MSGEM6,LENEM6,EXPEM6,LABEM6
+        TSH256 MSGAB6,LENAB6,EXPAB6,LABAB6
+        TSH256 MSGLN6,LENLN6,EXPLN6,LABLN6
+        TSH256 HYBMSG,LENHY6,EXPHY6,LABHY6
+
+        EXIT$S
+        .END MAIN

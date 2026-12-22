@@ -1,0 +1,104 @@
+;======================================================================
+;  DIGEST.MAC DIGEST
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements DIGEST cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   DIGEST
+;  VERSION:  1.00
+;======================================================================
+
+       .TITLE  DIGEST - Shared Digest Macros
+	.IDENT	/V01.00/
+
+; F(x,y,z) = (x AND y) OR (~x AND z)
+.MACRO F32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        ; D = (x & y) | (~x & z)
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        COM     R0
+        BIC     R0, DLO
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        COM     R0
+        BIC     R0, DHI
+        MOV     ZLO, R1
+        BIC     XLO, R1
+        MOV     ZHI, R0
+        BIC     XHI, R0
+        BIS     R1, DLO
+        BIS     R0, DHI
+.ENDM
+
+; G(x,y,z) = (x AND z) OR (y AND ~z) (MD5)
+.MACRO G32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        ; D = (x & z) | (y & ~z)
+        MOV     XLO, DLO
+        MOV     ZLO, R0
+        COM     R0
+        BIC     R0, DLO
+        MOV     XHI, DHI
+        MOV     ZHI, R0
+        COM     R0
+        BIC     R0, DHI
+        MOV     YLO, R1
+        BIC     ZLO, R1
+        MOV     YHI, R0
+        BIC     ZHI, R0
+        BIS     R1, DLO
+        BIS     R0, DHI
+.ENDM
+
+; H(x,y,z) = x XOR y XOR z
+.MACRO H32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        ; D = x ^ y ^ z
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        XOR     R0, DLO
+        MOV     ZLO, R0
+        XOR     R0, DLO
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        XOR     R0, DHI
+        MOV     ZHI, R0
+        XOR     R0, DHI
+.ENDM
+
+; I(x,y,z) = y XOR (x OR ~z) (MD5)
+.MACRO I32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        ; D = y ^ (x | ~z)
+        MOV     ZLO, R1
+        COM     R1
+        BIS     XLO, R1
+        MOV     YLO, DLO
+        XOR     R1, DLO
+        MOV     ZHI, R0
+        COM     R0
+        BIS     XHI, R0
+        MOV     YHI, DHI
+        XOR     R0, DHI
+.ENDM
+
+; STEP AHI, ALO, BHI, BLO, CHI, CLO, DHI, DLO, MHI, MLO, S, THI, TLO, FUNC
+.MACRO STEP AHI, ALO, BHI, BLO, CHI, CLO, DHI, DLO, MHI, MLO, S, THI, TLO, FUNC
+        FUNC    R4, R5, BHI, BLO, CHI, CLO, DHI, DLO
+        ADD32   AHI, ALO, R4, R5
+        ADD32   AHI, ALO, MHI, MLO
+        ADD     #TLO, ALO
+        ADC     AHI
+        ADD     #THI, AHI
+        ; Inline ROTL32 without conditional assembly for macro11 compatibility
+        MOV     ALO, R5
+        MOV     AHI, R4
+        .REPT S
+            ASL     R5
+            ROL     R4
+            ADC     R5
+        .ENDR
+        ADD32   R4, R5, BHI, BLO
+        MOV     R4, AHI
+        MOV     R5, ALO
+.ENDM STEP

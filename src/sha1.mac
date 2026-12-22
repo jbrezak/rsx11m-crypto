@@ -1,0 +1,489 @@
+;======================================================================
+;  SHA1.MAC SHA1
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements SHA1 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SHA1
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SHA1 Algorithm
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+        .MCALL  ADD32,MOV32,XOR32,CH,MAJ,ROTL32
+        .MCALL  RETURN,PUSH,POP
+
+;
+;----------------------------------------------------------------------
+;  CONTEXT OFFSETS AND SIZE
+;----------------------------------------------------------------------
+H0OF1   =       0.
+H1OF1   =       4.
+H2OF1   =       8.
+H3OF1   =       12.
+H4OF1   =       16.
+LENOF1  =       20.     ; 64-bit bit count
+IDXOF1  =       28.     ; buffer index (0-63)
+BUFOF1  =       30.     ; 64-byte buffer
+WOF1    =       96.     ; W schedule (80 words, 320 bytes)
+CTXSZ1  =       SH1CSZ
+
+        .IF NE, <LENOF1-SH1LEN>+<IDXOF1-SH1IDX>+<BUFOF1-SH1BUF>+<WOF1-SH1WOF>
+        .ERROR  ; SHA-1 context layout differs from crypto.inc (SH1LEN/IDX/BUF/WOF)
+        .ENDC
+
+; Stack frame offsets (A..E and TEMP) within SHACOM
+AOF1    =       0.
+BOF1    =       4.
+COF1    =       8.
+DOF1    =       12.
+EOF1    =       16.
+TOF1    =       20.
+
+;
+;----------------------------------------------------------------------
+;  SHA-1 Initial Hash Values (H0-H4)
+;  From FIPS PUB 180-4, Section 5.3.1
+;----------------------------------------------------------------------
+H0INIL  = ^X2301                 ; H0 = 0x67452301
+H0INIH  = ^X6745
+H1INIL  = ^X0AB89                ; H1 = 0xEFCDAB89
+H1INIH  = ^X0EFCD
+H2INIL  = ^X0DCFE                ; H2 = 0x98BADCFE
+H2INIH  = ^X98BA
+H3INIL  = ^X5476                 ; H3 = 0x10325476
+H3INIH  = ^X1032
+H4INIL  = ^X0E1F0                ; H4 = 0xC3D2E1F0
+H4INIH  = ^X0C3D2
+
+;
+;----------------------------------------------------------------------
+;  SHA-1 Round Constants K
+;----------------------------------------------------------------------
+K0L = ^X7999     ; 0x5A827999
+K0H = ^X5A82
+K1L = ^X0EBA1    ; 0x6ED9EBA1
+K1H = ^X6ED9
+K2L = ^X0BCDC    ; 0x8F1BBCDC
+K2H = ^X8F1B
+K3L = ^X0C1D6    ; 0xCA62C1D6
+K3H = ^X0CA62
+
+        .PSECT  CODE,I,RO
+;
+;======================================================================
+;  ENTRY: SHA1INI
+;  R0 = CTX (base address of context buffer)
+;---------------------------------------------------------------------
+;  Initializes SHA-1 context:
+;    - Loads initial hash values H0-H4
+;    - Clears 64-bit bit count and buffer index
+;    - Zeroes 64-byte input buffer
+;======================================================================
+
+        .ENABL  LSB
+SHA1INI::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        MOV32   2.(R0),  0.(R0),  #H0INIH, #H0INIL
+        MOV32   6.(R0),  4.(R0),  #H1INIH, #H1INIL
+        MOV32   10.(R0), 8.(R0),  #H2INIH, #H2INIL
+        MOV32   14.(R0), 12.(R0), #H3INIH, #H3INIL
+        MOV32   18.(R0), 16.(R0), #H4INIH, #H4INIL
+
+        CLR     LENOF1(R0)
+        CLR     LENOF1+2(R0)
+        CLR     LENOF1+4(R0)
+        CLR     LENOF1+6(R0)
+        CLR     IDXOF1(R0)
+
+        MOV     R0,R1
+        ADD     #BUFOF1,R1
+        MOV     #32.,R2
+10$:
+        CLR     (R1)+
+        SOB     R2,10$
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+
+;----------------------------------------------------------------------
+;  SHA-1 compression frame (stack), byte offsets from SP.
+;  Five 32-bit working variables live in memory slots S0..S4 (LSW first).
+;  The rounds are unrolled five at a time and the roles A..E rotate
+;  through the slots, so no variable is ever moved: the new A is stored
+;  over the old E, and the old B is rotated in place to become C.
+;----------------------------------------------------------------------
+SS0     =       0.
+SS1     =       4.
+SS2     =       8.
+SS3     =       12.
+SS4     =       16.
+SCNT    =       20.             ; loop counter word
+SCTX    =       22.             ; saved context pointer
+SFRSZ   =       24.
+
+;----------------------------------------------------------------------
+;  ROTL5 - R0:R1 = ROTL32(slot,5)    (R0 = high word, R1 = low word)
+;  Clobbers R2,R3.  The shift count is constant: no data dependence.
+;----------------------------------------------------------------------
+        .MACRO  ROTL5   A
+        MOV     A+2(SP),R0
+        MOV     A(SP),R1
+        MOV     R0,R2
+        MOV     R1,R3
+        ASHC    #5.,R0
+        ASHC    #-27.,R2
+        BIC     #^C37,R3
+        BIS     R3,R1
+        .ENDM
+
+;----------------------------------------------------------------------
+;  f functions on one 16-bit half: operands are frame offsets of the
+;  B, C, D halves; the result is left in R3.  Clobbers R2,R5.
+;  The PDP-11 has no AND: AND is built from COM/BIC.
+;----------------------------------------------------------------------
+        .MACRO  CHF     B,C,D           ; (B & C) | (~B & D)
+        MOV     B(SP),R2
+        COM     R2
+        MOV     D(SP),R3
+        BIC     B(SP),R3
+        MOV     C(SP),R5
+        BIC     R2,R5
+        BIS     R5,R3
+        .ENDM
+
+        .MACRO  PARF    B,C,D           ; B ^ C ^ D
+        MOV     B(SP),R2
+        MOV     C(SP),R3
+        XOR     R3,R2
+        MOV     D(SP),R3
+        XOR     R2,R3
+        .ENDM
+
+        .MACRO  MAJF    B,C,D           ; (B & C) | (D & (B | C))
+        MOV     B(SP),R3
+        BIS     C(SP),R3
+        MOV     D(SP),R2
+        COM     R2
+        BIC     R2,R3
+        MOV     C(SP),R2
+        COM     R2
+        MOV     B(SP),R5
+        BIC     R2,R5
+        BIS     R5,R3
+        .ENDM
+
+;----------------------------------------------------------------------
+;  ROUND - one SHA-1 round.
+;    temp = ROTL5(A) + f(B,C,D) + E + K + W[t]
+;    E-slot := temp (new A);  B-slot := ROTL30(B) (new C)
+;  A,B,C,D,E are frame offsets; WO is the byte offset of W[t] from R4.
+;----------------------------------------------------------------------
+        .MACRO  ROUND   A,B,C,D,E,FT,KL,KH,WO
+        ROTL5   A
+        FT      B,C,D
+        ADD     R3,R1
+        ADC     R0
+        FT      B+2,C+2,D+2
+        ADD     R3,R0
+        ADD     E(SP),R1
+        ADC     R0
+        ADD     E+2(SP),R0
+        ADD     WO(R4),R1
+        ADC     R0
+        ADD     WO+2(R4),R0
+        ADD     #KL,R1
+        ADC     R0
+        ADD     #KH,R0
+        MOV     R1,E(SP)
+        MOV     R0,E+2(SP)
+        ; ROTL30(B) = ROTR2(B), in place.
+        MOV     B+2(SP),R0
+        MOV     B(SP),R1
+        MOV     R0,R2
+        MOV     R1,R3
+        ASHC    #-2.,R0
+        BIC     #140000,R0
+        ASHC    #30.,R2
+        BIS     R2,R0
+        MOV     R0,B+2(SP)
+        MOV     R1,B(SP)
+        .ENDM
+
+;----------------------------------------------------------------------
+;  PHASE - twenty rounds as four passes of five unrolled rounds.
+;----------------------------------------------------------------------
+        .MACRO  PHASE   FT,KL,KH,?LOOP,?DONE
+        MOV     #4.,SCNT(SP)
+LOOP:   ROUND   SS0,SS1,SS2,SS3,SS4,FT,KL,KH,0.
+        ROUND   SS4,SS0,SS1,SS2,SS3,FT,KL,KH,4.
+        ROUND   SS3,SS4,SS0,SS1,SS2,FT,KL,KH,8.
+        ROUND   SS2,SS3,SS4,SS0,SS1,FT,KL,KH,12.
+        ROUND   SS1,SS2,SS3,SS4,SS0,FT,KL,KH,16.
+        ADD     #20.,R4
+        DEC     SCNT(SP)
+        BEQ     DONE
+        JMP     LOOP
+DONE:
+        .ENDM
+
+;======================================================================
+;  ENTRY: SHA1COM  (module-local)
+;  R0 = CTX
+;---------------------------------------------------------------------
+;  Compress the 64-byte buffer in the context: convert it to W[0..15]
+;  (big-endian words, LSW first in memory) and run SHA1CR.
+;======================================================================
+
+        .ENABL  LSB
+SHA1COM:
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R1
+        ADD     #BUFOF1,R1              ; R1 = input buffer
+        MOV     R0,R3
+        ADD     #WOF1,R3                ; R3 = W[0]
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R4
+        SWAB    R4
+        MOV     R4,2(R3)                ; high word = bytes 0,1
+        MOV     (R1)+,R4
+        SWAB    R4
+        MOV     R4,(R3)                 ; low word = bytes 2,3
+        ADD     #4.,R3
+        SOB     R5,10$
+        JSR     PC,SHA1CR
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: SHA1CR
+;  R0 = CTX (H0..H4 at offset 0, W[0..15] at WOF1 already filled)
+;---------------------------------------------------------------------
+;  Expand W[16..79] in place, run the 80 rounds, and add the result into
+;  H0..H4.  W[0..15] are left intact (so a caller that reuses the same
+;  message words may call again).  Preserves R0-R5.  Constant time: the
+;  only branches are the public loop counters.
+;
+;  Semi-internal helper shared with PBKDF2 (PB2SH1); not part of the
+;  documented consumer ABI.
+;======================================================================
+
+        .ENABL  LSB
+SHA1CR::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        SUB     #SFRSZ,SP
+        MOV     R0,SCTX(SP)
+
+        ; Load A..E from H0..H4.
+        MOV     (R0),SS0(SP)
+        MOV     2.(R0),SS0+2(SP)
+        MOV     4.(R0),SS1(SP)
+        MOV     6.(R0),SS1+2(SP)
+        MOV     8.(R0),SS2(SP)
+        MOV     10.(R0),SS2+2(SP)
+        MOV     12.(R0),SS3(SP)
+        MOV     14.(R0),SS3+2(SP)
+        MOV     16.(R0),SS4(SP)
+        MOV     18.(R0),SS4+2(SP)
+
+        ; Expand W[16..79]:  W[t] = ROTL1(W[t-3]^W[t-8]^W[t-14]^W[t-16]).
+        MOV     R0,R4
+        ADD     #WOF1+64.,R4            ; R4 = &W[16]
+        MOV     #64.,R5
+10$:    MOV     -12.(R4),R0             ; low words
+        MOV     -32.(R4),R1
+        XOR     R1,R0
+        MOV     -56.(R4),R1
+        XOR     R1,R0
+        MOV     -64.(R4),R1
+        XOR     R1,R0
+        MOV     -10.(R4),R2             ; high words
+        MOV     -30.(R4),R1
+        XOR     R1,R2
+        MOV     -54.(R4),R1
+        XOR     R1,R2
+        MOV     -62.(R4),R1
+        XOR     R1,R2
+        ASL     R0                      ; ROTL1 of R2:R0
+        ROL     R2
+        ADC     R0
+        MOV     R0,(R4)
+        MOV     R2,2.(R4)
+        ADD     #4.,R4
+        SOB     R5,10$
+
+        ; 80 rounds.
+        MOV     SCTX(SP),R4
+        ADD     #WOF1,R4                ; R4 = &W[0]
+        PHASE   CHF,K0L,K0H
+        PHASE   PARF,K1L,K1H
+        PHASE   MAJF,K2L,K2H
+        PHASE   PARF,K3L,K3H
+
+        ; H += A..E  (the role mapping has returned to S0..S4).
+        MOV     SCTX(SP),R0
+        ADD     SS0(SP),(R0)
+        ADC     2.(R0)
+        ADD     SS0+2(SP),2.(R0)
+        ADD     SS1(SP),4.(R0)
+        ADC     6.(R0)
+        ADD     SS1+2(SP),6.(R0)
+        ADD     SS2(SP),8.(R0)
+        ADC     10.(R0)
+        ADD     SS2+2(SP),10.(R0)
+        ADD     SS3(SP),12.(R0)
+        ADC     14.(R0)
+        ADD     SS3+2(SP),14.(R0)
+        ADD     SS4(SP),16.(R0)
+        ADC     18.(R0)
+        ADD     SS4+2(SP),18.(R0)
+
+        ; The working variables are derived from the message: clear them.
+        MOV     SP,R1
+        MOV     #SFRSZ/2,R2
+20$:    CLR     (R1)+
+        SOB     R2,20$
+        ADD     #SFRSZ,SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: SHA1UPD
+;  R0 = CTX, R1 = PTR, R2 = LEN (bytes)
+;======================================================================
+
+        .ENABL  LSB
+SHA1UPD::
+        PUSH    <R1,R2,R3,R4,R5>
+
+10$:    TST     R2
+        BEQ     90$
+
+        MOV     IDXOF1(R0), R3         ; index
+        MOV     #64., R4
+        SUB     R3, R4                 ; space
+
+        CMP     R2, R4
+        BLO     20$
+        MOV     R4, R4
+        BR      30$
+20$:    MOV     R2, R4
+30$:
+        ADD     R4, R3
+        MOV     R3, IDXOF1(R0)
+
+        ; bitcount += R4 * 8
+        MOV     R4, R5
+        ASL     R5
+        ASL     R5
+        ASL     R5
+        ADD     R5, LENOF1(R0)
+        ADC     LENOF1+2(R0)
+        ADC     LENOF1+4(R0)
+        ADC     LENOF1+6(R0)
+
+        ; copy bytes into buffer
+        MOV     IDXOF1(R0), R3
+        SUB     R4, R3
+        MOV     R0, R5
+        ADD     #BUFOF1, R5
+        ADD     R3, R5
+        TST     R4
+        BEQ     50$
+        PUSH    R4
+40$:    MOVB    (R1)+, (R5)+
+        SOB     R4, 40$
+        POP     R4
+50$:
+        CMP     IDXOF1(R0), #64.
+        BNE     60$
+        JSR     PC, SHA1COM
+        CLR     IDXOF1(R0)
+60$:
+        SUB     R4, R2
+        BR      10$
+
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: SHA1FIN
+;  R0 = CTX, R1 = OUT (20-byte output buffer)
+;======================================================================
+
+        .ENABL  LSB
+SHA1FIN::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        MOV     IDXOF1(R0), R2
+
+        ; append 0x80
+        MOV     R0, R3
+        ADD     #BUFOF1, R3
+        ADD     R2, R3
+        MOVB    #^X80, (R3)
+        INC     R2
+
+10$:    CMP     R2, #56.
+        BEQ     30$
+        CMP     R2, #64.
+        BLO     20$
+
+        JSR     PC, SHA1COM
+        CLR     R2
+        BR      10$
+
+20$:    MOV     R0, R3
+        ADD     #BUFOF1, R3
+        ADD     R2, R3
+        CLRB    (R3)
+        INC     R2
+        BR      10$
+
+30$:    ; Append 64-bit bit count (big-endian)
+        MOV     LENOF1+6(R0), R3
+        SWAB    R3
+        MOV     R3, BUFOF1+56.(R0)
+        MOV     LENOF1+4(R0), R3
+        SWAB    R3
+        MOV     R3, BUFOF1+58.(R0)
+        MOV     LENOF1+2(R0), R3
+        SWAB    R3
+        MOV     R3, BUFOF1+60.(R0)
+        MOV     LENOF1(R0), R3
+        SWAB    R3
+        MOV     R3, BUFOF1+62.(R0)
+
+        JSR     PC, SHA1COM
+
+        ; Output digest (big-endian)
+        MOV     R1, R3
+        MOV     #5., R4
+40$:    MOV     2.(R0), R5
+        SWAB    R5
+        MOV     R5, (R3)+
+        MOV     (R0), R5
+        SWAB    R5
+        MOV     R5, (R3)+
+        ADD     #4, R0
+        SOB     R4, 40$
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+        .END

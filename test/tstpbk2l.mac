@@ -1,0 +1,6 @@
+;======================================================================
+;  TSTPBK2L.MAC TSTPBK2L
+;  tstpbk2 with the 32-bit iteration-count cases enabled (about a minute).
+;======================================================================
+LONG    =       1
+        .INCLUDE /tstpbk2.mac/

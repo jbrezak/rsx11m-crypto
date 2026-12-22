@@ -1,0 +1,132 @@
+;======================================================================
+;  NTRCT.MAC NTRCT
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  sntrup761 rounded ciphertext codec (Encode_round / Decode_round).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   NTRCT
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  NTRCT - sntrup761 Encode_round Decode_round
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+PVAL    = 761.
+QHAF    = 2295.
+RMOD    = 1531.
+RQOF    = 0.
+MQOF    = 1522.
+WKOF    = 3044.
+
+;----------------------------------------------------------------------
+; NTRREN -- Encode_round for 761 rounded Fq coefficients.
+;
+;   R0 = output byte buffer (1007 bytes)
+;   R1 = input polynomial (761 words)
+;   R4 = context (NTRCSZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRREN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R4,R5
+        MOV     R5,R2
+        ADD     #WKOF,R2
+        MOV     R0,(R2)
+
+        MOV     R5,R2
+        ADD     #RQOF,R2
+        MOV     R5,R3
+        ADD     #MQOF,R3
+        MOV     #PVAL,R4
+10$:
+        MOV     (R1)+,R0
+        ADD     #QHAF,R0
+        MOV     R1,-(SP)
+        MUL     #10923.,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        MOV     R2,-(SP)
+        MOV     #15.,R2
+20$:
+        ASR     R1
+        ROR     R0
+        SOB     R2,20$
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     R0,(R2)+
+        MOV     #RMOD,(R3)+
+        SOB     R4,10$
+
+        MOV     R5,R1
+        ADD     #RQOF,R1
+        MOV     R5,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+        MOV     R5,R4
+        ADD     #WKOF,R4
+        MOV     R5,R0
+        ADD     #WKOF,R0
+        MOV     (R0),R0
+        MOV     R0,R5
+        ADD     #NTRRBZ,R5       ; output end (exclusive)
+        JSR     PC,NTEENC
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRRDE -- Decode_round for 761 rounded Fq coefficients.
+;
+;   R0 = output polynomial (761 words)
+;   R1 = input byte buffer (1007 bytes)
+;   R4 = context (NTRCSZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRRDE::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R4,-(SP)
+
+        MOV     R4,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+10$:
+        MOV     #RMOD,(R2)+
+        SOB     R3,10$
+
+        MOV     R4,R0
+        ADD     #RQOF,R0
+        MOV     R4,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+        ADD     #WKOF,R4
+        JSR     PC,NTEDEC
+
+        MOV     (SP),R2
+        ADD     #RQOF,R2
+        MOV     #PVAL,R3
+20$:
+        MOV     (R2)+,R0
+        MOV     #3.,R1
+        MUL     R1,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        SUB     #QHAF,R0
+        MOV     R0,(R5)+
+        SOB     R3,20$
+
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END

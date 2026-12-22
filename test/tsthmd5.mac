@@ -1,0 +1,93 @@
+;======================================================================
+;  TSTHMD5.MAC TSTHMD5
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTHMD5 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTHMD5
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTHMD5 - HMAC-MD5 Test
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S
+
+.PSECT  DATA,D,RW
+
+CTX:    .BLKB   HM5CSZ
+OUT:    .BLKB   16.
+HEXBUF: .BLKB   33.
+        .EVEN
+
+; Test Case: abc / key - https://codebeautify.org/hmac-generator
+MSGABC: .ASCIZ /abc/
+LENABC  = 3.
+KEYSHO: .ASCIZ /key/
+KLNSHO  = 3.
+EXHMAK: .ASCIZ /D2FE98063F876B03193AFB49B4979591/
+        .EVEN
+LABHK5: .ASCIZ /HMAC-MD5("abc","key") = /
+        .EVEN
+; Test Case: RFC 2202 TC1 - https://cryptii.com/pipes/hmac 
+KEY1:   .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+        .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+        .EVEN
+KLEN1   = 20.
+MSG1:   .ASCIZ /Hi There/
+LEN1    = 8.
+        .EVEN
+EXP1:   .ASCIZ /5CCEC34EA9656392457FA1AC27F08FBC/
+        .EVEN
+LAB1:   .ASCIZ /HMAC-MD5(RFC2202-1) = /
+        .EVEN
+; Test Case: RFC 2202 TC2
+MSG2:   .ASCIZ /what do ya want for nothing?/
+LEN2    = 28.
+        .EVEN
+KEY2:   .ASCIZ /Jefe/
+        .EVEN
+KLEN2   = 4.
+EXP2:   .ASCIZ /750C783E6AB0B503EAA86E310A5DB738/
+        .EVEN
+LAB2:   .ASCIZ /HMAC-MD5(RFC2202-2) = /
+        .EVEN
+
+.MACRO THMD5T MSG,LEN,KEY,KLEN,EXP,LABEL
+        MOV     #CTX,R0
+        MOV     #KEY,R1
+        MOV     #KLEN,R2
+        JSR     PC,HMACMI
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        JSR     PC,HMACMU
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMACMF
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.PSECT  CODE,I,RO
+.EVEN
+.ENABL  LSB
+MAIN::
+        THMD5T MSGABC,LENABC,KEYSHO,KLNSHO,EXHMAK,LABHK5
+        THMD5T MSG1,LEN1,KEY1,KLEN1,EXP1,LAB1
+        THMD5T MSG2,LEN2,KEY2,KLEN2,EXP2,LAB2
+
+        EXIT$S
+        .END    MAIN

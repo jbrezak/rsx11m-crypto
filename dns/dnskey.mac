@@ -1,0 +1,477 @@
+;======================================================================
+; DNSKEY -- FCS key file and Base64
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSKEY
+        .IDENT  /V01.00/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  PFCS$S,FDAT$R,FDRC$R,FDBF$R,OPNS$R,GET$,CLOSE$
+        .MCALL  .MSG,CALL,RETURN,PUSH,POP
+TILUN   == 4
+TIEFN   == 4
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DKEY -- read selected TSIG.KEY and parse tsig-keygen key block.
+; Contract: Reads FCS key file; C clear with KEYBIN/KEYLEN.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DKEY::
+        MOV     #FSDEF,FSPEC
+        MOV     #FSDEFL,FSLEN
+        MOV     #LTSIG,R0
+        MOV     #LTSIGL,R1
+        MOV     #SB,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCS     10$
+        MOV     #FSALT,FSPEC
+        MOV     #FSALTL,FSLEN
+10$:    PFCS$S  ,,#KFLUN,FSPEC,FSLEN,#FNBUF,#80.,#FNSZ,#PRSBLK,#PRSSZ,,,#0
+        MOV     PRSBLK+O$DEVS,FSP
+        MOV     PRSBLK+O$DEVA,FSP+2
+        MOV     PRSBLK+O$DIRS,FSP+4
+        MOV     PRSBLK+O$DIRA,FSP+6
+        MOV     PRSBLK+O$NAMS,FSP+10
+        ADD     PRSBLK+O$TYPS,FSP+10
+        ADD     PRSBLK+O$VERS,FSP+10
+        MOV     PRSBLK+O$NAMA,FSP+12
+        FDAT$R  #KFDB,#R.VAR,#FD.CR,#0
+        FDRC$R  #KFDB,#0,#KREC,#RECSZ
+        FDBF$R  #KFDB,,#RECSZ,#1,#FD.RAH
+        OPNS$R  #KFDB,,,,,,80$
+        .MSG    <"DNSUPD: TSIG file open">
+        CLR     TXTLEN
+20$:    GET$    #KFDB,,,60$
+        MOV     KFDB+F.NRBD,R1
+        MOV     TXTLEN,R2
+        ADD     R1,R2
+        INC     R2
+        CMP     R2,#TXTSZ
+        BHI     70$
+        MOV     #KREC,R0
+        MOV     #TXT,R2
+        ADD     TXTLEN,R2
+        CALL    DCOPY
+        MOVB    #40,(R2)+      ; separator between FCS records
+        MOV     R2,R0
+        SUB     #TXT,R0
+        MOV     R0,TXTLEN
+        BR      20$
+60$:    TST     (SP)+
+        CMPB    KFDB+F.ERR,#-10.
+        BNE     75$
+        CLOSE$  #KFDB
+        .MSG    <"DNSUPD: TSIG file read, %D bytes">,<TXTLEN>
+        CLR     TIDX
+        CALL    DPARKEY
+        RETURN
+70$:    CLOSE$  #KFDB
+        .MSG    <"DNSUPD: TSIG file too long">
+        SEC
+        RETURN
+75$:    CLOSE$  #KFDB
+        .MSG    <"DNSUPD: TSIG read error %O">,<KFDB+F.ERR>
+        SEC
+        RETURN
+80$:    TST     (SP)+
+        .MSG    <"DNSUPD: TSIG open error %O">,<KFDB+F.ERR>
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DTOK -- next token from TXT, supports quoted strings and punctuation.
+; Contract: TIDX cursor; C clear with TOK/TOKLEN/TOKTYP.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+; TOKTYP=0 at end; carry set for malformed or overlong input.
+        .ENABL  LSB
+DTOK:
+        CLR     TOKLEN
+        CLR     TOKTYP
+        MOV     TIDX,R4
+10$:    CMP     R4,TXTLEN
+        BHIS    80$
+        MOVB    TXT(R4),R0
+        BIC     #177400,R0
+        CMP     R0,#40
+        BHI     20$
+        INC     R4
+        BR      10$
+20$:    CMPB    R0,#'"
+        BEQ     40$
+        CMPB    R0,#'{
+        BEQ     30$
+        CMPB    R0,#'}
+        BEQ     30$
+        CMPB    R0,#';
+        BNE     50$
+30$:    MOVB    R0,TOK
+        MOV     #1,TOKLEN
+        MOV     #3,TOKTYP
+        INC     R4
+        BR      80$
+40$:    MOV     #2,TOKTYP
+        INC     R4
+45$:    CMP     R4,TXTLEN
+        BLO     500$
+        JMP     90$
+500$:
+        MOVB    TXT(R4),R0
+        INC     R4
+        CMPB    R0,#'"
+        BEQ     80$
+        CMP     TOKLEN,#256.
+        BLO     505$
+        JMP     90$
+505$:
+        MOV     TOKLEN,R1
+        MOVB    R0,TOK(R1)
+        INC     TOKLEN
+        BR      45$
+50$:    MOV     #1,TOKTYP
+55$:    CMP     R4,TXTLEN
+        BHIS    80$
+        MOVB    TXT(R4),R0
+        BIC     #177400,R0
+        CMP     R0,#40
+        BLOS    80$
+        CMPB    R0,#'{
+        BEQ     80$
+        CMPB    R0,#'}
+        BEQ     80$
+        CMPB    R0,#';
+        BEQ     80$
+        CMP     TOKLEN,#256.
+        BLO     510$
+        JMP     90$
+510$:
+        MOV     TOKLEN,R1
+        MOVB    R0,TOK(R1)
+        INC     TOKLEN
+        INC     R4
+        BR      55$
+80$:    MOV     R4,TIDX
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DEXP -- expect literal R0/R1 with token type R2, case-insensitive.
+; Contract: R0 literal, R1 length, R2 type; C clear on match.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DEXP:
+        MOV     R0,EXPLIT
+        MOV     R1,EXPLEN
+        MOV     R2,EXPTYP
+        CALL    DTOK
+        BCC     500$
+        JMP     90$
+500$:
+        CMP     TOKTYP,EXPTYP
+        BEQ     505$
+        JMP     90$
+505$:
+        CMP     TOKLEN,EXPLEN
+        BEQ     510$
+        JMP     90$
+510$:
+        MOV     EXPLIT,R1
+        MOV     #TOK,R2
+        MOV     TOKLEN,R3
+        CALL    DCMP
+        BCC     515$
+        JMP     90$
+515$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DPARKEY -- exact key/algorithm/secret grammar.
+; Contract: TXT text and KTXT identity; C clear with decoded key.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DPARKEY:
+        MOV     #1,KSTAGE
+        MOV     #KWORD,R0
+        MOV     #KWORDL,R1
+        MOV     #1,R2
+        CALL    DEXP
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     #2,KSTAGE
+        CALL    DTOK
+        BCC     505$
+        JMP     90$
+505$:
+        CMP     TOKTYP,#2
+        BEQ     510$
+        JMP     90$
+510$:
+        MOV     TOKLEN,R0
+        BNE     515$
+        JMP     90$
+515$:
+        CMPB    TOK-1(R0),#'.
+        BNE     10$
+        DEC     TOKLEN
+10$:    CMP     TOKLEN,KTLEN
+        BEQ     520$
+        JMP     90$
+520$:
+        MOV     #TOK,R1
+        MOV     TOKLEN,R2
+        CALL    DLOWER
+        MOV     #TOK,R1
+        MOV     #KTXT,R2
+        MOV     KTLEN,R3
+        CALL    DCMP
+        BCC     525$
+        JMP     90$
+525$:
+        MOV     #3,KSTAGE
+        MOV     #LBRAC,R0
+        MOV     #1,R1
+        MOV     #3,R2
+        CALL    DEXP
+        BCC     530$
+        JMP     90$
+530$:
+        MOV     #AWORD,R0
+        MOV     #AWORDL,R1
+        MOV     #1,R2
+        CALL    DEXP
+        BCC     535$
+        JMP     90$
+535$:
+        MOV     #HWORD,R0
+        MOV     #HWORDL,R1
+        MOV     #1,R2
+        CALL    DEXP
+        BCC     540$
+        JMP     90$
+540$:
+        MOV     #4,KSTAGE
+        MOV     #SEMIC,R0
+        MOV     #1,R1
+        MOV     #3,R2
+        CALL    DEXP
+        BCC     545$
+        JMP     90$
+545$:
+        MOV     #SWORD,R0
+        MOV     #SWORDL,R1
+        MOV     #1,R2
+        CALL    DEXP
+        BCC     550$
+        JMP     90$
+550$:
+        MOV     #5,KSTAGE
+        CALL    DTOK
+        BCC     555$
+        JMP     90$
+555$:
+        CMP     TOKTYP,#2
+        BEQ     560$
+        JMP     90$
+560$:
+        CALL    DB64
+        BCC     565$
+        JMP     90$
+565$:
+        MOV     #6,KSTAGE
+        MOV     #SEMIC,R0
+        MOV     #1,R1
+        MOV     #3,R2
+        CALL    DEXP
+        BCC     570$
+        JMP     90$
+570$:
+        MOV     #RBRAC,R0
+        MOV     #1,R1
+        MOV     #3,R2
+        CALL    DEXP
+        BCC     575$
+        JMP     90$
+575$:
+        MOV     #SEMIC,R0
+        MOV     #1,R1
+        MOV     #3,R2
+        CALL    DEXP
+        BCC     580$
+        JMP     90$
+580$:
+        CALL    DTOK
+        BCC     585$
+        JMP     90$
+585$:
+        TST     TOKTYP
+        BEQ     590$
+        JMP     90$
+590$:
+        CLC
+        RETURN
+90$:    .MSG    <"DNSUPD: TSIG parse stage %D failed">,<KSTAGE>
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DB64V -- R0=ASCII Base64 character, R0=sextet, C on error.
+; Contract: R0 ASCII byte; C clear with 6-bit value in R0.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DB64V:
+        BIC     #177400,R0
+        CMPB    R0,#'A
+        BLO     10$
+        CMPB    R0,#'Z
+        BHI     10$
+        SUB     #'A,R0
+        CLC
+        RETURN
+10$:    CMPB    R0,#'a
+        BLO     20$
+        CMPB    R0,#'z
+        BHI     20$
+        SUB     #'a-26.,R0
+        CLC
+        RETURN
+20$:    CMPB    R0,#'0
+        BLO     30$
+        CMPB    R0,#'9
+        BHI     30$
+        SUB     #'0-52.,R0
+        CLC
+        RETURN
+30$:    CMPB    R0,#'+
+        BNE     40$
+        MOV     #62.,R0
+        CLC
+        RETURN
+40$:    CMPB    R0,#'/
+        BEQ     500$
+        JMP     90$
+500$:
+        MOV     #63.,R0
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DB64 -- strict padded Base64 token -> KEYBIN.
+; Contract: TOK quoted secret; C clear with KEYBIN/KEYLEN.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DB64:
+        CLR     KEYLEN
+        MOV     TOKLEN,R2
+        BNE     500$
+        JMP     90$
+500$:
+        BIT     #3,R2
+        BEQ     505$
+        JMP     90$
+505$:
+        MOV     #TOK,R4
+10$:    MOVB    (R4)+,R0
+        CALL    DB64V
+        BCC     510$
+        JMP     90$
+510$:
+        MOV     R0,BQ0
+        MOVB    (R4)+,R0
+        CALL    DB64V
+        BCC     515$
+        JMP     90$
+515$:
+        MOV     R0,BQ1
+        MOVB    (R4)+,R0
+        CMPB    R0,#'=
+        BEQ     30$
+        CALL    DB64V
+        BCC     520$
+        JMP     90$
+520$:
+        MOV     R0,BQ2
+        MOVB    (R4)+,R0
+        CMPB    R0,#'=
+        BEQ     20$
+        CALL    DB64V
+        BCC     525$
+        JMP     90$
+525$:
+        MOV     R0,BQ3
+        MOV     #3,R5
+        BR      40$
+20$:    CLR     BQ3
+        MOV     #2,R5
+        BR      40$
+30$:    CLRB    R0
+        CMPB    (R4)+,#'=
+        BEQ     530$
+        JMP     90$
+530$:
+        CLR     BQ2
+        CLR     BQ3
+        MOV     #1,R5
+40$:    CMP     KEYLEN,#125.
+        BLOS    535$
+        JMP     90$
+535$:
+        MOV     BQ0,R0
+        ASL     R0
+        ASL     R0
+        MOV     BQ1,R1
+        ASH     #-4,R1
+        BIS     R1,R0
+        MOV     KEYLEN,R1
+        MOVB    R0,KEYBIN(R1)
+        INC     KEYLEN
+        CMP     R5,#1
+        BEQ     60$
+        MOV     BQ1,R0
+        BIC     #177760,R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     BQ2,R1
+        ASH     #-2,R1
+        BIS     R1,R0
+        MOV     KEYLEN,R1
+        MOVB    R0,KEYBIN(R1)
+        INC     KEYLEN
+        CMP     R5,#2
+        BEQ     60$
+        MOV     BQ2,R0
+        BIC     #177774,R0
+        ASH     #6,R0
+        BIS     BQ3,R0
+        MOV     KEYLEN,R1
+        MOVB    R0,KEYBIN(R1)
+        INC     KEYLEN
+50$:    SUB     #4,R2
+        BNE     10$
+        CLC
+        RETURN
+60$:    SUB     #4,R2
+        BEQ     540$             ; padding only in final quartet
+        JMP     90$
+540$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+        .END

@@ -1,0 +1,629 @@
+;======================================================================
+;  TSTNTPK.MAC TSTNTPK
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  sntrup761 deterministic KEM vectors (KeyGen/Encap/Decap).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTNTPK
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTNTPK - sntrup761 KAT
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+.MACRO TVFY LBL, ACT, EXP, LEN, ?VFYOK, ?VFYDN
+        MOV     #ACT,R0
+        MOV     #EXP,R1
+        MOV     #LEN,R2
+        JSR     PC,VFYCHK
+        BEQ     VFYOK
+        MOV     #EXP,R0
+        MOV     #HEXEXP,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #ACT,R0
+        MOV     #HEXACT,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #FL'LBL',R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      VFYDN
+VFYOK:
+        MOV     #OK'LBL',R0
+        JSR     PC,MSGOUT
+VFYDN:
+.ENDM
+
+NCOFS   = 15880.
+NCFOS   = NCOFS+32.
+NC3OS   = NCFOS+32.
+NE0OS   = NC3OS+32.
+NV0OS   = NE0OS+32.
+NW0OS   = NV0OS+32.
+NHBOS   = 16042.
+NHSOS   = NHBOS+2.
+NHCOS   = NHSOS+2.
+NHBMK   = ^X4E48
+NFOFS   = 12184.
+NGOFS   = 12945.
+NVOFS   = 13706.
+
+        .PSECT  NTPKDT,RO,D
+
+        .INCLUDE /ntp3vec.inc/
+
+OKK0PK: .ASCIZ  /KAT0 PK: PASS/
+FLK0PK: .ASCIZ  /KAT0 PK: FAIL/
+OKK0SK: .ASCIZ  /KAT0 SK: PASS/
+FLK0SK: .ASCIZ  /KAT0 SK: FAIL/
+OKO1C0: .ASCIZ  /ORC1 C: PASS/
+FLO1C0: .ASCIZ  /ORC1 C: FAIL/
+OKO2CF: .ASCIZ  /ORC2 CF: PASS/
+FLO2CF: .ASCIZ  /ORC2 CF: FAIL/
+OKO3C3: .ASCIZ  /ORC3 C3: PASS/
+FLO3C3: .ASCIZ  /ORC3 C3: FAIL/
+OKO4E0: .ASCIZ  /ORC4 E: PASS/
+FLO4E0: .ASCIZ  /ORC4 E: FAIL/
+OKO5V0: .ASCIZ  /ORC5 V: PASS/
+FLO5V0: .ASCIZ  /ORC5 V: FAIL/
+OKO6W0: .ASCIZ  /ORC6 W: PASS/
+FLO6W0: .ASCIZ  /ORC6 W: FAIL/
+OKK0CT: .ASCIZ  /KAT0 CT: PASS/
+FLK0CT: .ASCIZ  /KAT0 CT: FAIL/
+OKK0SS: .ASCIZ  /KAT0 SS: PASS/
+FLK0SS: .ASCIZ  /KAT0 SS: FAIL/
+OKC0CT: .ASCIZ  /CMP0 CT: PASS/
+FLC0CT: .ASCIZ  /CMP0 CT: FAIL/
+OKC0SS: .ASCIZ  /CMP0 SS: PASS/
+FLC0SS: .ASCIZ  /CMP0 SS: FAIL/
+OKK0SD: .ASCIZ  /KAT0 SD: PASS/
+FLK0SD: .ASCIZ  /KAT0 SD: FAIL/
+OKK1PK: .ASCIZ  /KAT1 PK: PASS/
+FLK1PK: .ASCIZ  /KAT1 PK: FAIL/
+OKK1CT: .ASCIZ  /KAT1 CT: PASS/
+FLK1CT: .ASCIZ  /KAT1 CT: FAIL/
+OKK1SS: .ASCIZ  /KAT1 SS: PASS/
+FLK1SS: .ASCIZ  /KAT1 SS: FAIL/
+OKC1CT: .ASCIZ  /CMP1 CT: PASS/
+FLC1CT: .ASCIZ  /CMP1 CT: FAIL/
+OKC1SS: .ASCIZ  /CMP1 SS: PASS/
+FLC1SS: .ASCIZ  /CMP1 SS: FAIL/
+OKK1SD: .ASCIZ  /KAT1 SD: PASS/
+FLK1SD: .ASCIZ  /KAT1 SD: FAIL/
+OKK2PK: .ASCIZ  /KAT2 PK: PASS/
+FLK2PK: .ASCIZ  /KAT2 PK: FAIL/
+OKK2CT: .ASCIZ  /KAT2 CT: PASS/
+FLK2CT: .ASCIZ  /KAT2 CT: FAIL/
+OKK2SS: .ASCIZ  /KAT2 SS: PASS/
+FLK2SS: .ASCIZ  /KAT2 SS: FAIL/
+OKC2CT: .ASCIZ  /CMP2 CT: PASS/
+FLC2CT: .ASCIZ  /CMP2 CT: FAIL/
+OKC2SS: .ASCIZ  /CMP2 SS: PASS/
+FLC2SS: .ASCIZ  /CMP2 SS: FAIL/
+OKK2SD: .ASCIZ  /KAT2 SD: PASS/
+FLK2SD: .ASCIZ  /KAT2 SD: FAIL/
+OKK3PK: .ASCIZ  /KAT3 PK: PASS/
+FLK3PK: .ASCIZ  /KAT3 PK: FAIL/
+OKK3CT: .ASCIZ  /KAT3 CT: PASS/
+FLK3CT: .ASCIZ  /KAT3 CT: FAIL/
+OKK3SS: .ASCIZ  /KAT3 SS: PASS/
+FLK3SS: .ASCIZ  /KAT3 SS: FAIL/
+OKC3CT: .ASCIZ  /CMP3 CT: PASS/
+FLC3CT: .ASCIZ  /CMP3 CT: FAIL/
+OKC3SS: .ASCIZ  /CMP3 SS: PASS/
+FLC3SS: .ASCIZ  /CMP3 SS: FAIL/
+OKK3SD: .ASCIZ  /KAT3 SD: PASS/
+FLK3SD: .ASCIZ  /KAT3 SD: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+MSGHBS: .ASCIZ  /HB STCT:/
+MSGKGP: .ASCIZ  /KG PTRS:/
+MSGC3A: .ASCIZ  /CTV3 NOW:/
+MSGC3B: .ASCIZ  /CTV3 REF:/
+        .EVEN
+
+OR1C00: .BYTE   ^X00F,^X0F7,^X0E7,^X0FA,^X014,^X0F8,^X0D6,^X002
+        .BYTE   ^X09D,^X0FF,^X061,^X005,^X008,^X004,^X0E6,^X007
+        .BYTE   ^X040,^X0FC,^X0C3,^X003,^X0D6,^X0FC,^X08B,^X005
+        .BYTE   ^X05B,^X0FF,^X01A,^X0FE,^X036,^X006,^X099,^X0FD
+OR2CF0: .BYTE   ^X0E8,^X0F9,^X0D0,^X0FF,^X0F2,^X005,^X02C,^X0FA
+        .BYTE   ^X0FD,^X005,^X0F8,^X005,^X02B,^X0FA,^X00F,^X000
+        .BYTE   ^X0F7,^X0FF,^X0F0,^X005,^X0FB,^X005,^X0EE,^X0FF
+        .BYTE   ^X0F5,^X0F9,^X008,^X0FA,^X0F8,^X005,^X0DA,^X0FF
+OR3CF3: .BYTE   ^X0A7,^X0FF,^X070,^X0FF,^X0E7,^X0FF,^X073,^X000
+        .BYTE   ^X008,^X000,^X0F9,^X0FF,^X070,^X000,^X02D,^X000
+        .BYTE   ^X0E5,^X0FF,^X0E1,^X0FF,^X002,^X000,^X0CA,^X0FF
+        .BYTE   ^X0CE,^X0FF,^X007,^X000,^X0F9,^X0FF,^X08E,^X0FF
+OR4E00: .BYTE   ^X001,^X000,^X0FF,^X001,^X0FF,^X0FF,^X001,^X000
+        .BYTE   ^X000,^X0FF,^X0FF,^X000,^X001,^X001,^X0FF,^X000
+        .BYTE   ^X000,^X0FF,^X000,^X000,^X0FF,^X001,^X000,^X001
+        .BYTE   ^X000,^X0FF,^X000,^X001,^X001,^X001,^X0FF,^X0FF
+OR5V00: .BYTE   ^X001,^X000,^X000,^X0FF,^X000,^X000,^X000,^X000
+        .BYTE   ^X0FF,^X0FF,^X000,^X0FF,^X0FF,^X000,^X000,^X0FF
+        .BYTE   ^X001,^X001,^X000,^X000,^X000,^X001,^X000,^X000
+        .BYTE   ^X000,^X000,^X001,^X001,^X000,^X000,^X000,^X000
+OR6W00: .WORD   286.
+        .EVEN
+
+        .PSECT  NTPKCT,D,RW
+CTXNTP:  .BLKB   NTRDGSZ
+        .EVEN
+
+        .PSECT  NTPKWK,D,RW
+NFAIL:   .WORD   0
+PKOUT:   .BLKB   NTRPKZ
+SKOUT:   .BLKB   NTRSKZ
+        .EVEN
+CTOUT:   .BLKB   NTRCTZ
+CTEOUT:  .BLKB   NTRCTZ
+        .EVEN
+SSOUT:   .BLKB   NTRSSZ
+SSEOUT:  .BLKB   NTRSSZ
+SSDEC:   .BLKB   NTRSSZ
+CTV3SV:  .BLKB   NTRCTZ
+SEDSV:   .BLKB   32.
+HEXEXP:  .BLKB   4097.
+HEXACT:  .BLKB   4097.
+
+        .PSECT  NTPKTS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #NHBMK,CTXNTP+NHBOS
+        MOV     #CTV3SV,R0
+        MOV     #CTV3,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,CPYBY
+        MOV     #SEDSV,R0
+        MOV     #SED0,R1
+        MOV     #32.,R2
+        JSR     PC,CPYBY
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     P0COK
+        .MSG    <"STEP: CTV3 CORR PRE">
+P0COK:
+        .MSG    <"STEP: PRE-KG DBG">
+
+        .MSG    <"STEP: KAT0 KG P0A NKRNDM0">
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #1.,R2
+        MOV     #PKOUT,R3
+        CLR     R4
+        JSR     PC,NTSRND
+
+        .MSG    <"STEP: KAT0 KG P0B NKRNDM1">
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #1.,R2
+        MOV     #PKOUT,R3
+        MOV     #1.,R4
+        JSR     PC,NTSRND
+
+        .MSG    <"STEP: KAT0 KG P0C NKRNDM64">
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #1.,R2
+        MOV     #PKOUT,R3
+        MOV     #64.,R4
+        JSR     PC,NTSRND
+
+        .MSG    <"STEP: KAT0 KG P1 NKSMAL">
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #1.,R2
+        MOV     #CTXNTP+NGOFS,R3
+        JSR     PC,NTSMAL
+        MOV     #CTXNTP+NGOFS,R0
+        MOV     #761.,R1
+        CLR     R4
+P1LOP:
+        TST     R1
+        BEQ     P1END
+        MOVB    (R0)+,R2
+        CMP     R2,#-1.
+        BLT     P1BAD
+        CMP     R2,#1.
+        BLE     P1NXT
+P1BAD:
+        INC     R4
+P1NXT:
+        DEC     R1
+        BR      P1LOP
+P1END:
+        TST     R4
+        BEQ     P1DON
+        .MSG    <"STEP: KAT0 KG P1 RNG FAIL">
+P1DON:
+
+        .MSG    <"STEP: KAT0 KG P2 NTRR3I">
+        MOV     #CTXNTP,R0
+        MOV     #CTXNTP+NGOFS,R1
+        MOV     #CTXNTP+NVOFS,R2
+        JSR     PC,NTRR3I
+        TST     R0
+        BEQ     P2OKA
+        .MSG    <"STEP: KAT0 KG P2 FAIL">
+P2OKA:
+
+        .MSG    <"STEP: KAT0 KG P3 NKSHRT">
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #2.,R2
+        MOV     #CTXNTP+NFOFS,R3
+        JSR     PC,NTSHRT
+        MOV     #CTXNTP+NFOFS,R0
+        MOV     #761.,R1
+        CLR     R4
+P3LOP:
+        TST     R1
+        BEQ     P3END
+        MOVB    (R0)+,R2
+        CMP     R2,#-1.
+        BLT     P3BAD
+        CMP     R2,#1.
+        BLE     P3NXT
+P3BAD:
+        INC     R4
+P3NXT:
+        DEC     R1
+        BR      P3LOP
+P3END:
+        TST     R4
+        BEQ     P3DON
+        .MSG    <"STEP: KAT0 KG P3 RNG FAIL">
+P3DON:
+
+        .MSG    <"STEP: KAT0 KG P4 NTRRQI">
+        MOV     #CTXNTP,R0
+        MOV     #CTXNTP+NFOFS,R1
+        MOV     #CTXNTP,R2
+        JSR     PC,NTRRQI
+        TST     R0
+        BEQ     P4OKA
+        .MSG    <"STEP: KAT0 KG P4 FAIL">
+P4OKA:
+
+        .MSG    <"STEP: KAT0 KG P5 NTRRQM">
+        MOV     #CTXNTP,R0
+        MOV     #CTXNTP,R1
+        MOV     #CTXNTP+NGOFS,R2
+        MOV     #CTXNTP,R3
+        JSR     PC,NTRRQM
+
+        .MSG    <"STEP: KAT0 KG P6 NTRQEN">
+        MOV     #PKOUT,R0
+        MOV     #CTXNTP,R1
+        MOV     #CTXNTP,R4
+        JSR     PC,NTRQEN
+
+P0END0:
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     P0CK1
+        .MSG    <"STEP: CTV3 CORR PREKG">
+P0CK1:
+        .MSG    <"STEP: KAT0 KEYGEN">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #SED0,R1
+        MOV     #PKOUT,R2
+        MOV     #SKOUT,R3
+        JSR     PC,NTRKG
+        JSR     PC,HBPRN
+        MOV     #CTXNTP+NCOFS,R0
+        MOV     #HEXACT,R1
+        MOV     #20.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGKGP,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+        MOV     #SED0,R0
+        MOV     #SEDSV,R1
+        MOV     #32.,R2
+        JSR     PC,VFYCHK
+        BEQ     S0KG0
+        .MSG    <"STEP: SED0 CORR K0KG">
+S0KG0:
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3KG0
+        .MSG    <"STEP: CTV3 CORR K0KG">
+        MOV     #CTV3,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGC3A,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+        MOV     #<CTV3+NTRCTZ-16.>,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGC3A,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+        MOV     #CTV3SV,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGC3B,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+        MOV     #<CTV3SV+NTRCTZ-16.>,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGC3B,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+C3KG0:
+        MOV     #PKOUT,R0
+        MOV     #PKV1,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BNE     P0V1N
+        .MSG    <"STEP: K0PK=PKV1">
+P0V1N:
+        MOV     #PKOUT,R0
+        MOV     #PKV2,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BNE     P0V2N
+        .MSG    <"STEP: K0PK=PKV2">
+P0V2N:
+        MOV     #PKOUT,R0
+        MOV     #PKV3,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BNE     P0V3N
+        .MSG    <"STEP: K0PK=PKV3">
+P0V3N:
+        MOV     #SKOUT,R0
+        MOV     #SKV0,R1
+        MOV     #191.,R2
+        JSR     PC,VFYCHK
+        BEQ     P0FOK
+        .MSG    <"STEP: K0 FENC FAIL">
+P0FOK:
+        MOV     #<SKOUT+191.>,R0
+        MOV     #<SKV0+191.>,R1
+        MOV     #191.,R2
+        JSR     PC,VFYCHK
+        BEQ     P0VOK
+        .MSG    <"STEP: K0 VENC FAIL">
+P0VOK:
+        MOV     #<SKOUT+382.>,R0
+        MOV     #<SKV0+382.>,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BEQ     P0POK
+        .MSG    <"STEP: K0 SKPK FAIL">
+P0POK:
+        TVFY    K0PK, PKOUT, PKV0, NTRPKZ
+        TVFY    K0SK, SKOUT, SKV0, NTRSKZ
+
+        .MSG    <"STEP: KAT0 ENCAP">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #PKOUT,R1
+        MOV     #CON0,R2
+        MOV     #CTOUT,R3
+        MOV     #SSOUT,R4
+        JSR     PC,NTREC
+        JSR     PC,HBPRN
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3EC0
+        .MSG    <"STEP: CTV3 CORR K0EC">
+C3EC0:
+        TVFY    K0CT, CTOUT, CTV0, NTRCTZ
+        TVFY    K0SS, SSOUT, SSV0, NTRSSZ
+        MOV     #CTXNTP,R0
+        MOV     #PKOUT,R1
+        MOV     #CON0,R2
+        MOV     #CTEOUT,R3
+        MOV     #SSEOUT,R4
+        JSR     PC,NTRECE
+        TVFY    C0CT, CTEOUT, CTOUT, NTRCTZ
+        TVFY    C0SS, SSEOUT, SSOUT, NTRSSZ
+
+        .MSG    <"STEP: KAT0 DECAP">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #CTOUT,R1
+        MOV     #SKOUT,R2
+        MOV     #SSDEC,R3
+        JSR     PC,NTRDCD
+        JSR     PC,HBPRN
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3DC0
+        .MSG    <"STEP: CTV3 CORR K0DC">
+C3DC0:
+        TVFY    O1C0, CTXNTP+NCOFS, OR1C00, 32.
+        TVFY    O2CF, CTXNTP+NCFOS, OR2CF0, 32.
+        TVFY    O3C3, CTXNTP+NC3OS, OR3CF3, 32.
+        TVFY    O4E0, CTXNTP+NE0OS, OR4E00, 32.
+        TVFY    O5V0, CTXNTP+NV0OS, OR5V00, 32.
+        TVFY    O6W0, CTXNTP+NW0OS, OR6W00, 2.
+        TVFY    K0SD, SSDEC, SSV0, NTRSSZ
+
+        .MSG    <"STEP: KAT1 ENCAP">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #PKV1,R1
+        MOV     #CON1,R2
+        MOV     #CTOUT,R3
+        MOV     #SSOUT,R4
+        JSR     PC,NTREC
+        JSR     PC,HBPRN
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3EC1
+        .MSG    <"STEP: CTV3 CORR K1EC">
+C3EC1:
+        TVFY    K1CT, CTOUT, CTV1, NTRCTZ
+        TVFY    K1SS, SSOUT, SSV1, NTRSSZ
+        MOV     #CTXNTP,R0
+        MOV     #PKV1,R1
+        MOV     #CON1,R2
+        MOV     #CTEOUT,R3
+        MOV     #SSEOUT,R4
+        JSR     PC,NTRECE
+        TVFY    C1CT, CTEOUT, CTOUT, NTRCTZ
+        TVFY    C1SS, SSEOUT, SSOUT, NTRSSZ
+
+        .MSG    <"STEP: KAT2 ENCAP">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #PKV2,R1
+        MOV     #CON2,R2
+        MOV     #CTOUT,R3
+        MOV     #SSOUT,R4
+        JSR     PC,NTREC
+        JSR     PC,HBPRN
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3EC2
+        .MSG    <"STEP: CTV3 CORR K2EC">
+C3EC2:
+        TVFY    K2CT, CTOUT, CTV2, NTRCTZ
+        TVFY    K2SS, SSOUT, SSV2, NTRSSZ
+        MOV     #CTXNTP,R0
+        MOV     #PKV2,R1
+        MOV     #CON2,R2
+        MOV     #CTEOUT,R3
+        MOV     #SSEOUT,R4
+        JSR     PC,NTRECE
+        TVFY    C2CT, CTEOUT, CTOUT, NTRCTZ
+        TVFY    C2SS, SSEOUT, SSOUT, NTRSSZ
+
+        .MSG    <"STEP: KAT3 ENCAP">
+        CLR     CTXNTP+NHSOS
+        CLR     CTXNTP+NHCOS
+        MOV     #CTXNTP,R0
+        MOV     #PKV3,R1
+        MOV     #CON3,R2
+        MOV     #CTOUT,R3
+        MOV     #SSOUT,R4
+        JSR     PC,NTREC
+        JSR     PC,HBPRN
+        MOV     #CTV3,R0
+        MOV     #CTV3SV,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     C3EC3
+        .MSG    <"STEP: CTV3 CORR K3EC">
+C3EC3:
+        TVFY    K3CT, CTOUT, CTV3, NTRCTZ
+        TVFY    K3SS, SSOUT, SSV3, NTRSSZ
+        MOV     #CTXNTP,R0
+        MOV     #PKV3,R1
+        MOV     #CON3,R2
+        MOV     #CTEOUT,R3
+        MOV     #SSEOUT,R4
+        JSR     PC,NTRECE
+        TVFY    C3CT, CTEOUT, CTOUT, NTRCTZ
+        TVFY    C3SS, SSEOUT, SSOUT, NTRSSZ
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        EXIT$S
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+        EXIT$S
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+        .ENABL  LSB
+HBPRN:
+        MOV     #CTXNTP+NHSOS,R0
+        MOV     #HEXACT,R1
+        MOV     #8.,R2
+        JSR     PC,HEXENC
+        MOV     #MSGHBS,R0
+        JSR     PC,MSGOUT
+        MOV     #HEXACT,R0
+        JSR     PC,MSGOUT
+        RETURN
+
+; VFYCHK -- byte comparison (R0=actual, R1=expected, R2=length)
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     90$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     92$
+        DEC     R3
+        BR      10$
+90$:
+        CLR     R0
+        BR      94$
+92$:
+        MOV     #1.,R0
+94$:
+        MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+CPYBY:
+        TST     R2
+        BEQ     90$
+10$:
+        MOVB    (R1)+,(R0)+
+        DEC     R2
+        BNE     10$
+90$:
+        RETURN
+
+        .DSABL  LSB
+        .END    START

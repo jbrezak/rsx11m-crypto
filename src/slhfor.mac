@@ -1,0 +1,852 @@
+;======================================================================
+;  SLHFOR.MAC SLHFOR
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SLH-DSA SHA2 FORS (Few-Time Signature) support routines.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SLHFOR
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SLHFOR - SLH-DSA FORS helpers
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Shared SLH context layout (caller allocated, SLDCSZ bytes)
+;----------------------------------------------------------------------
+SLPUB   = 0.                    ; PUB.seed (16 bytes)
+SLSKD   = SLPUB+SLHN            ; SK.seed  (16 bytes)
+SLSHA   = SLSKD+SLHN            ; preseeded SHA-256 context
+SLTMP   = SLSHA+SH2CSZ          ; cloned SHA-256 context
+SLOUT   = SLTMP+SH2CSZ          ; 32-byte SHA-256 digest scratch
+SLLEN   = SLOUT+32.             ; WOTS chain lengths (35 bytes + 1 pad)
+SLADR   = SLLEN+36.             ; local ADRS copy (32 bytes)
+SLBUF   = SLADR+SLHADZ          ; 64-byte PUB.seed || zero block
+SLWSTP  = SLBUF+64.             ; WOTS chain steps remaining
+SLWSTR  = SLWSTP+2.             ; WOTS chain current index
+SXXPK   = SLWSTR+2.             ; WOTS public key buffer (560 bytes)
+
+; XMSS extensions
+SXCUR   = SXXPK+SLHWBZ          ; 32-byte combine buffer
+SXSTK   = SXCUR+32.             ; height-3 stack (48 bytes)
+SXLEA   = SXSTK+SLHXAZ          ; local WOTS address
+SXPKA   = SXLEA+SLHADZ          ; local WOTS PK address
+SXTAD   = SXPKA+SLHADZ          ; local hash-tree address
+SXSIG   = SXTAD+SLHADZ          ; saved signature pointer
+SXROP   = SXSIG+2.              ; saved root-output pointer
+SXMSG   = SXROP+2.              ; saved message pointer
+SXSIX   = SXMSG+2.              ; saved leaf index
+SXBAS   = SXSIX+2.              ; saved base ADRS pointer
+SXREM   = SXBAS+2.              ; saved leaves-remaining word
+SXOUT   = SXREM+2.              ; saved internal output pointer
+SXMIN   = SXOUT+2.
+
+; FORS extensions
+SFPSHA  = SXXPK                 ; FORS roots buffer reuses WOTS pk space
+SFSTK   = SXMIN                 ; treehash node stack (7 * 16 bytes)
+SFSHG   = SFSTK+112.            ; stack height tags (7 bytes)
+SFIAD   = SFSHG+8.              ; working FORS leaf/SK ADRS (32 bytes, even-aligned)
+SFOAD   = SFIAD+SLHADZ          ; working FORS internal node ADRS (32 bytes)
+SFISIG  = SFOAD+SLHADZ          ; saved sig output pointer (2)
+SFIPKR  = SFISIG+2.             ; saved pk output pointer (2)
+SFIMSG  = SFIPKR+2.             ; saved message pointer (2)
+SFIADR  = SFIMSG+2.             ; saved FORS ADRS pointer (2)
+SFITIX  = SFIADR+2.             ; current tree index (2)
+SFIDX   = SFITIX+2.             ; current leaf index (2)
+SFMAX   = SFIDX+2.
+
+        .IF GT, <SFMAX-SLDCSZ>
+        .ERROR  ; SLH-DSA context too small for FORS
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SLFSGN -- Compute a FORS signature and public key.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output FORS signature (SLHFSZ bytes)
+;   R2 = output FORS public key (SLHN bytes)
+;   R3 = input message (SLHFMZ bytes, 25 bytes)
+;   R4 = FORS base address (32 bytes, layer/tree/keypair set)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFSGN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R2,SFIPKR(R5)       ; save pk output ptr
+        MOV     R3,SFIMSG(R5)       ; save message ptr
+        MOV     R1,SXSIG(R5)        ; current signature cursor
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R4,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+
+        CLR     R3                  ; R3 = tree index
+
+10$:
+        CMP     #SLHFTT,R3
+        BNE     20$
+        JMP     90$                 ; done with all trees
+
+20$:
+        MOV     R5,R0
+        MOV     R3,R1
+        MOV     SFIMSG(R5),R2
+        JSR     PC,SLFM2I
+        MOV     R0,SFIDX(R5)        ; save idx
+
+        MOV     R3,R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4                  ; idx_offset = i * 64
+
+        MOV     SFIDX(R5),R2
+        ADD     R4,R2               ; absolute leaf index
+        MOV     R5,R0
+        MOV     SXSIG(R5),R1
+        JSR     PC,SLFSKG
+
+        MOV     R3,R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        MOV     R5,R2
+        ADD     #SFPSHA,R2
+        ADD     R1,R2
+        MOV     R2,R1               ; root output
+
+        MOV     SXSIG(R5),R2
+        ADD     #SLHN,R2            ; auth path output
+        MOV     R5,R0
+        JSR     PC,SLFATH
+
+        MOV     SXSIG(R5),R0
+        ADD     #112.,R0
+        MOV     R0,SXSIG(R5)
+
+        INC     R3
+        JMP     10$
+
+90$:
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #SLATFP,R1
+        JSR     PC,SLASTY           ; type=FORSPK
+
+        MOV     R5,R0
+        MOV     SFIPKR(R5),R1       ; output PK
+        MOV     R5,R2
+        ADD     #SFPSHA,R2          ; input roots
+        MOV     #SLHFTT,R3          ; k=33 trees
+        MOV     R5,R4
+        ADD     #SFIAD,R4
+        JSR     PC,SLHTH1           ; PK = thash(root_0 || ... || root_32)
+
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFPKF -- Compute FORS public key from signature and message.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output FORS public key (SLHN bytes)
+;   R2 = input FORS signature (SLHFSZ bytes)
+;   R3 = input message (SLHFMZ bytes, 25 bytes)
+;   R4 = FORS base address (32 bytes, layer/tree/keypair set)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFPKF::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SFIPKR(R5)       ; save pk output ptr
+        MOV     R2,SXSIG(R5)        ; current signature cursor
+        MOV     R3,SFIMSG(R5)       ; save message ptr
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R4,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+
+        CLR     R3
+
+10$:
+        CMP     #SLHFTT,R3
+        BNE     20$
+        JMP     90$
+
+20$:
+        MOV     R5,R0
+        MOV     R3,R1
+        MOV     SFIMSG(R5),R2
+        JSR     PC,SLFM2I
+        MOV     R0,SFIDX(R5)
+
+        MOV     R3,R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4                  ; idx_offset = i * 64
+
+        MOV     R3,-(SP)
+        MOV     SFIDX(R5),R3
+        ADD     R4,R3               ; absolute leaf index
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     SXSIG(R5),R2
+        JSR     PC,SLFSKL
+        MOV     (SP)+,R3
+
+        MOV     R3,R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        MOV     R5,R2
+        ADD     #SFPSHA,R2
+        ADD     R1,R2
+        MOV     R2,R1               ; root output
+
+        MOV     SXSIG(R5),R2
+        ADD     #SLHN,R2            ; auth path input
+        MOV     R5,R0
+        JSR     PC,SLFROT
+
+        MOV     SXSIG(R5),R0
+        ADD     #112.,R0
+        MOV     R0,SXSIG(R5)
+
+        INC     R3
+        JMP     10$
+
+90$:
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #SLATFP,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     SFIPKR(R5),R1
+        MOV     R5,R2
+        ADD     #SFPSHA,R2
+        MOV     #SLHFTT,R3
+        MOV     R5,R4
+        ADD     #SFIAD,R4
+        JSR     PC,SLHTH1
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFM2I -- Extract 6-bit message index for tree i.
+;
+;   R0 = context (output: R0 = index)
+;   R1 = tree index i (0..32)
+;   R2 = message pointer (SLHFMZ bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFM2I::
+        PUSH    <R1,R2,R3,R4>
+
+        ; Bit offset = i * 6
+        MOV     R1,R3
+        ASL     R3
+        ASL     R3
+        ADD     R1,R3
+        ADD     R1,R3
+
+        ; Byte offset = bit_offset / 8
+        MOV     R3,R4
+        ASR     R4
+        ASR     R4
+        ASR     R4
+
+        ; Bit shift = bit_offset & 7
+        BIC     #177770,R3
+
+        ; Extract bits from first byte
+        MOVB    (R2),R0
+        ADD     R4,R2
+        MOVB    (R2),R0
+        BIC     #177400,R0
+
+        MOV     R3,R1
+        BEQ     20$
+10$:
+        ASR     R0
+        SOB     R1,10$
+20$:
+        BIC     #177700,R0
+
+        ; Handle span across byte boundary if needed
+        CMP     #2.,R3
+        BGE     90$
+        MOV     R2,R1
+        INC     R1
+        MOVB    (R1),R1
+        BIC     #177400,R1
+        MOV     #8.,R2
+        SUB     R3,R2
+        MOV     R2,R3
+        BEQ     40$
+30$:
+        ASL     R1
+        SOB     R3,30$
+40$:
+        BIC     #177700,R1
+        BIS     R1,R0
+
+90$:
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFATH -- Compute a FORS authentication path and root via treehash.
+;
+;   R0 = context
+;   R1 = output root (SLHN bytes)
+;   R2 = output auth path (SLHFHT*SLHN bytes)
+;   R4 = tree index offset (i*64)
+;
+;   The target leaf index is taken from SFIDX(R0).
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFATH::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SXOUT(R5)
+        MOV     R2,SFISIG(R5)
+        MOV     R4,SFITIX(R5)
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     #SLATFT,R1
+        JSR     PC,SLASTY
+
+        CLR     SXREM(R5)           ; current leaf idx
+        CLR     SXSIX(R5)           ; stack depth
+
+10$:
+        MOV     SXREM(R5),R0
+        CMP     #64.,R0
+        BNE     15$
+        JMP     90$
+
+15$:
+        MOV     SXSIX(R5),R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        MOV     R5,R2
+        ADD     #SFSTK,R2
+        ADD     R1,R2
+        MOV     R2,R1
+        MOV     SXREM(R5),R2
+        ADD     SFITIX(R5),R2
+        MOV     R5,R0
+        JSR     PC,SLFLEF
+
+        MOV     R5,R0
+        ADD     #SFSHG,R0
+        ADD     SXSIX(R5),R0
+        CLRB    (R0)
+        INC     SXSIX(R5)
+
+        MOV     SFIDX(R5),R0
+        MOV     #1.,R2
+        XOR     R2,R0
+        CMP     SXREM(R5),R0
+        BNE     20$
+        MOV     SFISIG(R5),R0
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+20$:
+        MOV     SXSIX(R5),R0
+        CMP     #2.,R0
+        BLE     25$
+        JMP     70$
+25$:
+
+        MOV     R5,R0
+        ADD     #SFSHG,R0
+        ADD     SXSIX(R5),R0
+        DEC     R0
+        MOVB    (R0),R1
+        BIC     #177400,R1
+        MOVB    -1(R0),R2
+        BIC     #177400,R2
+        CMP     R1,R2
+        BEQ     30$
+        JMP     70$
+
+30$:
+        MOV     SXREM(R5),R0
+        MOV     R1,R2
+        INC     R2
+35$:
+        TST     R2
+        BEQ     40$
+        ASR     R0
+        DEC     R2
+        BR      35$
+40$:
+        MOV     R0,SXBAS(R5)        ; tree_idx
+
+        MOV     SFITIX(R5),R0
+        MOV     R1,R2
+        INC     R2
+45$:
+        TST     R2
+        BEQ     50$
+        ASR     R0
+        DEC     R2
+        BR      45$
+50$:
+        ADD     SXBAS(R5),R0
+        MOV     R0,SXMSG(R5)
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     R1,R2
+        INC     R2
+        MOV     R2,R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     SXMSG(R5),R1
+        JSR     PC,SLFSTI
+
+        MOV     SXSIX(R5),R0
+        SUB     #2.,R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     R5,R1
+        ADD     #SFSTK,R1
+        ADD     R0,R1
+        MOV     R5,R0
+        MOV     R1,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+
+        DEC     SXSIX(R5)
+        MOV     R5,R0
+        ADD     #SFSHG,R0
+        ADD     SXSIX(R5),R0
+        DEC     R0
+        INCB    (R0)
+        MOVB    (R0),R1
+        BIC     #177400,R1
+        MOV     SFIDX(R5),R2
+55$:
+        TST     R1
+        BEQ     60$
+        ASR     R2
+        DEC     R1
+        BR      55$
+60$:
+        MOV     #1.,R0
+        XOR     R0,R2
+        CMP     SXBAS(R5),R2
+        BEQ     65$
+        JMP     20$
+
+65$:
+        MOV     SFISIG(R5),R0
+        MOV     R5,R2
+        ADD     #SFSHG,R2
+        ADD     SXSIX(R5),R2
+        DEC     R2
+        MOVB    (R2),R2
+        BIC     #177400,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R0
+
+        MOV     SXSIX(R5),R1
+        DEC     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        MOV     R5,R2
+        ADD     #SFSTK,R2
+        ADD     R1,R2
+        MOV     R2,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        JMP     20$
+
+70$:
+        INC     SXREM(R5)
+        JMP     10$
+
+90$:
+        MOV     SXOUT(R5),R0
+        MOV     R5,R1
+        ADD     #SFSTK,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFROT -- Reconstruct a FORS root from a leaf and auth path.
+;
+;   R0 = context
+;   R1 = output root (SLHN bytes)
+;   R2 = auth path (SLHFHT*SLHN bytes)
+;   R4 = tree index offset (i*64)
+;
+;   The leaf must be present in SLOUT, and the leaf index is taken from
+;   SFIDX(R0).
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFROT::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SXOUT(R5)
+        MOV     R2,SFISIG(R5)
+        MOV     R4,SFITIX(R5)
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     #SLATFT,R1
+        JSR     PC,SLASTY
+
+        BIT     #1.,SFIDX(R5)
+        BNE     10$
+
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     SFISIG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        BR      20$
+
+10$:
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     SFISIG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+20$:
+        ADD     #SLHN,SFISIG(R5)
+        MOV     #1.,SXREM(R5)
+
+30$:
+        MOV     SXREM(R5),R0
+        CMP     #SLHFHT,R0
+        BLE     90$
+
+        ASR     SFIDX(R5)
+        ASR     SFITIX(R5)
+        MOV     SFIDX(R5),R1
+        ADD     SFITIX(R5),R1
+        MOV     R1,SXMSG(R5)
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     SXREM(R5),R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     SXMSG(R5),R1
+        JSR     PC,SLFSTI
+
+        BIT     #1.,SFIDX(R5)
+        BNE     40$
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXCUR,R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     SFISIG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        BR      50$
+
+40$:
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     SFISIG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+50$:
+        ADD     #SLHN,SFISIG(R5)
+        INC     SXREM(R5)
+        BR      30$
+
+90$:
+        ASR     SFIDX(R5)
+        ASR     SFITIX(R5)
+        MOV     SFIDX(R5),R1
+        ADD     SFITIX(R5),R1
+        MOV     R1,SXMSG(R5)
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     #SLHFHT,R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     SXMSG(R5),R1
+        JSR     PC,SLFSTI
+
+        MOV     R5,R0
+        MOV     SXOUT(R5),R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFSTI -- Internal tree-index setter for 16-bit FORS indices.
+;
+;   R0 = ADRS buffer
+;   R1 = tree index (0..2111)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFSTI:
+        PUSH    <R2>
+        CLRB    SLAOTI(R0)
+        CLRB    <SLAOTI+1>(R0)
+        MOV     R1,R2
+        SWAB    R2
+        MOVB    R2,<SLAOTI+2>(R0)
+        MOVB    R1,<SLAOTI+3>(R0)
+        POP     <R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFSKG -- Generate one FORS secret-key element.
+;
+;   R0 = context
+;   R1 = output SK element (SLHN bytes)
+;   R2 = absolute FORS tree index
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFSKG:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,-(SP)
+
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #SLATFF,R1
+        JSR     PC,SLASTY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        CLR     R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     (SP),R1
+        JSR     PC,SLFSTI
+
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     R5,R2
+        ADD     #SFIAD,R2
+        JSR     PC,SLHPRF
+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFLEF -- Generate one FORS leaf from an absolute index.
+;
+;   R0 = context
+;   R1 = output leaf (SLHN bytes)
+;   R2 = absolute FORS tree index
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFLEF:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+
+        MOV     R5,R0
+        MOV     R4,R1
+        JSR     PC,SLFSKG
+
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #SLATFT,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     R4,R2
+        MOV     #1.,R3
+        MOV     R5,R4
+        ADD     #SFIAD,R4
+        JSR     PC,SLHTH1
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLFSKL -- Convert one FORS secret-key element from a signature to a leaf.
+;
+;   R0 = context
+;   R1 = output leaf (SLHN bytes)
+;   R2 = input SK element (SLHN bytes)
+;   R3 = absolute FORS tree index
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLFSKL:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #SLATFT,R1
+        JSR     PC,SLASTY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        CLR     R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     (SP),R1
+        JSR     PC,SLFSTI
+
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     2(SP),R2
+        MOV     #1.,R3
+        MOV     R5,R4
+        ADD     #SFIAD,R4
+        JSR     PC,SLHTH1
+
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWCPY -- Internal byte copy helper.
+;
+;   R0 = destination
+;   R1 = source
+;   R2 = byte count
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWCPY:
+        PUSH    <R3>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+90$:
+        POP     <R3>
+        RETURN
+
+        .END

@@ -1,0 +1,227 @@
+; TSTKRA -- ACVP vector zero K-PKE row-zero oracle test.
+        .TITLE  TSTKRA - ML-KEM row oracle
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /kga.inc/
+        .INCLUDE /kam.inc/
+        .INCLUDE /krow.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+GUARDL: .BLKW   16.
+KCTX:   .BLKB   MLKCSZ
+GUARDH: .BLKW   16.
+KPOLY2: .BLKB   512.
+KPOLY3: .BLKB   512.
+KOUT:   .BLKB   384.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #KCTX+MKTWTB,R0
+        JSR     PC,MLKTJI
+        JSR     PC,TSTKRA
+        TST     R0
+        BNE     80$
+        .MSG    <"ACVP row-zero multiply and t match">
+        .MSG    <"ACVP row oracle: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"ACVP row oracle: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; TSTKRA: compare row-zero multiply and key-generation conversion stages.
+        .ENABL  LSB
+TSTKRA:
+        PUSH    <R1,R2,R3,R4,R5>
+
+        ; Decode the three expected NTT secret polynomials into the context.
+        MOV     #KNTT0,R0
+        MOV     #KCTX+MKW0B,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KNTT1,R0
+        MOV     #KCTX+MKW0B+512.,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KNTT2,R0
+        MOV     #KCTX+MKW0B+1024.,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+
+        .MSG    <"ACVP row oracle: decoded s vector">
+        MOV     #KCTX+MKW0B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     5$
+        BR      10$
+5$:
+        JMP     80$
+10$:
+        ; Generate each A[0][x] polynomial and check its oracle fixture.
+        .MSG    <"ACVP row oracle: A[1][0]">
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KGE0+1152.,R1
+        CLR     R2
+        MOV     #1.,R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KAM10,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     15$
+        BR      20$
+15$:
+        JMP     80$
+20$:
+
+        .MSG    <"ACVP row oracle: A[1][1]">
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KGE0+1152.,R1
+        MOV     #1.,R2
+        MOV     #1.,R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KAM11,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     25$
+        BR      30$
+25$:
+        JMP     80$
+30$:
+
+        .MSG    <"ACVP row oracle: A[1][2]">
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KGE0+1152.,R1
+        MOV     #2.,R2
+        MOV     #1.,R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KAM12,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     35$
+        BR      40$
+35$:
+        JMP     80$
+40$:
+
+        ; Accumulate the three base products exactly as MLKEPK does.
+        MOV     #KPOLY3,R0
+        MOV     #256.,R1
+        CLR     R2
+        JSR     PC,FILLWR
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KCTX+MKW1B,R1
+        MOV     #KCTX+MKW0B,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KCTX+MKW1B+512.,R1
+        MOV     #KCTX+MKW0B+512.,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B+512.,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KCTX+MKW1B+1024.,R1
+        MOV     #KCTX+MKW0B+1024.,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B+1024.,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY3,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KACC01,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     80$
+
+        ; Convert to normal domain, add e[0], and compare encoded t[0].
+        .MSG    <"ACVP row oracle: products match; tomont plus e[0]">
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKTOM
+        MOV     #KNTT4,R0
+        MOV     #KPOLY2,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KPOLY2,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY3,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KROW1,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     80$
+        CLR     R0
+        BR      90$
+80$:
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END    START

@@ -1,0 +1,207 @@
+;======================================================================
+;  TSTRIMP.MAC TSTRIMP
+;  RNGCLI IMPORT tests: decoded bytes, rejection of bad input without an
+;  RN0: write, failed transfer, and erasure of the context and FCS block
+;  buffers.  RNABS is stubbed here to capture what would reach RN0:, so
+;  RN0: is not needed.  TSTRIMP.CMD creates the input files.
+;======================================================================
+
+        .TITLE  TSTRIMP - IMPORT tests
+        .IDENT  /V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  FSRSZ$, FINIT$
+        .MCALL  .MSG, EXIT$S, RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+FSLEN   =19.                    ; SY:[1,54]RNGIMn.TST
+DIGPOS  =14.                    ; offset of n
+FSRLEN  =528.                   ; size of the one-buffer FSR
+
+; The label must precede FSRSZ$, which advances this psect.
+        .PSECT  $$FSR1,D,GBL,OVR
+FSRBAS:
+        .PSECT
+
+FSRSZ$  1
+
+        .PSECT  CONST,D,RO
+EXPSD:  .BYTE   ^X000,^X011,^X022,^X033,^X044,^X055,^X066,^X077
+        .BYTE   ^X088,^X099,^X0AA,^X0BB,^X0CC,^X0DD,^X0EE,^X0FF
+        .BYTE   ^X0F0,^X0E1,^X0D2,^X0C3,^X0B4,^X0A5,^X096,^X087
+        .BYTE   ^X078,^X069,^X05A,^X04B,^X03C,^X02D,^X01E,^X00F
+TXT1:   .ASCII  /00112233/              ; first text of RNGIM1
+TXT8:   .ASCII  /ABCDEFGH/              ; first text of RNGIM8
+; file digit, expected result, stubbed RNABS result
+CASES:  .WORD   '1,0,0
+        .WORD   '2,RXE.FM,0
+        .WORD   '3,RXE.FM,0
+        .WORD   '4,RXE.FM,0
+        .WORD   '5,RXE.FM,0
+        .WORD   '6,RXE.FM,0
+        .WORD   '7,RXE.FM,0
+        .WORD   'A,RXE.FM,0              ; chars next to the digit ranges
+        .WORD   'B,RXE.FM,0
+        .WORD   'C,RXE.FM,0
+        .WORD   '9,RXE.FI,0              ; no such file
+        .WORD   '1,RXE.QI,RXE.QI         ; transfer failure
+CASEND:
+
+        .PSECT  DATA,D,RW
+CTX:    .BLKB   RXCSZ
+        .EVEN
+FSPEC:  .ASCII  /SY:[1,54]RNGIM0.TST/
+        .EVEN
+CAPT:   .BLKB   SEEDSZ
+        .EVEN
+NABS:   .WORD   0                       ; RNABS calls in this case
+STUBRC: .WORD   0
+EXPRC:  .WORD   0
+NFAIL:  .WORD   0
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        FINIT$
+        CLR     NFAIL
+        MOV     #CASES,R5
+10$:    MOVB    (R5),FSPEC+DIGPOS
+        MOV     2(R5),EXPRC
+        MOV     4(R5),STUBRC
+        MOV     R5,-(SP)
+        CALL    RUNIMP
+        CALL    CHECK
+        BCC     20$
+        INC     NFAIL
+        .MSG    <"case rc=%D: FAIL got rc=%D calls=%D">,<EXPRC,R0,NABS>
+        BR      30$
+20$:    .MSG    <"case rc=%D: PASS">,<EXPRC>
+30$:    MOV     (SP)+,R5
+        ADD     #6,R5
+        CMP     R5,#CASEND
+        BLO     10$
+
+        ; --- control: the search does find text FCS leaves behind ---
+        MOVB    #'8,FSPEC+DIGPOS
+        MOV     #FSPEC,R0
+        MOV     #FSLEN,R1
+        MOV     #CTX,R5
+        CALL    SFGET
+        BCS     40$
+        MOV     #TXT8,R0
+        CALL    FSRFND
+        BCS     40$
+        .MSG    <"FSR search control: PASS">
+        BR      50$
+40$:    .MSG    <"FSR search control: FAIL">
+        INC     NFAIL
+
+        ; --- IMPORT leaves no seed text in the FCS block buffer ---
+50$:    MOVB    #'1,FSPEC+DIGPOS
+        CLR     STUBRC
+        CALL    RUNIMP
+        BCS     60$
+        MOV     #TXT1,R0
+        CALL    FSRFND
+        BCC     60$
+        .MSG    <"FSR erased: PASS">
+        BR      70$
+60$:    .MSG    <"FSR erased: FAIL">
+        INC     NFAIL
+
+70$:    TST     NFAIL
+        BNE     80$
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: %D TESTS FAILED">,<NFAIL>
+90$:    EXIT$S
+
+;----------------------------------------------------------------------
+; RUNIMP - Import FSPEC; R0 = result code, 0 on success
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RUNIMP:
+        CLR     NABS
+        MOV     #FSPEC,R0
+        MOV     #FSLEN,R1
+        MOV     #CTX,R5
+        CALL    RNGIMP
+        BCS     90$
+        CLR     R0
+90$:    RETURN
+
+;----------------------------------------------------------------------
+; CHECK - Verify one case; R0 = result code.  C set on a mismatch.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHECK:
+        CMP     R0,EXPRC
+        BNE     80$
+        ; RN0: is reached only by the good file, once
+        CLR     R1
+        TST     EXPRC
+        BEQ     10$
+        CMP     EXPRC,#RXE.QI
+        BNE     20$
+10$:    INC     R1
+20$:    CMP     R1,NABS
+        BNE     80$
+        TST     R1
+        BEQ     40$
+        MOV     #CAPT,R1
+        MOV     #EXPSD,R2
+        MOV     #SEEDSZ,R3
+30$:    CMPB    (R1)+,(R2)+
+        BNE     80$
+        SOB     R3,30$
+40$:    MOV     #CTX+RX.SD,R1
+        MOV     #<RXCSZ-RX.SD>,R2
+50$:    TSTB    (R1)+
+        BNE     80$
+        SOB     R2,50$
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; FSRFND - Search the FSR for the 8 bytes at R0; C clear if found
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FSRFND:
+        MOV     #FSRBAS,R1
+        MOV     #<FSRLEN-8.>,R4
+10$:    MOV     R0,R2
+        MOV     R1,R3
+        MOV     #8.,R5
+20$:    CMPB    (R2)+,(R3)+
+        BNE     30$
+        SOB     R5,20$
+        CLC
+        RETURN
+30$:    INC     R1
+        SOB     R4,10$
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; RNABS - Test stub: record the seed and return STUBRC
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNABS::
+        INC     NABS
+        MOV     R5,R1
+        ADD     #RX.SD,R1
+        MOV     #CAPT,R2
+        MOV     #SEEDSZ,R0
+10$:    MOVB    (R1)+,(R2)+
+        SOB     R0,10$
+        MOV     STUBRC,R0
+        BEQ     90$
+        SEC
+        RETURN
+90$:    CLC
+        RETURN
+
+        .END    START

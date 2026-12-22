@@ -1,0 +1,74 @@
+;======================================================================
+;  TESTMD5.MAC TSTMD5
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTMD5 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTMD5
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTMD5 - MD5 Test
+	.IDENT	/V01.00/
+
+.INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S
+
+.PSECT  DATA,D,RW
+
+.EVEN
+CTX:    .BLKB   MD5CSZ
+OUT:    .BLKB   16.
+HEXBUF: .BLKB   33.
+
+MSGEM5:     .ASCIZ /""/
+LENEM5      = 0.
+EXPME5:     .ASCIZ /D41D8CD98F00B204E9800998ECF8427E/
+
+MSGAB5:     .ASCIZ /abc/
+LENAB5      = 3.
+EXPMA5:     .ASCIZ /900150983CD24FB0D6963F7D28E17F72/
+
+MSGLN5:     .ASCIZ /ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/
+LENLN5      = 62.
+EXPML5:     .ASCIZ /D174AB98D277D9F5A5611C2C9F419D9F/
+
+LABEM5: .ASCIZ /MD5("") = /
+LABAB5: .ASCIZ /MD5("abc") = /
+LABLN5: .ASCIZ /MD5("A..Z a..z 0..9") = /
+
+.MACRO TMD5TS MSG,LEN,EXP,LABEL
+        MOV     #CTX,R0
+        CALL MD5INI
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        CALL    MD5UPD
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        CALL    MD5FIN
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #32.,R2
+        CALL    HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        CALL    VERIFY
+.ENDM
+
+.PSECT  CODE,I,RO
+.ENABL  LSB
+
+MAIN::
+        TMD5TS MSGEM5,LENEM5,EXPME5,LABEM5
+        TMD5TS MSGAB5,LENAB5,EXPMA5,LABAB5
+        TMD5TS MSGLN5,LENLN5,EXPML5,LABLN5
+
+        EXIT$S
+        .END    MAIN

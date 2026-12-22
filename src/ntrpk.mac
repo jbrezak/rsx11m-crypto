@@ -1,0 +1,690 @@
+;======================================================================
+;  NTRPK.MAC NTRPK
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  sntrup761 public-key codec (Encode_q / Decode_q).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   NTRPK
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  NTRPK - sntrup761 Encode_q Decode_q
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Constants
+;----------------------------------------------------------------------
+PVAL    = 761.
+QVAL    = 4591.
+QHAF    = 2295.
+MAX2B   = 16384.
+CUT2B   = 63.
+CUT2L   = 65280.
+
+;----------------------------------------------------------------------
+; Context layout
+;----------------------------------------------------------------------
+RQOF    = 0.
+MQOF    = 1522.
+WKOF    = 3044.
+NPKMIN  = 12184.
+
+        .IF GT, <NPKMIN-NTRCSZ>
+        .ERROR  ; sntrup761 context too small for codec
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; NTRQEN -- Encode_q for 761 Fq coefficients.
+;
+;   R0 = output byte buffer (NTRPKZ)
+;   R1 = input polynomial (761 words in [-2295,2295])
+;   R4 = context (NTRCSZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRQEN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,-(SP)
+        MOV     R4,R5
+
+        MOV     R5,R2
+        ADD     #RQOF,R2
+        MOV     R5,R3
+        ADD     #MQOF,R3
+        MOV     #PVAL,R4
+10$:
+        MOV     (R1)+,R0
+        ADD     #QHAF,R0
+        MOV     R0,(R2)+
+        MOV     #QVAL,(R3)+
+        SOB     R4,10$
+
+        MOV     R5,R1
+        ADD     #RQOF,R1
+        MOV     R5,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+        MOV     R5,R4
+        ADD     #WKOF,R4
+
+        MOV     (SP),R0
+        MOV     R0,R5
+        ADD     #NTRPKZ,R5       ; output end (exclusive)
+        JSR     PC,NTEENC
+
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRQDE -- Decode_q for 761 Fq coefficients.
+;
+;   R0 = output polynomial (761 words)
+;   R1 = input byte buffer (NTRPKZ)
+;   R4 = context (NTRCSZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRQDE::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R4,-(SP)
+
+        MOV     R4,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+10$:
+        MOV     #QVAL,(R2)+
+        SOB     R3,10$
+
+        MOV     R4,R0
+        ADD     #RQOF,R0
+        MOV     R4,R2
+        ADD     #MQOF,R2
+        MOV     #PVAL,R3
+        ADD     #WKOF,R4
+        JSR     PC,NTEDEC
+
+        MOV     (SP),R2
+        ADD     #RQOF,R2
+        MOV     #PVAL,R3
+20$:
+        MOV     (R2)+,R0
+        SUB     #QHAF,R0
+        MOV     R0,(R5)+
+        SOB     R3,20$
+
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTEENC -- Generic sntrup Encode() recursive core.
+;
+;   R0 = output pointer
+;   R1 = R[] word array
+;   R2 = M[] word array
+;   R3 = len
+;   R4 = work pointer
+;   R0 = output pointer advanced
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTEENC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #38.,SP
+        MOV     R0,0(SP)
+        MOV     R1,2(SP)
+        MOV     R2,4(SP)
+        MOV     R3,6(SP)
+        MOV     R4,8.(SP)
+        MOV     R1,32.(SP)       ; r cur
+        MOV     R2,34.(SP)       ; m cur
+
+        CMP     R3,#1.
+        BNE     10$
+
+        MOV     (R1),R3
+        MOV     (R2),R4
+15$:
+        CMP     R4,#1.
+        BLOS    20$
+        MOV     0(SP),R1
+        CMP     R1,R5
+        BHIS    25$
+        MOVB    R3,(R1)+
+        MOV     R1,0(SP)
+25$:
+
+        MOV     R3,R0
+        CLR     R1
+        JSR     PC,NTSR8
+        MOV     R0,R3
+
+        MOV     R4,R0
+        ADD     #255.,R0
+        CLR     R1
+        JSR     PC,NTSR8
+        MOV     R0,R4
+        BR      15$
+20$:
+        MOV     0(SP),R0
+        JMP     90$
+
+10$:
+        MOV     R3,R0
+        INC     R0
+        ASR     R0
+        MOV     R0,10.(SP)       ; len2
+        MOV     R3,R0
+        ASR     R0
+        MOV     R0,12.(SP)       ; pairs
+
+        MOV     8.(SP),R0
+        MOV     R0,14.(SP)       ; r2 base
+        MOV     R0,18.(SP)       ; r2 cur
+        MOV     10.(SP),R1
+        ASL     R1
+        ADD     R1,R0
+        MOV     R0,16.(SP)       ; m2 base
+        MOV     R0,20.(SP)       ; m2 cur
+        ADD     R1,R0
+        MOV     R0,22.(SP)       ; next work
+
+30$:
+        TST     12.(SP)
+        BEQ     35$
+
+        BIC     #1.,32.(SP)
+        BIC     #1.,34.(SP)
+        MOV     32.(SP),R0
+        MOV     34.(SP),R1
+
+        MOV     2(R0),R2
+        MOV     (R1),R3
+        MOV     R2,R0
+        MOV     R3,R1
+        JSR     PC,NTEPMU
+        MOV     32.(SP),R2
+        ADD     (R2),R0
+        ADC     R1
+        MOV     R0,24.(SP)       ; r low
+        MOV     R1,26.(SP)       ; r high
+
+        MOV     34.(SP),R2
+        MOV     2(R2),R0
+        MOV     (R2),R1
+        JSR     PC,NTEPMU
+        MOV     R0,28.(SP)       ; m low
+        MOV     R1,30.(SP)       ; m high
+
+        CLR     36.(SP)
+40$:
+        INC     36.(SP)
+        CMP     36.(SP),#8.
+        BHI     45$
+        TST     30.(SP)
+        BNE     50$
+        CMP     28.(SP),#MAX2B
+        BLO     45$
+50$:
+        MOV     0(SP),R1
+        CMP     R1,R5
+        BHIS    55$
+        MOV     24.(SP),R0
+        MOVB    R0,(R1)+
+        MOV     R1,0(SP)
+55$:
+
+        MOV     24.(SP),R0
+        MOV     26.(SP),R1
+        JSR     PC,NTSR8
+        MOV     R0,24.(SP)
+        MOV     R1,26.(SP)
+
+        MOV     28.(SP),R0
+        MOV     30.(SP),R1
+        ADD     #255.,R0
+        ADC     R1
+        JSR     PC,NTSR8
+        MOV     R0,28.(SP)
+        MOV     R1,30.(SP)
+        BR      40$
+
+45$:
+        BIC     #1.,18.(SP)
+        BIC     #1.,20.(SP)
+        MOV     18.(SP),R1
+        MOV     24.(SP),(R1)+
+        MOV     R1,18.(SP)
+
+        MOV     20.(SP),R1
+        MOV     28.(SP),(R1)+
+        MOV     R1,20.(SP)
+
+        ADD     #4.,32.(SP)
+        ADD     #4.,34.(SP)
+        DEC     12.(SP)
+        BR      30$
+
+35$:
+        MOV     6(SP),R0
+        BIT     #1.,R0
+        BEQ     60$
+        BIC     #1.,32.(SP)
+        BIC     #1.,34.(SP)
+        MOV     32.(SP),R1
+        MOV     18.(SP),R2
+        MOV     (R1),(R2)+
+        MOV     R2,18.(SP)
+        MOV     34.(SP),R1
+        MOV     20.(SP),R2
+        MOV     (R1),(R2)+
+        MOV     R2,20.(SP)
+60$:
+        MOV     0(SP),R0
+        MOV     14.(SP),R1
+        MOV     16.(SP),R2
+        MOV     10.(SP),R3
+        MOV     22.(SP),R4
+        JSR     PC,NTEENC
+
+90$:
+        ADD     #38.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTEDEC -- Generic sntrup Decode() recursive core.
+;
+;   R0 = output pointer (word array)
+;   R1 = source pointer (byte array)
+;   R2 = M[] word array
+;   R3 = len
+;   R4 = work pointer
+;   R0 = source pointer advanced
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTEDEC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #40.,SP
+        MOV     R0,0(SP)
+        MOV     R1,2(SP)
+        MOV     R2,4(SP)
+        MOV     R2,36.(SP)       ; original M base
+        MOV     R3,6(SP)
+        MOV     R4,8.(SP)
+
+        CMP     R3,#1.
+        BNE     10$
+
+        MOV     (R2),R5
+        CMP     R5,#1.
+        BNE     12$
+        CLR     (R0)
+        MOV     2(SP),R0
+        JMP     90$
+12$:
+        CMP     R5,#256.
+        BHI     14$
+        MOV     2(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,2(SP)
+        CLR     R1
+        MOV     R5,R2
+        JSR     PC,NTEDIV
+        MOV     0(SP),R3
+        MOV     R2,(R3)
+        MOV     2(SP),R0
+        JMP     90$
+14$:
+        MOV     2(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R2
+        BIC     #177400,R2
+        SWAB    R2
+        BIS     R2,R0
+        MOV     R1,2(SP)
+        CLR     R1
+        MOV     R5,R2
+        JSR     PC,NTEDIV
+        MOV     0(SP),R3
+        MOV     R2,(R3)
+        MOV     2(SP),R0
+        JMP     90$
+
+10$:
+        MOV     R3,R0
+        INC     R0
+        ASR     R0
+        MOV     R0,10.(SP)       ; len2
+        MOV     R3,R0
+        ASR     R0
+        MOV     R0,12.(SP)       ; pairs
+
+        MOV     8.(SP),R0
+        MOV     R0,14.(SP)       ; r2 base
+        MOV     10.(SP),R1
+        ASL     R1
+        ADD     R1,R0
+        MOV     R0,16.(SP)       ; m2 base
+        ADD     R1,R0
+        MOV     R0,18.(SP)       ; bor base
+        MOV     12.(SP),R1
+        ASL     R1
+        ADD     R1,R0
+        MOV     R0,20.(SP)       ; bos base
+        ADD     R1,R0
+        MOV     R0,22.(SP)       ; next work
+
+        MOV     14.(SP),R0
+        MOV     R0,24.(SP)       ; r2 cur
+        MOV     16.(SP),R0
+        MOV     R0,26.(SP)       ; m2 cur
+        MOV     18.(SP),R0
+        MOV     R0,28.(SP)       ; bor cur
+        MOV     20.(SP),R0
+        MOV     R0,30.(SP)       ; bos cur
+
+16$:
+        TST     12.(SP)
+        BNE     18$
+        JMP     20$
+18$:
+
+        MOV     4(SP),R0
+        MOV     (R0),R1
+        MOV     2(R0),R2
+        MOV     R1,R0
+        MOV     R2,R1
+        JSR     PC,NTEPMU
+        MOV     R0,32.(SP)       ; m low
+        MOV     R1,34.(SP)       ; m high
+
+        CMP     34.(SP),#CUT2B
+        BHI     22$
+        BLO     24$
+        CMP     32.(SP),#CUT2L
+        BHI     22$
+24$:
+        TST     34.(SP)
+        BNE     26$
+        CMP     32.(SP),#MAX2B
+        BHIS    26$
+
+        CLR     R0               ; tsel=0
+        MOV     30.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,30.(SP)
+
+        MOV     28.(SP),R1
+        CLR     (R1)+
+        MOV     R1,28.(SP)
+
+        MOV     26.(SP),R1
+        MOV     32.(SP),(R1)+
+        MOV     R1,26.(SP)
+        BR      28$
+
+22$:
+        MOV     #16.,R0
+        MOV     30.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,30.(SP)
+
+        MOV     2(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R2
+        BIC     #177400,R2
+        SWAB    R2
+        BIS     R2,R0
+        MOV     R1,2(SP)
+        MOV     28.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,28.(SP)
+
+        MOV     32.(SP),R0
+        MOV     34.(SP),R1
+        ADD     #255.,R0
+        ADC     R1
+        JSR     PC,NTSR8
+        ADD     #255.,R0
+        ADC     R1
+        JSR     PC,NTSR8
+        MOV     26.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,26.(SP)
+        BR      28$
+
+26$:
+        MOV     #8.,R0
+        MOV     30.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,30.(SP)
+
+        MOV     2(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,2(SP)
+        MOV     28.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,28.(SP)
+
+        MOV     32.(SP),R0
+        MOV     34.(SP),R1
+        ADD     #255.,R0
+        ADC     R1
+        JSR     PC,NTSR8
+        MOV     26.(SP),R1
+        MOV     R0,(R1)+
+        MOV     R1,26.(SP)
+
+28$:
+        ADD     #4.,4(SP)
+        DEC     12.(SP)
+        JMP     16$
+
+20$:
+        MOV     6(SP),R0
+        BIT     #1.,R0
+        BEQ     30$
+        MOV     4(SP),R1
+        MOV     26.(SP),R2
+        MOV     (R1),(R2)+
+        MOV     R2,26.(SP)
+30$:
+
+        MOV     14.(SP),R0
+        MOV     2(SP),R1
+        MOV     16.(SP),R2
+        MOV     10.(SP),R3
+        MOV     22.(SP),R4
+        JSR     PC,NTEDEC
+        MOV     R0,2(SP)
+
+        MOV     0(SP),R5
+        MOV     36.(SP),R0
+        MOV     R0,30.(SP)       ; m cur
+        MOV     14.(SP),R0
+        MOV     R0,24.(SP)       ; r2 cur
+        MOV     18.(SP),R0
+        MOV     R0,26.(SP)       ; bor cur
+        MOV     20.(SP),R0
+        MOV     R0,28.(SP)       ; bos cur
+        MOV     6(SP),R0
+        ASR     R0
+        MOV     R0,12.(SP)
+
+32$:
+        TST     12.(SP)
+        BEQ     34$
+
+        MOV     26.(SP),R0
+        MOV     (R0),R3          ; bottomr
+        MOV     28.(SP),R0
+        MOV     (R0),R4          ; tsel
+        MOV     24.(SP),R0
+        MOV     (R0),R2          ; R2 value
+        CMP     R4,#16.
+        BNE     36$
+        MOV     R2,R1
+        CLR     R0
+        BR      38$
+36$:
+        CMP     R4,#8.
+        BNE     40$
+        MOV     R2,R0
+        CLR     R1
+        JSR     PC,NTSL8
+        BR      38$
+40$:
+        MOV     R2,R0
+        CLR     R1
+38$:
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     30.(SP),R4
+        MOV     (R4),R2
+        JSR     PC,NTEDIV
+        MOV     R2,(R5)+
+
+        MOV     30.(SP),R4
+        MOV     2(R4),R2
+        JSR     PC,NTEDIV
+        MOV     R2,(R5)+
+
+        ADD     #2.,24.(SP)
+        ADD     #2.,26.(SP)
+        ADD     #2.,28.(SP)
+        ADD     #4.,30.(SP)
+        DEC     12.(SP)
+        BR      32$
+
+34$:
+        MOV     6(SP),R0
+        BIT     #1.,R0
+        BEQ     42$
+        MOV     24.(SP),R0
+        MOV     (R0),(R5)+
+42$:
+        MOV     2(SP),R0
+
+90$:
+        ADD     #40.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTEPMU -- Unsigned 16x16 multiply, return low/high words.
+;
+;   R0 = a
+;   R1 = b
+;   R0 = low word
+;   R1 = high word
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTEPMU:
+        MOV     R0,R2
+        MOV     R1,R3
+        MUL     R1,R0
+        TST     R3
+        BPL     10$
+        ADD     R2,R0
+10$:
+        TST     R2
+        BPL     20$
+        ADD     R3,R0
+20$:
+        MOV     R0,R2
+        MOV     R1,R0
+        MOV     R2,R1
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSR8 -- Logical right shift of 32-bit pair by 8 bits.
+;
+;   R0 = low
+;   R1 = high
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSR8:
+        MOV     #8.,R2
+10$:
+        CLC
+        ROR     R1
+        ROR     R0
+        SOB     R2,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSL8 -- Left shift of 32-bit pair by 8 bits.
+;
+;   R0 = low
+;   R1 = high
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSL8:
+        MOV     #8.,R2
+10$:
+        ASL     R0
+        ROL     R1
+        SOB     R2,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; NTEDIV -- Unsigned 32/16 division.
+;
+;   R0 = dividend low
+;   R1 = dividend high
+;   R2 = divisor
+;   R0 = quotient low
+;   R1 = quotient high
+;   R2 = remainder
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTEDIV:
+        PUSH    <R3,R4,R5>
+        SUB     #2.,SP
+        MOV     #32.,(SP)
+
+        MOV     R0,R3            ; x low
+        MOV     R1,R4            ; x high
+        CLR     R0               ; q low
+        CLR     R1               ; q high
+        CLR     R5               ; rem
+
+10$:
+        ASL     R3
+        ROL     R4
+        ROL     R5
+
+        ASL     R0
+        ROL     R1
+
+        CMP     R5,R2
+        BLO     20$
+        SUB     R2,R5
+        INC     R0
+        BNE     20$
+        INC     R1
+20$:
+        DEC     (SP)
+        BNE     10$
+
+        MOV     R5,R2
+        ADD     #2.,SP
+        POP     <R5,R4,R3>
+        RETURN
+
+        .END

@@ -1,0 +1,60 @@
+;======================================================================
+;  RNGSAV.MAC RNGSAV
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SAVE: export 32 bytes from RN0: to a protected seed file.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGSAV
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  RNGSAV
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNGSAV - Read entropy from RN0: and write the seed file
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context (RNLUN assigned to RN0:)
+;
+; Output:
+;   C clear on success; else C set and R0 = RXE.xx.
+;   R1-R4 clobbered.  Seed buffers erased.
+;
+; Errors:
+;   RXE.QI  RN0: read failed
+;   RXE.FI  file parse, create, write or close failed
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNGSAV::
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R5,R0
+        ADD     #RX.SD,R0
+        CALL    RNREAD
+        BCS     70$
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        CALL    SFPUT
+        BCS     80$
+        JMP     RNCLR                   ; returns with C clear
+70$:    ADD     #4,SP                   ; drop the saved filespec
+        MOV     #RXE.QI,R0
+        BR      90$
+80$:    MOV     #RXE.FI,R0
+90$:    CALL    RNCLR
+        SEC
+        RETURN
+
+        .END

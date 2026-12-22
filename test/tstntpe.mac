@@ -1,0 +1,340 @@
+;======================================================================
+;  TSTNTPE.MAC TSTNTPE
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  sntrup761 encapsulation-only context parity and bounds test.
+;======================================================================
+
+        .TITLE  TSTNTPE - sntrup761 encap-only context
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+GDSZ    = 512.
+
+        .PSECT  NTPEVD,RO,D
+
+SEED0:  .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+        .BYTE   16.,17.,18.,19.,20.,21.,22.,23.
+        .BYTE   24.,25.,26.,27.,28.,29.,30.,31.
+COIN0:  .BYTE   32.,33.,34.,35.,36.,37.,38.,39.
+        .BYTE   40.,41.,42.,43.,44.,45.,46.,47.
+        .BYTE   48.,49.,50.,51.,52.,53.,54.,55.
+        .BYTE   56.,57.,58.,59.,60.,61.,62.,63.
+
+OKCT:   .ASCIZ  /NTRECE CT: PASS/
+FLCT:   .ASCIZ  /NTRECE CT: FAIL/
+OKSS:   .ASCIZ  /NTRECE SS: PASS/
+FLSS:   .ASCIZ  /NTRECE SS: FAIL/
+OKGD:   .ASCIZ  /NTRECE GUARD: PASS/
+FLGD:   .ASCIZ  /NTRECE GUARD: FAIL/
+OKPK:   .ASCIZ  /NKSPE PACK: PASS/
+FLPK:   .ASCIZ  /NKSPE PACK: FAIL/
+OKDQ:   .ASCIZ  /NTQDEE DEC: PASS/
+FLDQ:   .ASCIZ  /NTQDEE DEC: FAIL/
+OKPM:   .ASCIZ  /NTQRP MUL: PASS/
+FLPM:   .ASCIZ  /NTQRP MUL: FAIL/
+GDCTM:  .ASCIZ  /GUARD CHANGED COUNT/
+GDFSM:  .ASCIZ  /GUARD FIRST OFFSET/
+GDLSM:  .ASCIZ  /GUARD LAST OFFSET/
+GDVLM:  .ASCIZ  /GUARD FIRST VALUE/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+        .PSECT  NTPEWK,D,RW
+NFAIL:  .WORD   0
+GDCNT:  .WORD   0
+GDFST:  .WORD   0
+GDLST:  .WORD   0
+GDVAL:  .WORD   0
+HEXBUF: .BLKB   5.
+        .EVEN
+CTXFUL: .BLKB   NTRCSZ
+CTXENC: .BLKB   NTRECSZ
+GUARD:  .BLKB   GDSZ
+PKOUT:  .BLKB   NTRPKZ
+SKOUT:  .BLKB   NTRSKZ
+CTFUL:  .BLKB   NTRCTZ
+CTENC:  .BLKB   NTRCTZ
+SSFUL:  .BLKB   NTRSSZ
+SSENC:  .BLKB   NTRSSZ
+RSMAL:  .BLKB   762.
+RPACK:  .BLKB   191.
+RPKSP:  .BLKB   191.
+        .EVEN
+HDEC:   .BLKB   1522.
+HDE2:   .BLKB   1522.
+PROD0:  .BLKB   1522.
+PROD1:  .BLKB   1522.
+        .EVEN
+
+        .PSECT  NTPETS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        MOV     #GUARD,R0
+        MOV     #GDSZ,R1
+10$:
+        MOVB    #132,(R0)+
+        SOB     R1,10$
+
+        MOV     #CTXFUL,R0
+        MOV     #SEED0,R1
+        MOV     #PKOUT,R2
+        MOV     #SKOUT,R3
+        JSR     PC,NTRKG
+
+        MOV     #CTXENC,R0              ; oracle: r small via NKSHRE
+        MOV     #COIN0,R1
+        MOV     #4.,R2
+        MOV     #RSMAL,R3
+        JSR     PC,NTSHRE
+
+        MOV     #RPACK,R0               ; oracle: packed via NKSMEN
+        MOV     #RSMAL,R1
+        JSR     PC,NTSMEN
+
+        MOV     #CTXENC,R0              ; candidate: packed from sorted scratch
+        MOV     #RPKSP,R3
+        JSR     PC,NTSPAK
+
+        MOV     #RPKSP,R0
+        MOV     #RPACK,R1
+        MOV     #191.,R2
+        JSR     PC,VFYCHK
+        BEQ     15$
+        MOV     #FLPK,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      20$
+15$:
+        MOV     #OKPK,R0
+        JSR     PC,MSGOUT
+20$:
+
+        MOV     #HDEC,R0                ; h = Decode_q(pk)
+        MOV     #PKOUT,R1
+        MOV     #CTXFUL,R4
+        JSR     PC,NTRQDE
+
+        MOV     #CTXENC,R0              ; candidate: encap Decode_q
+        MOV     #PKOUT,R1
+        MOV     #HDE2,R3
+        JSR     PC,NTQDEW
+
+        MOV     #HDE2,R0
+        MOV     #HDEC,R1
+        MOV     #1522.,R2
+        JSR     PC,VFYCHK
+        BEQ     25$
+        MOV     #FLDQ,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      30$
+25$:
+        MOV     #OKDQ,R0
+        JSR     PC,MSGOUT
+30$:
+
+        MOV     #CTXFUL,R0              ; oracle: byte-r multiply
+        MOV     #HDEC,R1
+        MOV     #RSMAL,R2
+        MOV     #PROD0,R3
+        JSR     PC,NTQRMW
+
+        MOV     #CTXFUL,R0              ; candidate: packed-r multiply
+        MOV     #HDEC,R1
+        MOV     #RPACK,R2
+        MOV     #PROD1,R3
+        JSR     PC,NTQRPW
+
+        MOV     #PROD1,R0
+        MOV     #PROD0,R1
+        MOV     #1522.,R2
+        JSR     PC,VFYCHK
+        BEQ     35$
+        MOV     #FLPM,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      40$
+35$:
+        MOV     #OKPM,R0
+        JSR     PC,MSGOUT
+40$:
+
+        MOV     #CTXFUL,R0
+        MOV     #PKOUT,R1
+        MOV     #COIN0,R2
+        MOV     #CTFUL,R3
+        MOV     #SSFUL,R4
+        JSR     PC,NTREC
+
+        MOV     #CTXENC,R0
+        MOV     #PKOUT,R1
+        MOV     #COIN0,R2
+        MOV     #CTENC,R3
+        MOV     #SSENC,R4
+        JSR     PC,NTRECE
+
+        MOV     #CTENC,R0
+        MOV     #CTFUL,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BEQ     45$
+        MOV     #FLCT,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      50$
+45$:
+        MOV     #OKCT,R0
+        JSR     PC,MSGOUT
+50$:
+
+        MOV     #SSENC,R0
+        MOV     #SSFUL,R1
+        MOV     #NTRSSZ,R2
+        JSR     PC,VFYCHK
+        BEQ     55$
+        MOV     #FLSS,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      60$
+55$:
+        MOV     #OKSS,R0
+        JSR     PC,MSGOUT
+60$:
+
+        JSR     PC,GDSCAN
+        TST     GDCNT
+        BNE     65$
+        MOV     #OKGD,R0
+        JSR     PC,MSGOUT
+        BR      70$
+65$:
+        MOV     #FLGD,R0
+        JSR     PC,MSGOUT
+        JSR     PC,GDDUMP
+        INC     NFAIL
+
+70$:
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        BR      95$
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+95$:
+        EXIT$S
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+        .ENABL  LSB
+GDSCAN:
+        CLR     GDCNT
+        CLR     GDFST
+        CLR     GDLST
+        CLR     GDVAL
+        MOV     #GUARD,R0
+        MOV     #GDSZ,R1
+        CLR     R2
+10$:
+        MOVB    (R0)+,R3
+        CMPB    R3,#132
+        BEQ     30$
+        TST     GDCNT
+        BNE     20$
+        MOV     R2,GDFST
+        BIC     #177400,R3
+        MOV     R3,GDVAL
+20$:
+        MOV     R2,GDLST
+        INC     GDCNT
+30$:
+        INC     R2
+        SOB     R1,10$
+        RETURN
+
+        .ENABL  LSB
+GDDUMP:
+        MOV     #GDCTM,R0
+        JSR     PC,MSGOUT
+        MOV     GDCNT,R0
+        JSR     PC,HEXOUT
+        MOV     #GDFSM,R0
+        JSR     PC,MSGOUT
+        MOV     GDFST,R0
+        JSR     PC,HEXOUT
+        MOV     #GDLSM,R0
+        JSR     PC,MSGOUT
+        MOV     GDLST,R0
+        JSR     PC,HEXOUT
+        MOV     #GDVLM,R0
+        JSR     PC,MSGOUT
+        MOV     GDVAL,R0
+        JSR     PC,HEXOUT
+        RETURN
+
+        .ENABL  LSB
+HEXOUT:
+        MOV     #HEXBUF,R1
+        MOV     #4.,R2
+10$:
+        MOV     R0,R3
+        SWAB    R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        BIC     #177760,R3
+        ADD     #'0,R3
+        CMP     R3,#'9
+        BLE     20$
+        ADD     #7.,R3
+20$:
+        MOVB    R3,(R1)+
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        SOB     R2,10$
+        CLRB    (R1)
+        MOV     #HEXBUF,R0
+        JSR     PC,MSGOUT
+        RETURN
+
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     90$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     92$
+        DEC     R3
+        BR      10$
+90$:
+        CLR     R0
+        BR      94$
+92$:
+        MOV     #1.,R0
+94$:
+        MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .DSABL  LSB
+        .END    START

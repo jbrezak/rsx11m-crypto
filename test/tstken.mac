@@ -1,0 +1,168 @@
+; TSTKEN -- NIST ACVP ML-KEM-768 encapsulation tests.
+        .TITLE  TSTKEN - ML-KEM Encap tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /eca.inc/
+        .INCLUDE /ecb.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+GUARDL: .BLKW   16.
+KCTX:   .BLKB   MLKECZ
+GUARDH: .BLKW   16.
+CTOUT:  .BLKB   MLKCTZ
+SSOUT:  .BLKB   MLKSSZ
+HEKBUF: .BLKB   32.
+KBRBUF: .BLKB   64.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #KCTX+MKTWTB,R0
+        JSR     PC,MLKTJI
+        MOV     #GUARDL,R0
+        MOV     #16.,R1
+        MOV     #^O052652,R2
+        JSR     PC,FILLWR
+        MOV     #GUARDH,R0
+        MOV     #16.,R1
+        MOV     #^O052652,R2
+        JSR     PC,FILLWR
+
+        .MSG    <"ACVP Encap vector 0">
+        MOV     #ECE0,R1
+        MOV     #ECM0,R2
+        MOV     #ECC0,R3
+        MOV     #ECS0,R4
+        MOV     #KBR0,R5
+        JSR     PC,TSTECV
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        .MSG    <"ACVP Encap vector 1">
+        MOV     #ECE1,R1
+        MOV     #ECM1,R2
+        MOV     #ECC1,R3
+        MOV     #ECS1,R4
+        MOV     #KBR1,R5
+        JSR     PC,TSTECV
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+        .MSG    <"ACVP Encap vector 2">
+        MOV     #ECE2,R1
+        MOV     #ECM2,R2
+        MOV     #ECC2,R3
+        MOV     #ECS2,R4
+        MOV     #KBR2,R5
+        JSR     PC,TSTECV
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        .MSG    <"ACVP Encap vector 3">
+        MOV     #ECE3,R1
+        MOV     #ECM3,R2
+        MOV     #ECC3,R3
+        MOV     #ECS3,R4
+        MOV     #KBR3,R5
+        JSR     PC,TSTECV
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:
+        MOV     #GUARDL,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     50$
+        JMP     80$
+50$:
+        MOV     #GUARDH,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     60$
+        JMP     80$
+60$:
+        .MSG    <"ACVP Encap: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"ACVP Encap: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; TSTECV: R1=ek, R2=m, R3=expected ct, R4=expected shared secret.
+        .ENABL  LSB
+TSTECV:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #10.,SP
+        MOV     R1,0.(SP)
+        MOV     R2,2.(SP)
+        MOV     R3,4.(SP)
+        MOV     R4,6.(SP)
+        MOV     R5,8.(SP)
+
+        ; Independently check H(ek) and G(m || H(ek)).
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #32.,R1
+        JSR     PC,SHA3IN
+        MOV     #KCTX+MKKCXB,R0
+        MOV     0.(SP),R1
+        MOV     #MLKPKZ,R2
+        JSR     PC,SHA3UP
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #HEKBUF,R1
+        JSR     PC,SHA3FI
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #64.,R1
+        JSR     PC,SHA3IN
+        MOV     #KCTX+MKKCXB,R0
+        MOV     2.(SP),R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #HEKBUF,R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #KBRBUF,R1
+        JSR     PC,SHA3FI
+        MOV     #KBRBUF,R0
+        MOV     8.(SP),R1
+        MOV     #64.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     10$
+
+        MOV     #KCTX,R0
+        MOV     0.(SP),R1
+        MOV     2.(SP),R2
+        MOV     #CTOUT,R3
+        MOV     #SSOUT,R4
+        JSR     PC,MLKEC
+        MOV     #CTOUT,R0
+        MOV     4.(SP),R1
+        MOV     #MLKCTZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     10$
+        MOV     #SSOUT,R0
+        MOV     6.(SP),R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        BR      20$
+10$:
+        MOV     #1.,R0
+20$:
+        ADD     #10.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .END    START

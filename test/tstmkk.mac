@@ -1,0 +1,749 @@
+; TSTMKK -- ML-KEM inner K-PKE oracle tests.
+        .TITLE  TSTMKK - ML-KEM K-PKE tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, PUSH, POP, RETURN
+
+CNRSZ   = 16.
+CNRWD   = ^O052652
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+        .INCLUDE /kemvec.inc/
+        .INCLUDE /kemkvec.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+GUARDL: .BLKW   CNRSZ
+KCTX:   .BLKB   MLKCSZ
+GUARDH: .BLKW   CNRSZ
+SEEDZ:  .BLKB   32.
+KWORK:  .BLKB   128.
+KPOLY:  .BLKB   512.
+KPOLY2: .BLKB   512.
+KPOLY3: .BLKB   512.
+KOUT:   .BLKB   384.
+CTOUT:  .BLKB   MLKCTZ
+DECMSG: .BLKB   MLKSSZ
+KEMSEED:.BLKB   MLKSDZ
+KEMDK:  .BLKB   MLKSKZ
+KEMSS:  .BLKB   MLKSSZ
+BADCT:  .BLKB   MLKCTZ
+PUBKEY: .BLKB   MLKPKZ
+SECKEY: .BLKB   MLKPSZ
+ACTVAL: .BLKW   1
+EXPVAL: .BLKW   1
+KEYIDX: .BLKW   1
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TIKLO:  .BLKW   1
+TIKHI:  .BLKW   1
+TPS:    .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #GUARDL,R0
+        MOV     #CNRSZ,R1
+        MOV     #CNRWD,R2
+        JSR     PC,FILLWR
+        MOV     #GUARDH,R0
+        MOV     #CNRSZ,R1
+        MOV     #CNRWD,R2
+        JSR     PC,FILLWR
+
+        ; Check the first noise path in progressively higher-level pieces.
+        .MSG    <"Lower oracle: SHAKE256 PRF">
+        MOV     #KCTX+MKKCXB,R0
+        MOV     #KSIG0,R1
+        CLR     R2
+        MOV     #KWORK,R3
+        JSR     PC,MLKPRF
+        MOV     #KWORK,R0
+        MOV     #KPRF0,R1
+        MOV     #128.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        .MSG    <"Lower oracle: CBD eta-2">
+        MOV     #KWORK,R0
+        MOV     #KPOLY,R1
+        JSR     PC,MLPCBD
+        MOV     #KPOLY,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KCBD0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+        .MSG    <"Lower oracle: NTT plus reduce">
+        MOV     #KCTX+MKTWTB,R0
+        JSR     PC,MLKTJI
+        MOV     #KPOLY,R0
+        MOV     #KCTX+MKTWTB,R1
+        JSR     PC,MLKNTT
+        MOV     #KPOLY,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        .MSG    <"Lower oracle: SHAKE128 matrix entry">
+        MOV     #KPOLY2,R0
+        MOV     #KRHO0,R1
+        CLR     R2
+        CLR     R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KPOLY2,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KMAT00,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     35$
+        BR      40$
+35$:
+        JMP     80$
+40$:
+        .MSG    <"Lower oracle: NTT base multiplication">
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY2,R1
+        MOV     #KPOLY,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY3,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KMUL00,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     45$
+        BR      50$
+45$:
+        JMP     80$
+50$:
+        .MSG    <"Lower oracle: row-zero accumulation">
+        JSR     PC,TSTROW
+        TST     R0
+        BEQ     52$
+        JMP     80$
+52$:
+        .MSG    <"Lower oracles passed; running K-PKE">
+
+        MOV     #KCTX,R0
+        MOV     #SEEDZ,R1
+        MOV     #PUBKEY,R2
+        MOV     #SECKEY,R3
+        JSR     PC,MLKEPK
+
+        .MSG    <"K-PKE checkpoint: sigma seed">
+        MOV     #KCTX+MKMSGB,R0
+        MOV     #KSIG0,R1
+        MOV     #32.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     55$
+        BR      60$
+55$:
+        JMP     80$
+60$:
+        .MSG    <"K-PKE checkpoint: s[0] NTT buffer">
+        MOV     #KCTX+MKW0B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     65$
+        BR      70$
+65$:
+        JMP     80$
+70$:
+        .MSG    <"K-PKE checkpoint: secret-key bytes">
+        MOV     #SECKEY,R0
+        MOV     #KSEC0,R1
+        MOV     #MLKPSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     75$
+        BR      77$
+75$:
+        JMP     80$
+77$:
+        .MSG    <"K-PKE checkpoint: public-key bytes">
+        MOV     #PUBKEY,R0
+        MOV     #KPUB0,R1
+        MOV     #MLKPKZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     78$
+        JMP     80$
+78$:
+        .MSG    <"K-PKE checkpoint: encryption">
+        MOV     #KCTX,R0
+        MOV     #PUBKEY,R1
+        MOV     #SEEDZ,R2
+        MOV     #SEEDZ,R3
+        MOV     #CTOUT,R4
+        JSR     PC,MLKEEC
+        MOV     #CTOUT,R0
+        MOV     #KCT0,R1
+        MOV     #MLKCTZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     83$
+        JMP     80$
+83$:
+        .MSG    <"K-PKE checkpoint: decrypt and round-trip">
+        MOV     #KCTX,R0
+        MOV     #SECKEY,R1
+        MOV     #CTOUT,R2
+        MOV     #DECMSG,R3
+        JSR     PC,MLKEDC
+        MOV     #DECMSG,R0
+        MOV     #KMSG0,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     82$
+        JMP     80$
+82$:
+        MOV     #GUARDL,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     79$
+        JMP     80$
+79$:
+        MOV     #GUARDH,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     81$
+        JMP     80$
+81$:
+        .MSG    <"ML-KEM checkpoint: KeyGen">
+        MOV     #KCTX,R0
+        MOV     #KEMSEED,R1
+        MOV     #PUBKEY,R2
+        MOV     #KEMDK,R3
+        JSR     PC,MLKKG
+        MOV     #KEMDK,R0
+        MOV     #KSEC0,R1
+        MOV     #MLKPSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     87$
+        JMP     80$
+87$:
+        MOV     #KEMDK+1152.,R0
+        MOV     #KPUB0,R1
+        MOV     #MLKPKZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     88$
+        JMP     80$
+88$:
+        MOV     #KEMDK+2336.,R0
+        MOV     #KHASH0,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     91$
+        JMP     80$
+91$:
+        MOV     #KEMDK+2368.,R0
+        MOV     #KEMSEED+32.,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     76$
+        JMP     80$
+76$:
+        .MSG    <"ML-KEM checkpoint: Encap">
+        MOV     #KCTX,R0
+        MOV     #PUBKEY,R1
+        MOV     #SEEDZ,R2
+        MOV     #CTOUT,R3
+        MOV     #KEMSS,R4
+        JSR     PC,MLKEC
+        MOV     #CTOUT,R0
+        MOV     #KKCT0,R1
+        MOV     #MLKCTZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     89$
+        JMP     80$
+89$:
+        MOV     #KEMSS,R0
+        MOV     #KKSS0,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     90$
+        JMP     80$
+90$:
+        .MSG    <"ML-KEM checkpoint: Decap valid and reject">
+        MOV     #KCTX,R0
+        MOV     #KEMDK,R1
+        MOV     #CTOUT,R2
+        MOV     #KEMSS,R3
+        JSR     PC,MLKDC
+        MOV     #KEMSS,R0
+        MOV     #KKSS0,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     96$
+        JMP     80$
+96$:
+        .MSG    <"Decap valid secret passed">
+        MOV     #CTOUT,R0
+        MOV     #BADCT,R1
+        MOV     #MLKCTZ,R2
+94$:
+        MOVB    (R0)+,R3
+        MOVB    R3,(R1)+
+        SOB     R2,94$
+        MOVB    BADCT,R0
+        BIC     #177400,R0
+        MOV     #1.,R1
+        XOR     R1,R0
+        MOVB    R0,BADCT
+        MOV     #KCTX,R0
+        MOV     #KEMDK,R1
+        MOV     #BADCT,R2
+        MOV     #KEMSS,R3
+        JSR     PC,MLKDC
+        MOV     #KEMSS,R0
+        MOV     #KKREJ0,R1
+        MOV     #MLKSSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     97$
+        JMP     80$
+97$:
+        MOV     #GUARDL,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     98$
+        JMP     80$
+98$:
+        MOV     #GUARDH,R0
+        JSR     PC,VFYCN
+        TST     R0
+        BEQ     95$
+        JMP     80$
+95$:
+        .MSG    <"Implicit rejection passed">
+        ; Time complete operations over multiple iterations for resolution.
+        MOV     #10.,R5
+        DIR$    #GTIMB
+84$:
+        MOV     #KCTX,R0
+        MOV     #SEEDZ,R1
+        MOV     #PUBKEY,R2
+        MOV     #SECKEY,R3
+        JSR     PC,MLKEPK
+        SOB     R5,84$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKEPK x10 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #10.,R5
+        DIR$    #GTIMB
+85$:
+        MOV     #KCTX,R0
+        MOV     #PUBKEY,R1
+        MOV     #SEEDZ,R2
+        MOV     #SEEDZ,R3
+        MOV     #CTOUT,R4
+        JSR     PC,MLKEEC
+        SOB     R5,85$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKEEC x10 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #100.,R5
+        DIR$    #GTIMB
+86$:
+        MOV     #KCTX,R0
+        MOV     #SECKEY,R1
+        MOV     #CTOUT,R2
+        MOV     #DECMSG,R3
+        JSR     PC,MLKEDC
+        SOB     R5,86$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKEDC x100 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #10.,R5
+        DIR$    #GTIMB
+110$:
+        MOV     #KCTX,R0
+        MOV     #KEMSEED,R1
+        MOV     #PUBKEY,R2
+        MOV     #KEMDK,R3
+        JSR     PC,MLKKG
+        SOB     R5,110$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKKG x10 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #10.,R5
+        DIR$    #GTIMB
+120$:
+        MOV     #KCTX,R0
+        MOV     #PUBKEY,R1
+        MOV     #SEEDZ,R2
+        MOV     #CTOUT,R3
+        MOV     #KEMSS,R4
+        JSR     PC,MLKEC
+        SOB     R5,120$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKEC x10 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #10.,R5
+        DIR$    #GTIMB
+130$:
+        MOV     #KCTX,R0
+        MOV     #KEMDK,R1
+        MOV     #CTOUT,R2
+        MOV     #KEMSS,R3
+        JSR     PC,MLKDC
+        SOB     R5,130$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: MLKDC x10 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      92$
+80$:
+        .MSG    <"Result: FAIL">
+92$:
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; TSTROW: compare row-zero multiply and key-generation conversion stages.
+        .ENABL  LSB
+TSTROW:
+        PUSH    <R1,R2,R3,R4,R5>
+
+        ; Decode the three expected NTT secret polynomials into the context.
+        MOV     #KNTT0,R0
+        MOV     #KCTX+MKW0B,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KNTT1,R0
+        MOV     #KCTX+MKW0B+512.,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KNTT2,R0
+        MOV     #KCTX+MKW0B+1024.,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+
+        .MSG    <"Row oracle: decoded s vector">
+        MOV     #KCTX+MKW0B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     5$
+        BR      10$
+5$:
+        JMP     80$
+10$:
+        ; Generate each A[0][x] polynomial and check its oracle fixture.
+        .MSG    <"Row oracle: A[0][0]">
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KRHO0,R1
+        CLR     R2
+        CLR     R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KMAT00,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     15$
+        BR      20$
+15$:
+        JMP     80$
+20$:
+
+        .MSG    <"Row oracle: A[0][1]">
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KRHO0,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KMAT01,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     25$
+        BR      30$
+25$:
+        JMP     80$
+30$:
+
+        .MSG    <"Row oracle: A[0][2]">
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KRHO0,R1
+        MOV     #2.,R2
+        CLR     R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KMAT02,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     35$
+        BR      40$
+35$:
+        JMP     80$
+40$:
+
+        ; Accumulate the three base products exactly as MLKEPK does.
+        MOV     #KPOLY3,R0
+        MOV     #256.,R1
+        CLR     R2
+        JSR     PC,FILLWR
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KCTX+MKW1B,R1
+        MOV     #KCTX+MKW0B,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KCTX+MKW1B+512.,R1
+        MOV     #KCTX+MKW0B+512.,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B+512.,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KCTX+MKW1B+1024.,R1
+        MOV     #KCTX+MKW0B+1024.,R2
+        MOV     #KCTX+MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KCTX+MKW1B+1024.,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY3,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KACC00,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     80$
+
+        ; Convert to normal domain, add e[0], and compare encoded t[0].
+        .MSG    <"Row oracle: products match; Tomont plus e[0]">
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKTOM
+        MOV     #KNTT3,R0
+        MOV     #KPOLY2,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #KPOLY3,R0
+        MOV     #KPOLY3,R1
+        MOV     #KPOLY2,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKRDU
+        MOV     #KPOLY3,R0
+        JSR     PC,MLKFRZ
+        MOV     #KPOLY3,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KROW0,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BNE     80$
+        CLR     R0
+        BR      90$
+80$:
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; FILLWR: fill R1 words at R0 with R2.
+        .ENABL  LSB
+FILLWR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R3
+10$:
+        MOV     R2,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; VFYBY: compare R2 bytes at R0 against R1; report first mismatch.
+        .ENABL  LSB
+VFYBY:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,R3
+        CLR     KEYIDX
+20$:
+        MOVB    (R4)+,R0
+        MOVB    (R5)+,R1
+        MOV     R0,ACTVAL
+        MOV     R1,EXPVAL
+        INC     KEYIDX
+        CMPB    R1,R0
+        BNE     80$
+        SOB     R3,20$
+        CLR     R0
+        BR      90$
+80$:
+        .MSG    <"Byte %D: %D != %D">,<KEYIDX,ACTVAL,EXPVAL>
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; VFYCN: check all caller-context guard words at R0.
+        .ENABL  LSB
+VFYCN:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     #CNRSZ,R3
+30$:
+        CMP     #CNRWD,(R5)+
+        BNE     80$
+        SOB     R3,30$
+        CLR     R0
+        BR      90$
+80$:
+        .MSG    <"Context canary damaged">
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; PRFTIM returns elapsed GTIM$ ticks in R1:R0.
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

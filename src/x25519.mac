@@ -1,0 +1,462 @@
+;======================================================================
+;  X25519.MAC X25519
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements X25519 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   X25519
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  X25519 
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+; MONLAD hybrid layout: X2 lives in caller output, Z2/X3 live in the
+; caller-owned field workspace tail, and only Z3 remains stack-resident.
+MLSWP   = 0.
+MLFWS   = MLSWP+2.
+MLZ3    = MLFWS+2.
+MLFSZ   = MLZ3+32.
+MLSVR5  = MLFSZ
+MLSVR4  = MLSVR5+2.
+MLSVOUT = MLSVR4+2.
+MLSVPNT = MLSVOUT+2.
+MLSVSCA = MLSVPNT+2.
+MLWZ2   = FLDWSZ-64.
+MLWX3   = FLDWSZ-32.
+
+; =====================================================================
+; X25CLM - RFC 7748 scalar clamp (in-place)
+; In : R1 = pointer to 32-byte scalar
+; Out: scalar clamped in place
+; =====================================================================
+        .ENABL  LSB
+X25CLM::
+        BICB    #7.,(R1)
+        ; Intentional octal masks for RFC clamp bits in byte 31.
+        BICB    #200,31.(R1)
+        BISB    #100,31.(R1)
+        RETURN
+
+; =====================================================================
+; DIFFAD - Montgomery differential addition
+; In : R0=field workspace, R1=X2, R2=Z2, R3=X3, R4=Z3, R5=X1
+;      stack args: 4(SP)=X5 ptr, 2(SP)=Z5 ptr
+; =====================================================================
+        .ENABL  LSB
+DIFFAD::
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #192.,SP
+        MOV     R0,R4
+
+        ; A = X2 + Z2
+        MOV     200.(SP),R1
+        MOV     198.(SP),R2
+        MOV     SP,R3
+        JSR     PC,FLDADD
+
+        ; B = X2 - Z2
+        MOV     200.(SP),R1
+        MOV     198.(SP),R2
+        MOV     SP,R3
+        ADD     #32.,R3
+        JSR     PC,FLDSUB
+
+        ; C = X3 + Z3
+        MOV     196.(SP),R1
+        MOV     194.(SP),R2
+        MOV     SP,R3
+        ADD     #64.,R3
+        JSR     PC,FLDADD
+
+        ; D = X3 - Z3
+        MOV     196.(SP),R1
+        MOV     194.(SP),R2
+        MOV     SP,R3
+        ADD     #96.,R3
+        JSR     PC,FLDSUB
+
+        ; DA = D * A
+        MOV     SP,R1
+        ADD     #96.,R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #128.,R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+
+        ; CB = C * B
+        MOV     SP,R1
+        ADD     #64.,R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        MOV     SP,R3
+        ADD     #160.,R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+
+        ; X5 = (DA + CB)^2
+        SUB     #32.,SP
+        MOV     SP,R3
+        MOV     SP,R1
+        ADD     #160.,R1
+        MOV     SP,R2
+        ADD     #192.,R2
+        JSR     PC,FLDADD
+
+        MOV     SP,R1
+        MOV     238.(SP),R3
+        MOV     R4,R0
+        JSR     PC,FLDSQR
+        ADD     #32.,SP
+
+        ; Z5 = X1 * (DA - CB)^2
+        SUB     #32.,SP
+        MOV     SP,R3
+        MOV     SP,R1
+        ADD     #160.,R1
+        MOV     SP,R2
+        ADD     #192.,R2
+        JSR     PC,FLDSUB
+
+        MOV     SP,R1
+        MOV     SP,R3
+        MOV     R4,R0
+        JSR     PC,FLDSQR
+
+        MOV     224.(SP),R1
+        MOV     SP,R2
+        MOV     236.(SP),R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+        ADD     #32.,SP
+
+        ADD     #192.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+; =====================================================================
+; DBLPT - Montgomery point doubling
+; In : R0=field workspace, R1=X2, R2=Z2
+;      stack args: 4(SP)=X4 ptr, 2(SP)=Z4 ptr
+; =====================================================================
+        .ENABL  LSB
+DBLPT::
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        SUB     #160.,SP
+        MOV     R0,R4
+
+        ; A = X2 + Z2
+        MOV     162.(SP),R1
+        MOV     160.(SP),R2
+        MOV     SP,R3
+        JSR     PC,FLDADD
+
+        ; AA = A^2
+        MOV     SP,R1
+        MOV     SP,R3
+        ADD     #32.,R3
+        MOV     R4,R0
+        JSR     PC,FLDSQR
+
+        ; B = X2 - Z2
+        MOV     162.(SP),R1
+        MOV     160.(SP),R2
+        MOV     SP,R3
+        ADD     #64.,R3
+        JSR     PC,FLDSUB
+
+        ; BB = B^2
+        MOV     SP,R1
+        ADD     #64.,R1
+        MOV     SP,R3
+        ADD     #96.,R3
+        MOV     R4,R0
+        JSR     PC,FLDSQR
+
+        ; X4 = AA * BB
+        MOV     SP,R1
+        ADD     #32.,R1
+        MOV     SP,R2
+        ADD     #96.,R2
+        MOV     168.(SP),R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+
+        ; E = AA - BB
+        MOV     SP,R1
+        ADD     #32.,R1
+        MOV     SP,R2
+        ADD     #96.,R2
+        MOV     SP,R3
+        ADD     #128.,R3
+        JSR     PC,FLDSUB
+
+        ; temp = a24 * E, a24 = 121665.
+        SUB     #32.,SP
+        MOV     SP,R1
+        JSR     PC,MPZER
+        MOV     #^X0DB41,(SP)
+        MOV     #1.,2(SP)
+
+        MOV     SP,R1
+        MOV     SP,R2
+        ADD     #160.,R2
+        MOV     SP,R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+
+        ; temp = AA + temp, with a24 = 121665 (RFC ladder form)
+        MOV     SP,R1
+        ADD     #64.,R1
+        MOV     SP,R2
+        MOV     SP,R3
+        JSR     PC,FLDADD
+
+        ; Z4 = E * temp
+        MOV     SP,R1
+        ADD     #160.,R1
+        MOV     SP,R2
+        MOV     198.(SP),R3
+        MOV     R4,R0
+        JSR     PC,FLDMUL
+
+        ADD     #32.,SP
+        ADD     #160.,SP
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+; =====================================================================
+; MONLAD - Montgomery ladder (RFC 7748 control flow)
+; In : R0 = field workspace, R1 = clamped scalar, R2 = point, R3 = out
+; =====================================================================
+        .ENABL  LSB
+MONLAD::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #MLFSZ,SP
+        MOV     SP,R4
+        MOV     R0,MLFWS(R4)
+        CLR     MLSWP(R4)               ; swap / prev bit state
+
+        ; X2 = output = 1
+        MOV     MLSVOUT(R4),R1
+        JSR     PC,MPZER
+        MOV     MLSVOUT(R4),R1
+        MOV     #1.,(R1)
+
+        ; Z2 = workspace tail slot #0
+        MOV     MLFWS(R4),R1
+        ADD     #MLWZ2,R1
+        JSR     PC,MPZER
+
+        ; X3 = workspace tail slot #1 = point
+        MOV     MLSVPNT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWX3,R2
+        JSR     PC,MPCPY
+
+        ; Z3 = stack slot = 1
+        MOV     R4,R1
+        ADD     #MLZ3,R1
+        JSR     PC,MPZER
+        MOV     #1.,MLZ3(R4)
+
+        MOV     #254.,R5
+10$:
+        ; bit = scalar[i]
+        MOV     MLSVSCA(R4),R1
+        MOV     R5,R2
+        JSR     PC,EXTRBT               ; R0 = bit
+
+        ; swap ^= bit
+        MOV     MLSWP(R4),R1
+        XOR     R1,R0
+
+        ; cswap(X2,X3,swap) with X2 in caller output
+        MOV     MLSVOUT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWX3,R2
+        MOV     R0,R3
+        JSR     PC,CSWAP
+
+        ; cswap(Z2,Z3,swap)
+        MOV     MLFWS(R4),R1
+        ADD     #MLWZ2,R1
+        MOV     R4,R2
+        ADD     #MLZ3,R2
+        MOV     R0,R3
+        JSR     PC,CSWAP
+
+        ; prev bit = bit
+        MOV     MLSWP(R4),R1
+        XOR     R1,R0
+        MOV     R0,MLSWP(R4)
+
+        ; DIFFAD(X2,Z2,X3,Z3,X1) -> (X3,Z3) in place
+        MOV     R4,-(SP)                ; preserve frame pointer
+        MOV     R5,-(SP)                ; preserve loop counter
+        MOV     MLFWS(R4),R0
+        ADD     #MLWX3,R0
+        MOV     R0,-(SP)                ; X5 = X3
+        MOV     R4,R0
+        ADD     #MLZ3,R0
+        MOV     R0,-(SP)                ; Z5 = Z3
+        MOV     MLSVOUT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWZ2,R2
+        MOV     MLFWS(R4),R3
+        ADD     #MLWX3,R3
+        MOV     R4,R0
+        ADD     #MLZ3,R0
+        MOV     R0,R4
+        MOV     6.(SP),R0
+        MOV     MLFWS(R0),R0
+        MOV     6.(SP),R5
+        MOV     MLSVPNT(R5),R5
+        JSR     PC,DIFFAD
+        ADD     #4.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+
+        ; DBLPT(X2,Z2) -> (X2,Z2) in place
+        MOV     R4,-(SP)                ; preserve frame pointer
+        MOV     MLSVOUT(R4),R0
+        MOV     R0,-(SP)                ; X4 = X2
+        MOV     MLFWS(R4),R0
+        ADD     #MLWZ2,R0
+        MOV     R0,-(SP)                ; Z4 = Z2
+        MOV     MLSVOUT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWZ2,R2
+        MOV     MLFWS(R4),R0
+        JSR     PC,DBLPT
+        ADD     #4.,SP
+        MOV     (SP)+,R4
+
+        DEC     R5
+        BMI     20$
+        JMP     10$
+20$:
+
+        ; final cswap with last bit
+        MOV     MLSWP(R4),R0
+        MOV     MLSVOUT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWX3,R2
+        MOV     R0,R3
+        JSR     PC,CSWAP
+        MOV     MLFWS(R4),R1
+        ADD     #MLWZ2,R1
+        MOV     R4,R2
+        ADD     #MLZ3,R2
+        MOV     R0,R3
+        JSR     PC,CSWAP
+
+        ; out = X2 * INV(Z2), reusing X3 slot for the inverse
+        MOV     MLFWS(R4),R1
+        ADD     #MLWZ2,R1
+        MOV     MLFWS(R4),R3
+        ADD     #MLWX3,R3
+        MOV     MLFWS(R4),R0
+        JSR     PC,FLDINV
+
+        MOV     MLSVOUT(R4),R1
+        MOV     MLFWS(R4),R2
+        ADD     #MLWX3,R2
+        MOV     MLSVOUT(R4),R3
+        MOV     MLFWS(R4),R0
+        JSR     PC,FLDMUL
+
+        ADD     #MLFSZ,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; =====================================================================
+; X25KEY - X25519 keygen
+; In : R1 = 32-byte private seed (in/out, clamped), R2 = 32-byte public
+; =====================================================================
+        .ENABL  LSB
+X25KEY::
+        PUSH    <R0,R1,R2,R3>
+        SUB     #FLDWSZ,SP              ; field workspace + hybrid ladder tail
+        JSR     PC,X25CLM
+        MOV     R2,R3
+        SUB     #32.,SP                 ; BASPT on stack: u=9
+        MOV     #9.,(SP)
+        CLR     2.(SP)
+        CLR     4.(SP)
+        CLR     6.(SP)
+        CLR     8.(SP)
+        CLR     10.(SP)
+        CLR     12.(SP)
+        CLR     14.(SP)
+        CLR     16.(SP)
+        CLR     18.(SP)
+        CLR     20.(SP)
+        CLR     22.(SP)
+        CLR     24.(SP)
+        CLR     26.(SP)
+        CLR     28.(SP)
+        CLR     30.(SP)
+        MOV     SP,R2                   ; R2 -> BASPT
+        MOV     SP,R0
+        ADD     #32.,R0                 ; R0 -> field workspace (above BASPT)
+        JSR     PC,MONLAD
+        ADD     #32.,SP                 ; release BASPT
+        ADD     #FLDWSZ,SP
+        POP     <R3,R2,R1,R0>
+        RETURN
+
+; =====================================================================
+; X25SHR - X25519 shared secret
+; In : R1 = private scalar (input), R2 = peer public, R3 = output
+; =====================================================================
+        .ENABL  LSB
+X25SHR::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R2,R4
+        MOV     R3,R5
+
+        ; local field workspace + hybrid ladder tail + clamped scalar copy
+        ; (do not modify caller scalar or peer public key)
+        SUB     #FLDWSZ,SP
+        SUB     #32.,SP
+        MOV     SP,R2
+        JSR     PC,B32CPY
+
+        MOV     SP,R1
+        JSR     PC,X25CLM
+
+        MOV     SP,R1
+        MOV     R4,R2
+        MOV     R5,R3
+        MOV     SP,R0
+        ADD     #32.,R0
+        JSR     PC,MONLAD
+
+        ADD     #32.,SP
+        ADD     #FLDWSZ,SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+        .END

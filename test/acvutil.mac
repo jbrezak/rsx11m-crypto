@@ -1,0 +1,77 @@
+; ACVUTIL -- oracle test helpers shared by ACVP ML-KEM target tests.
+        .TITLE  ACVUTIL - ACVP helpers
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, PUSH, POP, RETURN
+        .PSECT  CODE,I,RO
+
+        .PSECT  DATA,D,RW
+        .EVEN
+ACVIDX: .BLKW   1
+ACVACT: .BLKW   1
+ACVEXP: .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+CNRSZ   = 16.
+CNRWD   = ^O052652
+
+; FILLWR: R0=word address, R1=count, R2=fill word.
+        .ENABL  LSB
+FILLWR::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R3
+10$:
+        MOV     R2,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; VFYBY: R0=actual, R1=expected, R2=byte count; return zero/equal.
+        .ENABL  LSB
+VFYBY::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,R3
+        CLR     ACVIDX
+20$:
+        MOVB    (R4)+,R0
+        MOVB    (R5)+,R1
+        MOV     R0,ACVACT
+        MOV     R1,ACVEXP
+        INC     ACVIDX
+        CMPB    R1,R0
+        BNE     80$
+        SOB     R3,20$
+        CLR     R0
+        BR      90$
+80$:
+        .MSG    <"Byte %D: %D != %D">,<ACVIDX,ACVACT,ACVEXP>
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; VFYCN: R0=guard base; scan the complete 16-word canary.
+        .ENABL  LSB
+VFYCN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     #CNRSZ,R3
+30$:
+        CMP     #CNRWD,(R5)+
+        BNE     80$
+        SOB     R3,30$
+        CLR     R0
+        BR      90$
+80$:
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .END

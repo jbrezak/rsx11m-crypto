@@ -1,0 +1,99 @@
+;======================================================================
+;  RNDAT.MAC RNDAT
+;
+;  Phase 4-7-ready loadable data base for the controllerless RN0 device.
+;  Layout follows the RSX-11M-Plus NL data base precedent.
+;======================================================================
+
+        .TITLE  RNDAT
+        .IDENT  /V03.00/
+        .ENABL  LC
+
+; Keep the loadable data base in its own final psect.  RNENTR uses the named
+; CODE psect; leaving RNDAT in the blank psect lets TKB collect it ahead of
+; CODE even when RNDAT is the last input module.  The I/O guide requires the
+; loadable data base to follow all driver code at the end of the image.
+
+        .PSECT  RNDATA,D,RW
+
+$RNDAT::                        ; LOAD data-base start anchor
+
+; Device control block.  The local zero value prevents an object-module
+; reference to the driver DDT; LOAD fills D.DSP from the driver's global
+; $RNTBL symbol.
+
+$RNTBL = 0
+$RNDCB::
+        .WORD   0               ; D.LNK: last RN DCB
+        .WORD   .RN0            ; D.UCB: first UCB
+        .ASCII  /RN/            ; D.NAM
+        .BYTE   0,RN11-1        ; D.UNIT
+        .WORD   RNUEND-RNUST    ; D.UCBL
+        .WORD   $RNTBL          ; D.DSP: filled by LOAD
+RNMSK = .
+        .WORD   0,0,0,0         ; functions 0 through 15
+        .WORD   6,0,0,0         ; IO.RVB and IO.WVB in group 16 through 31
+        .WORD   0               ; D.PCB: no resident driver partition PCB
+
+        .IIF NE,<RNMSK-$RNDCB>-D.MSK,.ERROR
+
+; Unit control block.  UC.QUE asks DRQIO to deliver a validated packet
+; directly to the driver with R1=packet, R4=SCB, and R5=UCB.
+
+RNUST = .
+        .IF DF  M$$MUP
+        .WORD   0               ; U.OWN
+        .ENDC
+.RN0::
+        .WORD   $RNDCB          ; U.DCB
+        .WORD   .-2             ; U.RED
+        .BYTE   UC.QUE           ; U.CTL
+        .BYTE   0               ; U.STS
+        .BYTE   0               ; U.UNIT
+        .BYTE   US.OFL           ; U.ST2: LOAD leaves unit offline
+        .WORD   0               ; U.CW1
+        .WORD   0               ; U.CW2
+        .WORD   0               ; U.CW3
+        .WORD   RNBSZ           ; U.CW4: maximum transfer
+        .WORD   $RN0            ; U.SCB
+        .WORD   0               ; U.ATT
+        .WORD   0               ; U.BUF, normalized address
+        .WORD   0               ; U.BUF+2, relocation bias
+        .WORD   0               ; U.CNT
+RNPVT = .
+        .BLKB   UXSIZ           ; stable private state through Phase 7
+        .EVEN
+RNUEND = .
+
+        .IIF NE,<RNPVT-.RN0>-UXBAS,.ERROR
+        .IIF NE,<RNUEND-RNPVT>-UXSIZ,.ERROR
+        .IIF NE,<RNUEND-RNUST>-346,.ERROR
+        .IIF NE,<RNUEND-RNUST>&1,.ERROR
+        .IIF NE,<UXBUF-UXPL0>-64.,.ERROR
+        .IIF NE,<UXENT-UXBUF>-RNBSZ,.ERROR
+        .IIF NE,<UXSCR-UXENT>-EHSIZE,.ERROR
+        .IIF NE,<UXEND-UXRSV>-32.,.ERROR
+
+; Status control block.  The loadable-driver relocation word follows the
+; complete four-word Executive fork block exactly as in NLTAB.
+
+$RN0::
+        .WORD   0,.-2           ; S.LHD and K.CRQ
+RNFRK = .
+        .WORD   0,0,0,0         ; S.FRK
+RNKS5 = .
+        .WORD   0               ; S.KS5
+RNPKT = .
+        .WORD   0               ; S.PKT
+        .BYTE   0,0             ; S.CTM, S.ITM
+        .BYTE   0,0             ; S.STS, S.ST3
+        .WORD   0               ; S.ST2
+        .WORD   0               ; S.KRB: controllerless
+
+        .IIF NE,<RNFRK-$RN0>-S.FRK,.ERROR
+        .IIF NE,<RNKS5-$RN0>-S.KS5,.ERROR
+        .IIF NE,<RNPKT-$RN0>-S.PKT,.ERROR
+
+$RNEND::                        ; LOAD data-base end anchor
+
+        .END

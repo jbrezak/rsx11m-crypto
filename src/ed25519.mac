@@ -1,0 +1,1755 @@
+;======================================================================
+;  ED25519.MAC ED25519
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements ED25519 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   ED25519
+;  VERSION:  1.00
+;======================================================================
+
+	.TITLE	ED25519 - Ed25519 Signatures
+	.IDENT	/V01.00/
+
+; Calling convention (top-level):
+;   EDKEYG  R0=CTX R1=SEED32 R2=PUB32 R3=SK64
+;   EDSIGN  R0=CTX R1=SK64   R2=MSG   R3=MSGLEN R4=SIG64
+;   EDVERI  R0=CTX R1=PUB32  R2=MSG   R3=MSGLEN R4=SIG64
+;
+; Success: CLC, R0=0
+; Failure: SEC, R0=1
+
+	.LIBRARY /LB:[1,1]BQTMAC/
+	.INCLUDE /CRYPTO.INC/
+	.MCALL	RETURN,PUSH,POP
+
+;------------------------------------------------------------------
+; Point layout (extended coordinates)
+;------------------------------------------------------------------
+EDPX	= 0.
+EDPY	= 32.
+EDPZ	= 64.
+EDPT	= 96.
+EDPSZ	= 128.
+
+;------------------------------------------------------------------
+; Context workspace layout (caller allocated, EDCSZ bytes)
+;------------------------------------------------------------------
+EDWA	= 0.			; 32-byte field temporary A
+EDWB	= 32.			; B
+EDWC	= 64.			; C
+EDWD	= 96.			; D
+EDWE	= 128.			; E
+EDWF	= 160.			; F
+EDWG	= 192.			; G
+EDWH	= 224.			; H
+EDTMP	= 256.			; 32-byte temporary
+EDPNT	= 384.			; point temp #1 (128 bytes)
+EDP2	= 512.			; point temp #2 (128 bytes)
+EDP3	= 640.			; point temp #3 (128 bytes)
+EDHSH	= 768.			; SHA-512 output (64 bytes)
+EDFWK	= 832.			; FLDMUL/FLDSQR/FLDINV workspace (68 bytes)
+EDS1	= 904.			; scalar temp #1 (32 bytes)
+EDS2	= 936.			; scalar temp #2 (32 bytes)
+EDS3	= 968.			; scalar temp #3 (32 bytes)
+EDBSC	= 1024.			; base point B scratch (128 bytes)
+
+	.PSECT	CODE,I,RO
+	.ENABL	LSB
+
+;------------------------------------------------------------------
+; EDMUL - helper wrapper for FLDMUL using Ed25519 context workspace
+; In : R5=CTX, R1=a, R2=b, R3=dst
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDMUL:
+	MOV	R5,R0
+	ADD	#EDFWK,R0
+	JSR	PC,FLDMUL
+	RETURN
+
+;------------------------------------------------------------------
+; EDSQR - helper wrapper for FLDSQR using Ed25519 context workspace
+; In : R5=CTX, R1=a, R3=dst
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDSQR:
+	MOV	R5,R0
+	ADD	#EDFWK,R0
+	JSR	PC,FLDSQR
+	RETURN
+
+;------------------------------------------------------------------
+; EDINV - helper wrapper for FLDINV using Ed25519 context workspace
+; In : R5=CTX, R1=a, R3=dst
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDINV:
+	MOV	R5,R0
+	ADD	#EDFWK,R0
+	JSR	PC,FLDINV
+	RETURN
+
+;------------------------------------------------------------------
+; EDKEYG - derive public key from 32-byte seed
+; In : R0=CTX, R1=SEED32, R2=PUB32, R3=SK64
+; Out: CLC,R0=0 on success; SEC,R0=1 on failure
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDKEYG::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; h = SHA512(seed)
+	MOV	R5,R0
+	JSR	PC,S512IN
+	MOV	R5,R0
+	MOV	8.(SP),R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	JSR	PC,S512FI
+
+	; Clamp scalar a (RFC 8032)
+	BICB	#7.,EDHSH(R5)
+	BICB	#300,EDHSH+31.(R5)
+	BISB	#100,EDHSH+31.(R5)
+
+	; Copy scalar to dedicated temp (avoid overlap with FLD workspace)
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	MOV	R5,R2
+	ADD	#EDTMP,R2
+	JSR	PC,B32CPY
+
+	; P = a * B
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDTMP,R1
+	MOV	R5,R3
+	ADD	#EDPNT,R3
+	JSR	PC,SCALPT
+	BCS	90$
+
+	; Encode public key
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDPNT,R1
+	MOV	6.(SP),R2
+	JSR	PC,PTENC
+	BCS	90$
+
+	; sk = seed || pub
+	MOV	8.(SP),R1
+	MOV	4.(SP),R2
+	JSR	PC,B32CPY
+	MOV	6.(SP),R1
+	MOV	4.(SP),R2
+	ADD	#32.,R2
+	JSR	PC,B32CPY
+
+	CLC
+	CLR	R0
+	BR	95$
+
+90$:
+	SEC
+	MOV	#1.,R0
+95$:
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; SCNORM - scalar canonical reduction mod l
+; In : R1 = scalar (32 bytes, in-place)
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCNORM:
+	SUB #32.,SP
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R1,R4
+10$:
+	MOV	R4,R1
+	MOV SP,R2					; inline EDL
+	ADD #6.,R2
+	JSR PC,EDL
+	JSR	PC,MPCMP
+	CMP	R0,#0.
+	BLT	20$
+	MOV	R4,R1
+	MOV SP,R2					; get EDL
+	ADD #6,R2
+	MOV	R4,R3
+	JSR	PC,MPSUB
+	BR	10$
+20$:
+	MOV	R4,R1
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	ADD #32.,SP
+	RETURN
+
+;------------------------------------------------------------------
+; SCDOUB - scalar double mod l
+; In : R1 = scalar (32 bytes, in-place)
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCDOUB:
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R1,R4
+	MOV	R4,R2
+	MOV	R4,R3
+	JSR	PC,MPADD
+	MOV	R4,R1
+	JSR	PC,SCNORM
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	RETURN
+
+;------------------------------------------------------------------
+; EDSIGN - detached Ed25519 signature
+; In : R0=CTX, R1=SK64, R2=MSG, R3=MSGLEN, R4=SIG64
+; Out: CLC,R0=0 success; SEC,R0=1 failure
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDSIGN::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; h = SHA512(seed), a = clamp(h[0..31]), prefix = h[32..63]
+	MOV	R5,R0
+	JSR	PC,S512IN
+	MOV	R5,R0
+	MOV	8.(SP),R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	JSR	PC,S512FI
+	BICB	#7.,EDHSH(R5)
+	BICB	#300,EDHSH+31.(R5)
+	BISB	#100,EDHSH+31.(R5)
+
+	; save clamped scalar a -> EDS1
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	MOV	R5,R2
+	ADD	#EDS1,R2
+	JSR	PC,B32CPY
+
+	; r = SCRED( SHA512(prefix || msg) )
+	MOV	R5,R0
+	JSR	PC,S512IN
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH+32.,R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	6.(SP),R1
+	MOV	4.(SP),R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	JSR	PC,S512FI
+
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	MOV	R5,R3
+	ADD	#EDS2,R3
+	JSR	PC,SCRED
+	BCS	90$
+
+	; R = [r]B, sig[0..31] = encode(R)
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDS2,R1
+	MOV	R5,R3
+	ADD	#EDPNT,R3
+	JSR	PC,SCALPT
+	BCS	90$
+
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDPNT,R1
+	MOV	2.(SP),R2
+	JSR	PC,PTENC
+	BCS	90$
+
+	; k = SCRED( SHA512(R || A || msg) ), where A = sk[32..63]
+	MOV	R5,R0
+	JSR	PC,S512IN
+	MOV	R5,R0
+	MOV	2.(SP),R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	8.(SP),R1
+	ADD	#32.,R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	6.(SP),R1
+	MOV	4.(SP),R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	JSR	PC,S512FI
+
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	MOV	R5,R3
+	ADD	#EDS3,R3
+	JSR	PC,SCRED
+	BCS	90$
+
+	; S = (r + k*a) mod l
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	MOV	R5,R2
+	ADD	#EDS1,R2
+	MOV	R5,R3
+	ADD	#EDS3,R3
+	JSR	PC,SCMUL
+	BCS	90$
+
+	MOV	R5,R1
+	ADD	#EDS2,R1
+	MOV	R5,R2
+	ADD	#EDS3,R2
+	MOV	R5,R3
+	ADD	#EDS2,R3
+	JSR	PC,SCADD
+
+	MOV	R5,R1
+	ADD	#EDS2,R1
+	MOV	2.(SP),R2
+	ADD	#32.,R2
+	JSR	PC,B32CPY
+
+	CLC
+	CLR	R0
+	BR	95$
+
+90$:
+	SEC
+	MOV	#1.,R0
+95$:
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; EDVERI - detached Ed25519 verification
+; In : R0=CTX, R1=PUB32, R2=MSG, R3=MSGLEN, R4=SIG64
+; Out: CLC,R0=0 success; SEC,R0=1 failure
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDVERI::
+	SUB #32.,SP
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; S must be canonical: S < l
+	MOV	2.(SP),R1
+	ADD	#32.,R1
+	MOV SP,R2					; inline EDL
+	ADD #10.,R2
+	JSR PC,EDL
+	JSR	PC,MPCMP
+	CMP	R0,#0.
+	BLT	10$
+	JMP	15$
+
+10$:
+	; decode A (public key) -> EDP2
+	MOV	R5,R0
+	MOV	8.(SP),R1
+	MOV	R5,R3
+	ADD	#EDP2,R3
+	JSR	PC,PTDEC
+	BCS	20$
+
+	; decode R (sig[0..31]) -> EDP3
+	MOV	R5,R0
+	MOV	2.(SP),R1
+	MOV	R5,R3
+	ADD	#EDP3,R3
+	JSR	PC,PTDEC
+	BCS	25$
+
+	; k = SCRED( SHA512(R || A || M) )
+	MOV	R5,R0
+	JSR	PC,S512IN
+	MOV	R5,R0
+	MOV	2.(SP),R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	8.(SP),R1
+	MOV	#32.,R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	6.(SP),R1
+	MOV	4.(SP),R2
+	JSR	PC,S512UP
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	JSR	PC,S512FI
+
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDHSH,R1
+	MOV	R5,R3
+	ADD	#EDS3,R3
+	JSR	PC,SCRED
+	BCS	30$
+
+	; kA = [k]A -> EDPNT
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	MOV	R5,R2
+	ADD	#EDP2,R2
+	MOV	R5,R3
+	ADD	#EDPNT,R3
+	JSR	PC,SCALPX
+	BCS	35$
+
+	; SB = [S]B -> EDP2
+	MOV	R5,R0
+	MOV	2.(SP),R1
+	ADD	#32.,R1
+	MOV	R5,R3
+	ADD	#EDP2,R3
+	JSR	PC,SCALPT
+	BCS	40$
+
+	; RHS = R + kA -> EDP3
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDP3,R1
+	MOV	R5,R2
+	ADD	#EDPNT,R2
+	MOV	R5,R3
+	ADD	#EDP3,R3
+	JSR	PC,EDADD
+	BCS	45$
+
+	; compare encodings of SB and RHS
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDP2,R1
+	MOV	R5,R2
+	ADD	#EDS1,R2
+	JSR	PC,PTENC
+	BCS	50$
+
+	MOV	R5,R0
+	MOV	R5,R1
+	ADD	#EDP3,R1
+	MOV	R5,R2
+	ADD	#EDS2,R2
+	JSR	PC,PTENC
+	BCS	55$
+
+	MOV	R5,R1
+	ADD	#EDS1,R1
+	MOV	R5,R2
+	ADD	#EDS2,R2
+	JSR	PC,B32CMP
+	TST	R0
+	BEQ	92$
+	MOV	#11.,R0
+	BR	90$
+
+15$:
+	MOV	#2.,R0
+	BR	90$
+20$:
+	MOV	#3.,R0
+	BR	90$
+25$:
+	MOV	#4.,R0
+	BR	90$
+30$:
+	MOV	#5.,R0
+	BR	90$
+35$:
+	MOV	#6.,R0
+	BR	90$
+40$:
+	MOV	#7.,R0
+	BR	90$
+45$:
+	MOV	#8.,R0
+	BR	90$
+50$:
+	MOV	#9.,R0
+	BR	90$
+55$:
+	MOV	#10.,R0
+	BR	90$
+90$:
+	SEC
+	BR	94$
+
+92$:
+	CLC
+	CLR	R0
+94$:
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	ADD #32.,SP
+	RETURN
+
+;------------------------------------------------------------------
+; EDADD - extended Edwards addition
+; In : R0=CTX, R1=P, R2=Q, R3=OUT  (each point is 128 bytes)
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDADD::
+	SUB	#32.,SP
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; WA = Y1 - X1
+	MOV	8.(SP),R1
+	ADD	#EDPY,R1
+	MOV	8.(SP),R2
+	MOV	R5,R3
+	ADD	#EDWA,R3
+	JSR	PC,FLDSUB
+
+	; WB = Y1 + X1
+	MOV	8.(SP),R1
+	ADD	#EDPY,R1
+	MOV	8.(SP),R2
+	MOV	R5,R3
+	ADD	#EDWB,R3
+	JSR	PC,FLDADD
+
+	; WC = Y2 - X2
+	MOV	6.(SP),R1
+	ADD	#EDPY,R1
+	MOV	6.(SP),R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,FLDSUB
+
+	; WD = Y2 + X2
+	MOV	6.(SP),R1
+	ADD	#EDPY,R1
+	MOV	6.(SP),R2
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,FLDADD
+
+	; WA = WA * WC
+	MOV	R5,R1
+	ADD	#EDWA,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWA,R3
+	JSR	PC,EDMUL
+
+	; WB = WB * WD
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV	R5,R2
+	ADD	#EDWD,R2
+	MOV	R5,R3
+	ADD	#EDWB,R3
+	JSR	PC,EDMUL
+
+	; WC = 2*d*T1*T2
+	MOV	8.(SP),R1
+	ADD	#EDPT,R1
+	MOV	6.(SP),R2
+	ADD	#EDPT,R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,EDMUL
+
+	MOV	R5,R1
+	ADD	#EDWC,R1
+	MOV SP,R2			; inline EDD
+	ADD #10.,R2
+	JSR PC,EDD
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,EDMUL
+
+	MOV	R5,R1
+	ADD	#EDWC,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,FLDADD
+
+	; WD = 2*Z1*Z2
+	MOV	8.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	6.(SP),R2
+	ADD	#EDPZ,R2
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,EDMUL
+
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R2
+	ADD	#EDWD,R2
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,FLDADD
+
+	; WE = WB - WA
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,FLDSUB
+
+	; WF = WD - WC
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWF,R3
+	JSR	PC,FLDSUB
+
+	; WG = WD + WC
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWG,R3
+	JSR	PC,FLDADD
+
+	; WH = WB + WA
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWH,R3
+	JSR	PC,FLDADD
+
+	; X3 = WE * WF
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWF,R2
+	MOV	4.(SP),R3
+	JSR	PC,EDMUL
+
+	; Y3 = WG * WH
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	R5,R2
+	ADD	#EDWH,R2
+	MOV	4.(SP),R3
+	ADD	#EDPY,R3
+	JSR	PC,EDMUL
+
+	; T3 = WE * WH
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWH,R2
+	MOV	4.(SP),R3
+	ADD	#EDPT,R3
+	JSR	PC,EDMUL
+
+	; Z3 = WF * WG
+	MOV	R5,R1
+	ADD	#EDWF,R1
+	MOV	R5,R2
+	ADD	#EDWG,R2
+	MOV	4.(SP),R3
+	ADD	#EDPZ,R3
+	JSR	PC,EDMUL
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	ADD	#32.,SP
+	RETURN
+
+;------------------------------------------------------------------
+; EDDBL - extended Edwards doubling
+; In : R0=CTX, R1=P, R3=OUT
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDDBL::
+	SUB	#32.,SP
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+	; EDZRO on stack
+	MOV SP,R2
+	ADD #10.,R2
+	JSR PC,EDZRO
+
+	; WA = X1^2
+	MOV	8.(SP),R1
+	MOV	R5,R3
+	ADD	#EDWA,R3
+	JSR	PC,EDSQR
+
+	; WB = Y1^2
+	MOV	8.(SP),R1
+	ADD	#EDPY,R1
+	MOV	R5,R3
+	ADD	#EDWB,R3
+	JSR	PC,EDSQR
+
+	; WC = 2*Z1^2
+	MOV	8.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,EDSQR
+	MOV	R5,R1
+	ADD	#EDWC,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,FLDADD
+
+	; WD = -WA
+	MOV	SP,R1						; get EDZRO
+	ADD	#10.,R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,FLDSUB
+
+	; WE = (X1+Y1)^2 - WA - WB
+	MOV	8.(SP),R1
+	MOV	8.(SP),R2
+	ADD	#EDPY,R2
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,FLDADD
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,EDSQR
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,FLDSUB
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWB,R2
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,FLDSUB
+
+	; WG = WD + WB
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R2
+	ADD	#EDWB,R2
+	MOV	R5,R3
+	ADD	#EDWG,R3
+	JSR	PC,FLDADD
+
+	; WF = WG - WC
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	R5,R2
+	ADD	#EDWC,R2
+	MOV	R5,R3
+	ADD	#EDWF,R3
+	JSR	PC,FLDSUB
+
+	; WH = WD - WB
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R2
+	ADD	#EDWB,R2
+	MOV	R5,R3
+	ADD	#EDWH,R3
+	JSR	PC,FLDSUB
+
+	; X3 = WE * WF
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWF,R2
+	MOV	4.(SP),R3
+	JSR	PC,EDMUL
+
+	; Y3 = WG * WH
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	R5,R2
+	ADD	#EDWH,R2
+	MOV	4.(SP),R3
+	ADD	#EDPY,R3
+	JSR	PC,EDMUL
+
+	; T3 = WE * WH
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWH,R2
+	MOV	4.(SP),R3
+	ADD	#EDPT,R3
+	JSR	PC,EDMUL
+
+	; Z3 = WF * WG
+	MOV	R5,R1
+	ADD	#EDWF,R1
+	MOV	R5,R2
+	ADD	#EDWG,R2
+	MOV	4.(SP),R3
+	ADD	#EDPZ,R3
+	JSR	PC,EDMUL
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	ADD	#32.,SP
+	RETURN
+
+;------------------------------------------------------------------
+; SCALPT - scalar multiply base point B by 32-byte scalar
+; In : R0=CTX, R1=SCALAR32, R3=OUT_POINT(128 bytes)
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCALPT::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; Q = identity (0,1,1,0)
+	MOV	4.(SP),R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPY,R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPY,R1
+	MOV	#1.,(R1)
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	#1.,(R1)
+	MOV	4.(SP),R1
+	ADD	#EDPT,R1
+	JSR	PC,MPZER
+
+	; fill base point B scratch in context (once, reused for all 256 iters)
+	MOV	R5,R2
+	ADD	#EDBSC,R2
+	JSR	PC,EDBS
+
+	MOV	#255.,R4
+10$:
+	; Q = 2Q
+	MOV	R5,R0
+	MOV	4.(SP),R1
+	MOV	4.(SP),R3
+	JSR	PC,EDDBL
+
+	; if bit set: Q = Q + B
+	MOV	8.(SP),R1
+	MOV	R4,R2
+	JSR	PC,EXTRBT
+	TST	R0
+	BEQ	20$
+	MOV	R5,R0
+	MOV	4.(SP),R1
+	MOV	R5,R2
+	ADD	#EDBSC,R2
+	MOV	4.(SP),R3
+	JSR	PC,EDADD
+20$:
+	DEC	R4
+	BPL	10$
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; SCALPX - scalar multiply arbitrary point
+; In : R0=CTX, R1=SCALAR32, R2=POINT(128), R3=OUT_POINT(128)
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCALPX::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; Q = identity (0,1,1,0)
+	MOV	4.(SP),R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPY,R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPY,R1
+	MOV	#1.,(R1)
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	#1.,(R1)
+	MOV	4.(SP),R1
+	ADD	#EDPT,R1
+	JSR	PC,MPZER
+
+	MOV	#255.,R4
+10$:
+	MOV	R5,R0
+	MOV	4.(SP),R1
+	MOV	4.(SP),R3
+	JSR	PC,EDDBL
+
+	MOV	8.(SP),R1
+	MOV	R4,R2
+	JSR	PC,EXTRBT
+	TST	R0
+	BEQ	20$
+	MOV	R5,R0
+	MOV	4.(SP),R1
+	MOV	6.(SP),R2
+	MOV	4.(SP),R3
+	JSR	PC,EDADD
+20$:
+	DEC	R4
+	BPL	10$
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; SCRED - reduce 64-byte integer mod l
+; In : R0=CTX, R1=IN64, R3=DST32
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCRED::
+	SUB	#32.,SP
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+	; EDONE on stack
+	MOV	#1.,10.(SP)
+	CLR	12.(SP)
+	CLR	14.(SP)
+	CLR	16.(SP)
+	CLR	18.(SP)
+	CLR	20.(SP)
+	CLR	22.(SP)
+	CLR	24.(SP)
+	CLR	26.(SP)
+	CLR	28.(SP)
+	CLR	30.(SP)
+	CLR	32.(SP)
+	CLR	34.(SP)
+	CLR	36.(SP)
+	CLR	38.(SP)
+	CLR	40.(SP)
+
+	; acc = 0
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	JSR	PC,B32ZER
+
+	MOV	#511.,R4
+10$:
+	; acc = (acc * 2) mod l
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	JSR	PC,SCDOUB
+
+	; bit = in64[i]
+	CMP	R4,#256.
+	BLO	20$
+	MOV	8.(SP),R1
+	ADD	#32.,R1
+	MOV	R4,R2
+	SUB	#256.,R2
+	JSR	PC,EXTRBT
+	BR	30$
+20$:
+	MOV	8.(SP),R1
+	MOV	R4,R2
+	JSR	PC,EXTRBT
+30$:
+	TST	R0
+	BEQ	40$
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	MOV SP,R2				; get EDONE
+	ADD #10.,R2
+	MOV	R1,R3
+	JSR	PC,SCADD
+40$:
+	DEC	R4
+	BPL	10$
+
+	MOV	R5,R1
+	ADD	#EDS3,R1
+	MOV	4.(SP),R2
+	JSR	PC,B32CPY
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	ADD #32.,SP				; clear EDONE
+	RETURN
+
+;------------------------------------------------------------------
+; SCADD - scalar add mod l
+; In : R1=a (32 bytes), R2=b (32 bytes), R3=dst (32 bytes)
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCADD::
+	SUB	#32.,SP
+	MOV	R4,-(SP)
+	MOV	R3,R4
+	JSR	PC,MPADD
+10$:
+	MOV	R4,R1
+	MOV SP,R2				; inline EDL
+	ADD #2,R2
+	JSR PC,EDL
+	JSR	PC,MPCMP
+	CMP	R0,#0.
+	BLT	20$
+	MOV	R4,R1
+	MOV SP,R2				; get EDL
+	ADD #2,R2
+	MOV	R4,R3
+	JSR	PC,MPSUB
+	BR	10$
+20$:
+	CLC
+	CLR	R0
+	MOV	(SP)+,R4
+	ADD	#32.,SP
+	RETURN
+
+;------------------------------------------------------------------
+; SCMUL - scalar multiply mod l
+; In : R0=CTX, R1=A32, R2=B32, R3=DST32
+;------------------------------------------------------------------
+	.ENABL	LSB
+SCMUL::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; res = 0
+	MOV	R5,R1
+	ADD	#EDP2,R1
+	JSR	PC,B32ZER
+
+	; tmp = A (normalized)
+	MOV	8.(SP),R1
+	MOV	R5,R2
+	ADD	#EDP2+32.,R2
+	JSR	PC,B32CPY
+	MOV	R5,R1
+	ADD	#EDP2+32.,R1
+	JSR	PC,SCNORM
+
+	CLR	R4
+10$:
+	MOV	6.(SP),R1
+	MOV	R4,R2
+	JSR	PC,EXTRBT
+	TST	R0
+	BEQ	20$
+
+	MOV	R5,R1
+	ADD	#EDP2,R1
+	MOV	R5,R2
+	ADD	#EDP2+32.,R2
+	MOV	R5,R3
+	ADD	#EDP2,R3
+	JSR	PC,SCADD
+
+20$:
+	MOV	R5,R1
+	ADD	#EDP2+32.,R1
+	JSR	PC,SCDOUB
+
+	INC	R4
+	CMP	R4,#256.
+	BLO	10$
+
+	MOV	R5,R1
+	ADD	#EDP2,R1
+	MOV	4.(SP),R2
+	JSR	PC,B32CPY
+
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; EDPOW - field exponentiation by binary method
+; In : R5=CTX, R1=BASE(32), R2=EXP(32), R4=BITCOUNT, R3=DST(32)
+; Stack locals: 64 bytes (t0,t1)
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDPOW::
+	MOV	R0,-(SP)
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+
+	; t0=result at SP, t1=base at SP+32
+	SUB	#64.,SP
+
+	; t0 = 1
+	MOV	SP,R1
+	JSR	PC,MPZER
+	MOV	#1.,(SP)
+
+	; t1 = base
+	MOV	72.(SP),R1
+	MOV	SP,R2
+	ADD	#32.,R2
+	JSR	PC,B32CPY
+
+	CLR	R5
+10$:
+	MOV	70.(SP),R1
+	MOV	R5,R2
+	JSR	PC,EXTRBT
+	TST	R0
+	BEQ	20$
+
+	MOV	SP,R1
+	MOV	SP,R2
+	ADD	#32.,R2
+	MOV	SP,R3
+	MOV	64.(SP),R0
+	ADD	#EDFWK,R0
+	JSR	PC,FLDMUL
+
+20$:
+	MOV	SP,R1
+	ADD	#32.,R1
+	MOV	SP,R3
+	ADD	#32.,R3
+	MOV	64.(SP),R0
+	ADD	#EDFWK,R0
+	JSR	PC,FLDSQR
+
+	INC	R5
+	CMP	R5,66.(SP)
+	BLO	10$
+
+	; copy result out
+	MOV	SP,R1
+	MOV	68.(SP),R2
+	JSR	PC,B32CPY
+
+	ADD	#64.,SP
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	MOV	(SP)+,R0
+	RETURN
+
+;------------------------------------------------------------------
+; PTENC - encode extended point to 32-byte Ed25519 encoding
+; In : R0=CTX, R1=POINT(128), R2=OUT32
+;------------------------------------------------------------------
+	.ENABL	LSB
+PTENC::
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+
+	; WA = inv(Z)
+	MOV	8.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	R5,R3
+	ADD	#EDWA,R3
+	JSR	PC,EDINV
+
+	; WB = Y * WA
+	MOV	8.(SP),R1
+	ADD	#EDPY,R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWB,R3
+	JSR	PC,EDMUL
+
+	; WC = X * WA
+	MOV	8.(SP),R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,EDMUL
+
+	; out = WB (little-endian bytes)
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV	6.(SP),R2
+	JSR	PC,B32CPY
+
+	; Set sign bit in output byte 31 from bit0(X)
+	MOV	6.(SP),R2
+	BICB	#200,31.(R2)
+	BIT	#1.,EDWC(R5)
+	BEQ	10$
+	BISB	#200,31.(R2)
+10$:
+	CLC
+	CLR	R0
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	RETURN
+
+;------------------------------------------------------------------
+; PTDEC - decode 32-byte Ed25519 encoding to extended point
+; In : R0=CTX, R1=IN32, R3=OUT_POINT(128)
+; Out: CLC success, SEC failure
+;------------------------------------------------------------------
+	.ENABL	LSB
+PTDEC::
+	SUB	#32.,SP
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R4,-(SP)
+	MOV	R5,-(SP)
+	MOV	R0,R5
+	; EDONE on stack
+	MOV SP,R2
+	ADD #10.,R2
+	JSR PC,EDONE
+
+	; sign bit from input byte 31
+	CLR	R4
+	MOV	8.(SP),R1
+	BITB	#200,31.(R1)
+	BEQ	10$
+	MOV	#1.,R4
+
+10$:
+	MOV	R4,EDTMP(R5)
+
+	; WA = y bytes (clear sign bit)
+	MOV	8.(SP),R1
+	MOV	R5,R2
+	ADD	#EDWA,R2
+	JSR	PC,B32CPY
+	BICB	#200,EDWA+31.(R5)
+
+	; WB = y^2
+	MOV	R5,R1
+	ADD	#EDWA,R1
+	MOV	R5,R3
+	ADD	#EDWB,R3
+	JSR	PC,EDSQR
+
+	; WC = y^2 - 1
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV	SP,R2						; get EDONE
+	ADD	#10.,R2
+	MOV	R5,R3
+	ADD	#EDWC,R3
+	JSR	PC,FLDSUB
+
+	; WD = d*y^2 + 1
+	MOV	R5,R1
+	ADD	#EDWB,R1
+	MOV SP,R2						; get EDD
+	ADD #10.,R2
+	JSR PC,EDD					
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,EDMUL
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	SP,R2						; get EDONE
+	ADD	#10.,R2
+	JSR PC,EDONE
+	MOV	R5,R3
+	ADD	#EDWD,R3
+	JSR	PC,FLDADD
+
+	; WE = inv(WD)
+	MOV	R5,R1
+	ADD	#EDWD,R1
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,EDINV
+
+	; WF = x^2 = WC * WE
+	MOV	R5,R1
+	ADD	#EDWC,R1
+	MOV	R5,R2
+	ADD	#EDWE,R2
+	MOV	R5,R3
+	ADD	#EDWF,R3
+	JSR	PC,EDMUL
+	MOV	R5,R1
+	ADD	#EDWF,R1
+	MOV	SP,R2						; get EDONE
+	ADD	#10.,R2
+	CLR	(R2)						; make EDZRO
+	JSR	PC,MPCMP
+	TST	R0
+	BNE	20$
+	MOV	#3.,R0
+	JMP	92$
+
+	; WG = x = (x^2)^((p+3)/8)
+20$:
+	MOV	R5,R1
+	ADD	#EDWF,R1
+	; Inline make EDEXP
+	MOV SP,R2
+	ADD #10.,R2
+	JSR PC,EDEXP
+	MOV	#252.,R4
+	MOV	R5,R3
+	ADD	#EDWG,R3
+	JSR	PC,EDPOW
+
+	; WH = x^2
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	R5,R3
+	ADD	#EDWH,R3
+	JSR	PC,EDSQR
+
+	; if WH != WF, try x *= SQRT(-1)
+	MOV	R5,R1
+	ADD	#EDWH,R1
+	MOV	R5,R2
+	ADD	#EDWF,R2
+	JSR	PC,MPCMP
+	TST	R0
+	BEQ	30$
+
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	; Inline make EDSQM1
+	MOV SP,R2
+	ADD #10.,R2
+	JSR PC,EDSQM1
+	MOV	R5,R3
+	ADD	#EDWG,R3
+	JSR	PC,EDMUL
+
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	R5,R3
+	ADD	#EDWH,R3
+	JSR	PC,EDSQR
+
+	MOV	R5,R1
+	ADD	#EDWH,R1
+	MOV	R5,R2
+	ADD	#EDWF,R2
+	JSR	PC,MPCMP
+	TST	R0
+	BEQ	30$
+	MOV	#2.,R0
+	BR	92$
+
+30$:
+	; parity fix: if x&1 != sign then x = -x
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	CLR	R0
+	BIT	#1.,(R1)
+	BEQ	40$
+	MOV	#1.,R0
+
+40$:
+	CMP	R0,EDTMP(R5)
+	BEQ	50$
+	MOV	SP,R2			; get EDZRO
+	ADD	#10.,R2
+	JSR PC,EDZRO
+	MOV R2,R1
+	MOV	R5,R2
+	ADD	#EDWG,R2
+	MOV	R5,R3
+	ADD	#EDWE,R3
+	JSR	PC,FLDSUB
+	MOV	R5,R1
+	ADD	#EDWE,R1
+	MOV	R5,R2
+	ADD	#EDWG,R2
+	JSR	PC,B32CPY
+
+50$:
+	; OUT.X = WG
+	MOV	R5,R1
+	ADD	#EDWG,R1
+	MOV	4.(SP),R2
+	JSR	PC,B32CPY
+
+	; OUT.Y = WA
+	MOV	R5,R1
+	ADD	#EDWA,R1
+	MOV	4.(SP),R2
+	ADD	#EDPY,R2
+	JSR	PC,B32CPY
+
+	; OUT.Z = 1
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	JSR	PC,MPZER
+	MOV	4.(SP),R1
+	ADD	#EDPZ,R1
+	MOV	#1.,(R1)
+
+	; OUT.T = X * Y
+	MOV	4.(SP),R1
+	MOV	4.(SP),R2
+	ADD	#EDPY,R2
+	MOV	4.(SP),R3
+	ADD	#EDPT,R3
+	JSR	PC,EDMUL
+
+	CLC
+	CLR	R0
+	BR	94$
+
+90$:
+	MOV	#1.,R0
+92$:
+	SEC
+94$:
+	MOV	(SP)+,R5
+	MOV	(SP)+,R4
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	ADD	#32.,SP
+	RETURN
+
+	.ENABL LSB
+EDZRO:
+	PUSH <R1,R2>
+	MOV #16.,R1
+10$:
+	CLR (R2)+
+	SOB R1,10$
+	POP <R2,R1>
+	RETURN
+
+	.ENABL LSB
+EDONE:
+	JSR PC,EDZRO
+	MOV #1,(R2)
+	RETURN;
+
+;------------------------------------------------------------------
+; (p+3)/8 exponent for square-root recovery in PTDEC
+; EDEXP - initialize inline table
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDEXP:
+	PUSH R2
+	MOV #^X0FFFE,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFFF,(R2)+
+	MOV #^X0FFF,(R2)
+	POP R2
+	RETURN
+ 
+;------------------------------------------------------------------
+; Ed25519 group order (scalar modulus)
+; EDL - initialize inline table
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDL:
+	PUSH R2
+	MOV #^X0D3ED,(R2)+
+	MOV #^X5CF5,(R2)+
+	MOV #^X631A,(R2)+
+	MOV #^X5812,(R2)+
+	MOV #^X9CD6,(R2)+
+	MOV #^X0A2F7,(R2)+
+	MOV #^X0F9DE,(R2)+
+	MOV #^X14DE,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X0000,(R2)+
+	MOV #^X1000,(R2)
+	POP R2
+	RETURN
+
+;------------------------------------------------------------------
+; twisted Edwards curve constant d
+; EDD - initialize inline table
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDD:
+	PUSH R2
+	MOV #^X78A3,(R2)+
+	MOV #^X1359,(R2)+
+	MOV #^X4DCA,(R2)+
+	MOV #^X75EB,(R2)+
+	MOV #^X0D8AB,(R2)+
+	MOV #^X4141,(R2)+
+	MOV #^X0A4D,(R2)+
+	MOV #^X0070,(R2)+
+	MOV #^X0E898,(R2)+
+	MOV #^X7779,(R2)+
+	MOV #^X4079,(R2)+
+	MOV #^X8CC7,(R2)+
+	MOV #^X0FE73,(R2)+
+	MOV #^X2B6F,(R2)+
+	MOV #^X6CEE,(R2)+
+	MOV #^X5203,(R2)
+	POP R2
+	RETURN
+
+;------------------------------------------------------------------
+; sqrt(-1) mod p
+; EDSQM1 - initialize inline table
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDSQM1:
+	PUSH R2
+	MOV #^X0A0B0,(R2)+
+	MOV #^X4A0E,(R2)+
+	MOV #^X1B27,(R2)+
+	MOV #^X0C4EE,(R2)+
+	MOV #^X0E478,(R2)+
+	MOV #^X0AD2F,(R2)+
+	MOV #^X1806,(R2)+
+	MOV #^X2F43,(R2)+
+	MOV #^X0D7A7,(R2)+
+	MOV #^X3DFB,(R2)+
+	MOV #^X0099,(R2)+
+	MOV #^X2B4D,(R2)+
+	MOV #^X0DF0B,(R2)+
+	MOV #^X4FC1,(R2)+
+	MOV #^X2480,(R2)+
+	MOV #^X2B83,(R2)
+	POP R2
+	RETURN
+
+;------------------------------------------------------------------
+; base point B in extended coordinates (X:Y:Z:T)
+; EDBS - initialize inline table (128 bytes)
+;------------------------------------------------------------------
+	.ENABL	LSB
+EDBS:
+	PUSH R2
+; EDBSX
+	MOV #^X0D51A,(R2)+
+	MOV #^X8F25,(R2)+
+	MOV #^X2D60,(R2)+
+	MOV #^X0C956,(R2)+
+	MOV #^X0A7B2,(R2)+
+	MOV #^X9525,(R2)+
+	MOV #^X0C760,(R2)+
+	MOV #^X692C,(R2)+
+	MOV #^X0DC5C,(R2)+
+	MOV #^X0FDD6,(R2)+
+	MOV #^X0E231,(R2)+
+	MOV #^X0C0A4,(R2)+
+	MOV #^X53FE,(R2)+
+	MOV #^X0CD6E,(R2)+
+	MOV #^X36D3,(R2)+
+	MOV #^X2169,(R2)+
+; EDBSY
+	MOV #^X6658,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+	MOV #^X6666,(R2)+
+; EDBSZ
+	MOV #^X0001,(R2)+
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+	CLR (R2)+ ;^X0000
+; EDBST
+	MOV #^X0DDA3,(R2)+
+	MOV #^X0A5B7,(R2)+
+	MOV #^X8AB3,(R2)+
+	MOV #^X6DDE,(R2)+
+	MOV #^X52F5,(R2)+
+	MOV #^X7751,(R2)+
+	MOV #^X9F80,(R2)+
+	MOV #^X20F0,(R2)+
+	MOV #^X0E37D,(R2)+
+	MOV #^X64AB,(R2)+
+	MOV #^X4E8E,(R2)+
+	MOV #^X66EA,(R2)+
+	MOV #^X7665,(R2)+
+	MOV #^X0D78B,(R2)+
+	MOV #^X5F0F,(R2)+
+	MOV #^X6787,(R2)
+	POP R2
+	RETURN
+
+	.DSABL	LSB
+
+	.END

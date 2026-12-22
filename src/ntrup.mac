@@ -1,0 +1,3436 @@
+;======================================================================
+;  NTRUP.MAC NTRUP
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  sntrup761 KEM top-level (deterministic API) for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   NTRUP
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  NTRUP - sntrup761 keygen encap decap
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Constants
+;----------------------------------------------------------------------
+PVAL    = 761.
+WVAL    = 286.
+QVAL    = 4591.
+QHAF    = 2295.
+RMOD    = 1531.
+MAX2B   = 16384.
+SMBYT   = 191.                  ; (761+3)/4
+SECBYT  = 382.                  ; 2*SMBYT
+
+SM1HI   = ^X1555
+SM1LO   = ^X5555
+SM2HI   = ^X2AAA
+SM2LO   = 125252
+
+;----------------------------------------------------------------------
+; Context layout (NDOF and above require NTRDGSZ diagnostic context)
+;----------------------------------------------------------------------
+NUOF    = 12184.
+NFOF    = NUOF                  ; f small[761]
+NGOF    = NFOF+761.             ; g / e small[761]
+NVOF    = NGOF+761.             ; v small[761]
+NROF    = NVOF+761.             ; r / ev small[761]
+NEOF    = NROF+761.             ; r_enc[191]
+NCOF    = NEOF+SMBYT            ; cache[32]
+NHOF    = NCOF+33.              ; hash buffer[64] (aligned)
+NSOF    = NHOF+64.              ; SHA-512 context (even)
+NQOF    = 8192.                 ; temporary Rq poly[761 words]
+NCXOF   = 2048.                 ; shifted codec scratch base for NTRREN
+NMIN    = NSOF+SH5CSZ
+NDOF    = NMIN                  ; debug/oracle capture base
+NDC0    = NDOF                  ; decode_round(c) first 16 words (32 bytes)
+NDCF    = NDC0+32.              ; cf first 16 words (32 bytes)
+NDC3    = NDCF+32.              ; cf3 first 16 words (32 bytes)
+NDE0    = NDC3+32.              ; e first 32 bytes
+NDV0    = NDE0+32.              ; ev first 32 bytes
+NDW0    = NDV0+32.              ; weight word
+NDBGN   = NDW0+2.
+NHBFG   = NDBGN                 ; heartbeat enable magic
+NHBST   = NHBFG+2.              ; heartbeat status code
+NHBCT   = NHBST+2.              ; heartbeat counter
+NDBGX   = NHBCT+2.
+NHBMK   = ^X4E48                ; 'NH' magic enables heartbeat
+
+NHSKGS  = 1.
+NHSKGT  = 2.
+NHSKGE  = 3.
+NHSECS  = 10.
+NHSERG  = 11.
+NHSEHD  = 12.
+NHSESS  = 13.
+NHSEDE  = 14.
+NHSRND  = 20.
+
+;----------------------------------------------------------------------
+; Encapsulation-only context layout (NTRECSZ)
+;----------------------------------------------------------------------
+NEHQF   = 1522.                 ; decoded public key h[761 words]
+NERSF   = 3044.                 ; r small[761], after Short_from scratch
+NEPRF   = 3044.                 ; packed r[191], after Short_from scratch
+NEPHI   = NEPRF+SMBYT           ; packed r high-water
+NEDR2   = 0.                    ; encap Decode_q top r2[381]
+NEDBR   = NEDR2+762.            ; encap Decode_q top bottomr[380]
+NEDR3   = NEDBR+760.            ; encap Decode_q second r2[191]
+NEDM3   = NEDR3+382.            ; encap Decode_q second m2[191]
+NEDB2   = NEDM3+382.            ; encap Decode_q second bottomr[190 bytes]
+NEDR4   = NEDB2+190.            ; encap Decode_q third r2[96]
+NEDM4   = NEDR4+192.            ; encap Decode_q third m2[96]
+NEDB3   = NEDM4+192.            ; encap Decode_q third bottomr[95 bytes]
+NEDR5   = NEDB3+96.             ; encap Decode_q fourth r2[48]
+NEDM5   = NEDR5+96.             ; encap Decode_q fourth m2[48]
+NEDB4   = NEDM5+96.             ; encap Decode_q fourth bottomr[48 bytes]
+NEDR6   = NEDB4+48.             ; encap Decode_q fifth r2[24]
+NEDM6   = NEDR6+48.             ; encap Decode_q fifth m2[24]
+NEDB5   = NEDM6+48.             ; encap Decode_q fifth bottomr[23 bytes + word]
+NEDR7   = NEDB5+26.             ; encap Decode_q sixth r2[12]
+NEDM7   = NEDR7+24.             ; encap Decode_q sixth m2[12]
+NEDB6   = NEDM7+24.             ; encap Decode_q sixth bottomr[11 words + byte]
+NEDR8   = NEDB6+24.             ; encap Decode_q seventh r2[6]
+NEDM8   = NEDR8+12.             ; encap Decode_q seventh m2[6]
+NEDB7   = NEDM8+12.             ; encap Decode_q seventh bottomr[5 bytes + word]
+NEDR9   = NEDB7+8.              ; encap Decode_q eighth r2[3]
+NEDB8   = NEDR9+6.              ; encap Decode_q eighth bottomr[2 words + byte]
+NEROF   = 0.                    ; r_enc[191], after codec workspace
+NECOF   = NEROF+SMBYT           ; cache[32]
+NEHOF   = 224.                  ; hash buffer[64] (aligned)
+NESOF   = NEHOF+64.             ; SHA-512 context
+NEMIN   = NEHQF+1522.
+NECMIN  = 3434.                 ; encap Decode_q high-water
+
+        .IF GT, <NMIN-NTRCSZ>
+        .ERROR  ; ntrup context too small
+        .ENDC
+        .IF GT, <NDBGX-NTRDGSZ>
+        .ERROR  ; ntrup diagnostic capture too large
+        .ENDC
+        .IF GT, <NCXOF+12184.-NTRCSZ>
+        .ERROR  ; ntrup shifted codec context too small
+        .ENDC
+        .IF GT, <NEMIN-NTRECSZ>
+        .ERROR  ; ntrup encap context too small
+        .ENDC
+        .IF GT, <NEPHI-NTRECSZ>
+        .ERROR  ; ntrup encap packed-r save too small
+        .ENDC
+        .IF GT, <NECMIN-NTRECSZ>
+        .ERROR  ; ntrup encap codec context too small
+        .ENDC
+        .IF GT, <NESOF+SH5CSZ-NTRECSZ>
+        .ERROR  ; ntrup encap hash context too small
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; NTRKG -- Deterministic KeyGen
+;
+;   R0 = context (NTRCSZ)
+;   R1 = seed[32]
+;   R2 = pk out (NTRPKZ)
+;   R3 = sk out (NTRSKZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRKG::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        SUB     #8.,SP
+        MOV     R1,0(SP)                ; seed
+        MOV     R2,2(SP)                ; pk
+        MOV     R3,4(SP)                ; sk
+        MOV     #1.,R4                  ; retry domain base (byte)
+        MOV     #NHSKGS,R0
+        JSR     PC,NTHBSW
+
+10$:
+        MOV     #NHSKGT,R0
+        JSR     PC,NTHBSW
+        MOV     R4,6(SP)                ; saved retry domain
+        MOV     0(SP),R1                ; seed
+        MOV     R4,R2
+        MOV     R5,R3
+        ADD     #NGOF,R3
+        JSR     PC,NKSMAL
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #NGOF,R1
+        MOV     R5,R2
+        ADD     #NVOF,R2
+        JSR     PC,NTRR3I
+        TST     R0
+        BEQ     25$
+        JMP     15$
+
+15$:
+        INC     R4
+        BIC     #177400,R4              ; keep 8-bit retry domain
+        BEQ     20$
+        JMP     10$
+20$:
+        MOV     #377.,R0                ; retry exhausted
+        JSR     PC,NTHBSW
+        MOV     #-1.,R0
+        JMP     90$
+25$:
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #NGOF,R1
+        MOV     R5,R2
+        ADD     #NVOF,R2
+        MOV     R5,R3
+        ADD     #NROF,R3
+        JSR     PC,NTRR3M
+
+        MOV     R5,R0
+        ADD     #NROF,R0
+        MOVB    (R0)+,R1
+        CMP     R1,#1.
+        BEQ     30$
+        JMP     15$
+30$:
+        MOV     #760.,R2
+35$:
+        MOVB    (R0)+,R1
+        BEQ     40$
+        JMP     15$
+40$:
+        SOB     R2,35$
+
+        MOV     0(SP),R1                ; seed
+        MOV     6(SP),R2                ; domain base
+        INC     R2
+        BIC     #177400,R2
+        MOV     R5,R3
+        ADD     #NFOF,R3
+        JSR     PC,NKSHRT
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #NFOF,R1
+        MOV     R5,R2                   ; finv -> ctx base (Rq)
+        JSR     PC,NTRRQI
+        TST     R0
+        BEQ     45$
+        JMP     15$
+
+45$:
+
+        MOV     R5,R0
+        ADD     #NQOF,R0                ; temp finv copy
+        MOV     R5,R1                   ; finv
+        MOV     #1522.,R2
+        JSR     PC,NKMOVB
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #NQOF,R1                ; finv temp
+        MOV     R5,R2
+        ADD     #NFOF,R2                ; f
+        MOV     R5,R3
+        ADD     #NQOF+1522.,R3          ; verify scratch
+        JSR     PC,NTRRQM
+
+        MOV     R5,R0
+        ADD     #NQOF+1522.,R0
+        JSR     PC,NKRQ3M
+
+        MOV     R5,R0
+        ADD     #NQOF+1522.,R0
+        MOV     (R0)+,R1
+        CMP     R1,#1.
+        BEQ     50$
+        JMP     15$
+50$:
+        MOV     #760.,R2
+55$:
+        TST     (R0)+
+        BEQ     60$
+        JMP     15$
+60$:
+        SOB     R2,55$
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #NQOF,R1                ; finv temp
+        MOV     R5,R2
+        ADD     #NGOF,R2                ; g
+        MOV     R5,R3
+        ADD     #NQOF+1522.,R3          ; h -> temp Rq buffer
+        JSR     PC,NTRRQM
+
+        MOV     4(SP),R0                ; sk
+        MOV     R5,R1
+        ADD     #NFOF,R1
+        JSR     PC,NKSMEN
+
+        MOV     4(SP),R0                ; sk + SMBYT
+        ADD     #SMBYT,R0
+        MOV     R5,R1
+        ADD     #NVOF,R1
+        JSR     PC,NKSMEN
+
+        MOV     R5,-(SP)                ; preserve context across NTRQEN
+        MOV     4(SP),R0                ; pk
+        MOV     R5,R1
+        ADD     #NQOF+1522.,R1          ; h
+        MOV     R5,R4
+        JSR     PC,NTRQEN
+        MOV     (SP)+,R5
+
+        MOV     4(SP),R0                ; copy pk into sk + SECBYT
+        ADD     #SECBYT,R0
+        MOV     2(SP),R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,NKMOVB
+
+        MOV     0(SP),R1                ; seed
+        MOV     6(SP),R2                ; domain base
+        ADD     #2.,R2
+        BIC     #177400,R2
+        MOV     4(SP),R3                ; sk + SECBYT + NTRPKZ
+        ADD     #SECBYT+NTRPKZ,R3
+        MOV     #SMBYT,R4
+        MOV     R5,-(SP)
+        JSR     PC,NKRNDM
+        MOV     (SP)+,R5
+
+        MOV     4(SP),R0                ; cache -> sk tail
+        ADD     #SECBYT+NTRPKZ+SMBYT,R0
+        MOV     #4.,R1
+        MOV     2(SP),R2                ; pk
+        MOV     #NTRPKZ,R3
+        JSR     PC,NKHRPF
+        MOV     #NHSKGE,R0
+        JSR     PC,NTHBSW
+        CLR     R0
+
+90$:
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTREC -- Deterministic Encap
+;
+;   R0 = context (NTRCSZ)
+;   R1 = pk (NTRPKZ)
+;   R2 = coins[32]
+;   R3 = ct out (NTRCTZ)
+;   R4 = ss out (32)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTREC::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,-(SP)                ; pk
+        MOV     R2,-(SP)                ; coins
+        MOV     R3,-(SP)                ; ct
+        MOV     R4,-(SP)                ; ss
+        MOV     #NHSECS,R0
+        JSR     PC,NTHBSW
+
+        MOV     R5,R0                   ; cache = Hash_prefix(4, pk)
+        ADD     #NCOF,R0
+        MOV     #4.,R1
+        MOV     6(SP),R2
+        MOV     #NTRPKZ,R3
+        JSR     PC,NKHRPF
+
+        MOV     #NHSERG,R0
+        JSR     PC,NTHBSW
+        MOV     4(SP),R1                ; r = Short_from(coins, dom=4)
+        MOV     #4.,R2
+        MOV     R5,R3
+        ADD     #NROF,R3
+        JSR     PC,NKSHRT
+
+        MOV     #NHSEHD,R0
+        JSR     PC,NTHBSW
+        MOV     2(SP),R0                ; Hide(ct, r, pk, cache)
+        MOV     R5,R1
+        ADD     #NROF,R1
+        MOV     6(SP),R2
+        MOV     R5,R3
+        ADD     #NCOF,R3
+        JSR     PC,NKHIDE
+
+        MOV     #NHSESS,R0
+        JSR     PC,NTHBSW
+        MOV     (SP),R0                 ; ss = HashSession(1, r_enc, ct)
+        MOV     #1.,R1
+        MOV     R5,R2
+        ADD     #NEOF,R2
+        MOV     2(SP),R3
+        JSR     PC,NKHSES
+        MOV     #NHSEDE,R0
+        JSR     PC,NTHBSW
+
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRECE -- Deterministic Encap, encapsulation-only context
+;
+;   R0 = context (NTRECSZ)
+;   R1 = pk (NTRPKZ)
+;   R2 = coins[32]
+;   R3 = ct out (NTRCTZ)
+;   R4 = ss out (32)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRECE::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,-(SP)                ; pk
+        MOV     R2,-(SP)                ; coins
+        MOV     R3,-(SP)                ; ct
+        MOV     R4,-(SP)                ; ss
+
+        MOV     2(SP),R0                ; r = Short_from(coins, dom=4)
+        MOV     4(SP),R1                ; use ct out as SHA scratch
+        MOV     #4.,R2
+        CLR     R3
+        JSR     PC,NKSHRC
+        MOV     2(SP),R0                ; packed r temp in ct out
+        JSR     PC,NKSPE
+
+        MOV     R5,R0                   ; h = Decode_q(pk)
+        MOV     6(SP),R1
+        JSR     PC,NTQDEE
+
+        MOV     R5,R0                   ; hr = h * r
+        MOV     R5,R1
+        ADD     #NEHQF,R1
+        MOV     2(SP),R2                ; packed r temp
+        MOV     R5,R3
+        JSR     PC,NTQRP
+
+        MOV     R5,R0                   ; round(hr)
+        MOV     R5,R1
+        MOV     R5,R2
+        JSR     PC,NTRRND
+
+        MOV     R5,R0                   ; save packed r across codec use
+        ADD     #NEPRF,R0
+        MOV     2(SP),R1
+        MOV     #SMBYT,R2
+        JSR     PC,NKMOVB
+
+        MOV     2(SP),R0                ; Encode_round
+        MOV     R5,R1
+        MOV     R5,R4
+        JSR     PC,NTRENE
+
+        MOV     R5,R0                   ; copy r_enc to ctx+NEROF
+        ADD     #NEROF,R0
+        MOV     R5,R1
+        ADD     #NEPRF,R1
+        MOV     #SMBYT,R2
+        JSR     PC,NKMOVB
+
+        MOV     R5,R0                   ; cache = Hash_prefix(4, pk)
+        ADD     #NECOF,R0
+        MOV     #4.,R1
+        MOV     6(SP),R2
+        MOV     #NTRPKZ,R3
+        JSR     PC,NKHRPE
+
+        MOV     2(SP),R0                ; HashConfirm -> c+NTRRBZ
+        ADD     #NTRRBZ,R0
+        MOV     R5,R1
+        ADD     #NEROF,R1
+        MOV     R5,R2
+        ADD     #NECOF,R2
+        JSR     PC,NKHCFE
+
+        MOV     (SP),R0                 ; ss = HashSession(1, r_enc, ct)
+        MOV     #1.,R1
+        MOV     R5,R2
+        ADD     #NEROF,R2
+        MOV     2(SP),R3
+        JSR     PC,NKHSEE
+
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRDC -- Deterministic Decap
+;
+;   R0 = context (NTRCSZ)
+;   R1 = ct (NTRCTZ)
+;   R2 = sk (NTRSKZ)
+;   R3 = ss out (32)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRDC::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        SUB     #6.,SP
+        MOV     R1,0(SP)                ; ct
+        MOV     R2,2(SP)                ; sk
+        MOV     R3,4(SP)                ; ss
+
+        MOV     R5,R0                   ; r <- ZDecrypt(ct, sk)
+        ADD     #NROF,R0
+        MOV     0(SP),R1
+        MOV     2(SP),R2
+        JSR     PC,NKZDE0
+
+        MOV     R5,R0                   ; cnew at ctx base
+        MOV     R5,R1
+        ADD     #NROF,R1                ; r
+        MOV     2(SP),R2                ; sk
+        ADD     #SECBYT,R2              ; pk
+        MOV     R2,R3
+        ADD     #NTRPKZ+SMBYT,R3        ; cache
+        JSR     PC,NKHIDE
+
+        CLR     R4                      ; diff bits
+        MOV     0(SP),R0                ; ct input
+        MOV     R5,R1                   ; cnew
+        MOV     #NTRCTZ,R2
+10$:
+        TST     R2
+        BEQ     30$
+        MOVB    (R0)+,R3
+        CMPB    R3,(R1)+
+        BEQ     20$
+        INC     R4
+20$:
+        DEC     R2
+        BR      10$
+30$:
+        CLR     R3
+        TST     R4
+        BEQ     40$
+        MOV     #-1.,R3
+40$:
+
+        MOV     R5,R0                   ; r_enc adjust with rho on fail
+        ADD     #NEOF,R0
+        MOV     2(SP),R1                ; sk
+        ADD     #SECBYT+NTRPKZ,R1       ; rho
+        MOV     #SMBYT,R2
+50$:
+        TST     R2
+        BEQ     70$
+        TST     R3
+        BEQ     60$
+        MOVB    (R1),(R0)
+60$:
+        INC     R0
+        INC     R1
+        DEC     R2
+        BR      50$
+70$:
+
+        MOV     4(SP),R0                ; ss
+        MOV     #1.,R1
+        ADD     R3,R1                   ; b = 1 + mask
+        MOV     R5,R2
+        ADD     #NEOF,R2
+        MOV     0(SP),R3                ; ct
+        JSR     PC,NKHSES
+
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRDCD -- Deterministic Decap with diagnostic/oracle capture.
+;
+;   R0 = context (NTRDGSZ)
+;   R1 = ct (NTRCTZ)
+;   R2 = sk (NTRSKZ)
+;   R3 = ss out (32)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRDCD::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        SUB     #6.,SP
+        MOV     R1,0(SP)                ; ct
+        MOV     R2,2(SP)                ; sk
+        MOV     R3,4(SP)                ; ss
+
+        MOV     R5,R0                   ; r <- ZDecrypt(ct, sk)
+        ADD     #NROF,R0
+        MOV     0(SP),R1
+        MOV     2(SP),R2
+        JSR     PC,NKZDEB
+
+        MOV     R5,R0                   ; cnew at ctx base
+        MOV     R5,R1
+        ADD     #NROF,R1                ; r
+        MOV     2(SP),R2                ; sk
+        ADD     #SECBYT,R2              ; pk
+        MOV     R2,R3
+        ADD     #NTRPKZ+SMBYT,R3        ; cache
+        JSR     PC,NKHIDE
+
+        CLR     R4                      ; diff bits
+        MOV     0(SP),R0                ; ct input
+        MOV     R5,R1                   ; cnew
+        MOV     #NTRCTZ,R2
+10$:
+        TST     R2
+        BEQ     30$
+        MOVB    (R0)+,R3
+        CMPB    R3,(R1)+
+        BEQ     20$
+        INC     R4
+20$:
+        DEC     R2
+        BR      10$
+30$:
+        CLR     R3
+        TST     R4
+        BEQ     40$
+        MOV     #-1.,R3
+40$:
+
+        MOV     R5,R0                   ; r_enc adjust with rho on fail
+        ADD     #NEOF,R0
+        MOV     2(SP),R1                ; sk
+        ADD     #SECBYT+NTRPKZ,R1       ; rho
+        MOV     #SMBYT,R2
+50$:
+        TST     R2
+        BEQ     70$
+        TST     R3
+        BEQ     60$
+        MOVB    (R1),(R0)
+60$:
+        INC     R0
+        INC     R1
+        DEC     R2
+        BR      50$
+70$:
+
+        MOV     4(SP),R0                ; ss
+        MOV     #1.,R1
+        ADD     R3,R1                   ; b = 1 + mask
+        MOV     R5,R2
+        ADD     #NEOF,R2
+        MOV     0(SP),R3                ; ct
+        JSR     PC,NKHSES
+
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHIDE -- Hide(c, r, pk, cache)
+;
+;   R0 = c out (NTRCTZ)
+;   R1 = r small[761]
+;   R2 = pk (NTRPKZ)
+;   R3 = cache[32]
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHIDE:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,-(SP)                ; save c out
+
+        MOV     R5,R0                   ; r_enc at ctx+NEOF
+        ADD     #NEOF,R0
+        JSR     PC,NKSMEN
+
+        MOV     R5,R0                   ; h = Decode_q(pk) into temp words
+        ADD     #NQOF,R0
+        MOV     8.(SP),R1               ; pk
+        MOV     R5,R4
+        JSR     PC,NTRQDE
+
+        MOV     (SP),R0                 ; ZEncrypt body into c[0..1006]
+        MOV     10.(SP),R1              ; r
+        MOV     R5,R2
+        ADD     #NQOF,R2                ; h words
+        JSR     PC,NKZEN0
+
+        MOV     (SP),R0                 ; HashConfirm -> c+NTRRBZ
+        ADD     #NTRRBZ,R0
+        MOV     R5,R1
+        ADD     #NEOF,R1
+        MOV     6(SP),R2                ; cache
+        JSR     PC,NKHCFM
+
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKZEN0 -- ZEncrypt rounded body
+;
+;   R0 = out body (NTRRBZ)
+;   R1 = r small[761]
+;   R2 = h words[761]
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKZEN0:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,-(SP)
+        MOV     R5,-(SP)
+
+        MOV     (SP),R5
+        MOV     R5,R0                   ; hr = h * r
+        MOV     8.(SP),R1
+        MOV     10.(SP),R2
+        MOV     R5,R3
+        JSR     PC,NTRRQM
+
+        MOV     (SP),R5
+        MOV     R5,R0                   ; round(hr)
+        MOV     R5,R1
+        MOV     R5,R2
+        JSR     PC,NTRRND
+
+        MOV     2(SP),R0                ; Encode_round
+        MOV     R5,R1
+        MOV     R5,R4
+        ADD     #NCXOF,R4
+        JSR     PC,NTRREN
+
+        MOV     (SP),R5
+        ADD     #4.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKZDE0 -- ZDecrypt
+;
+;   R0 = r out small[761]
+;   R1 = ct bytes (NTRCTZ)
+;   R2 = sk bytes (NTRSKZ)
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKZDE0:
+        CLR     -(SP)
+        BR      NKZDGO
+NKZDEB:
+        MOV     #1.,-(SP)
+NKZDGO:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #6.,SP
+        MOV     R0,0(SP)                ; r out
+        MOV     R1,2(SP)                ; ct
+        MOV     R2,4(SP)                ; sk
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; v decode
+        ADD     #NVOF,R0
+        MOV     4(SP),R1
+        ADD     #SMBYT,R1
+        JSR     PC,NKSMDE
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; c = Decode_round(ct)
+        ADD     #NQOF,R0
+        MOV     2(SP),R1
+        MOV     6(SP),R4
+        JSR     PC,NTRRDE
+
+        TST     16.(SP)
+        BEQ     12$
+        MOV     6(SP),R5                ; capture c first 16 words
+        MOV     R5,R0
+        ADD     #NDC0,R0
+        MOV     R5,R1
+        ADD     #NQOF,R1
+        MOV     #16.,R2
+10$:
+        TST     R2
+        BEQ     12$
+        MOV     (R1)+,R3
+        MOVB    R3,(R0)+
+        SWAB    R3
+        MOVB    R3,(R0)+
+        DEC     R2
+        BR      10$
+12$:
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; f decode (after codec work)
+        ADD     #NFOF,R0
+        MOV     4(SP),R1
+        JSR     PC,NKSMDE
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; cf = c * f
+        MOV     R5,R1
+        ADD     #NQOF,R1
+        MOV     R5,R2
+        ADD     #NFOF,R2
+        MOV     R5,R3
+        JSR     PC,NTRRQM
+
+        TST     16.(SP)
+        BEQ     16$
+        MOV     6(SP),R5                ; capture cf first 16 words
+        MOV     R5,R0
+        ADD     #NDCF,R0
+        MOV     R5,R1
+        MOV     #16.,R2
+14$:
+        TST     R2
+        BEQ     16$
+        MOV     (R1)+,R3
+        MOVB    R3,(R0)+
+        SWAB    R3
+        MOVB    R3,(R0)+
+        DEC     R2
+        BR      14$
+16$:
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; cf3 = 3*cf (in place)
+        JSR     PC,NKRQ3M
+
+        TST     16.(SP)
+        BEQ     20$
+        MOV     6(SP),R5                ; capture cf3 first 16 words
+        MOV     R5,R0
+        ADD     #NDC3,R0
+        MOV     R5,R1
+        MOV     #16.,R2
+18$:
+        TST     R2
+        BEQ     20$
+        MOV     (R1)+,R3
+        MOVB    R3,(R0)+
+        SWAB    R3
+        MOVB    R3,(R0)+
+        DEC     R2
+        BR      18$
+20$:
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; e = R3_fromRq(cf3)
+        MOV     R5,R1
+        ADD     #NGOF,R1
+        JSR     PC,NKR3FR
+
+        TST     16.(SP)
+        BEQ     24$
+        MOV     6(SP),R5                ; capture e first 32 bytes
+        MOV     R5,R0
+        ADD     #NDE0,R0
+        MOV     R5,R1
+        ADD     #NGOF,R1
+        MOV     #32.,R2
+22$:
+        TST     R2
+        BEQ     24$
+        MOVB    (R1)+,(R0)+
+        DEC     R2
+        BR      22$
+24$:
+
+        MOV     6(SP),R5                ; refresh v after prior transforms
+        MOV     R5,R0
+        ADD     #NVOF,R0
+        MOV     4(SP),R1
+        ADD     #SMBYT,R1
+        JSR     PC,NKSMDE
+
+        MOV     6(SP),R5
+        MOV     R5,R0                   ; ev = e * v
+        MOV     R5,R1
+        ADD     #NGOF,R1
+        MOV     R5,R2
+        ADD     #NVOF,R2
+        MOV     R5,R3
+        ADD     #NROF,R3
+        JSR     PC,NTRR3M
+
+        TST     16.(SP)
+        BEQ     28$
+        MOV     6(SP),R5                ; capture ev first 32 bytes
+        MOV     R5,R0
+        ADD     #NDV0,R0
+        MOV     R5,R1
+        ADD     #NROF,R1
+        MOV     #32.,R2
+26$:
+        TST     R2
+        BEQ     28$
+        MOVB    (R1)+,(R0)+
+        DEC     R2
+        BR      26$
+28$:
+
+        MOV     6(SP),R5                ; capture ev weight
+        MOV     R5,R0
+        ADD     #NROF,R0
+        CLR     R3
+        TST     16.(SP)
+        BEQ     32$
+        MOV     #PVAL,R2
+30$:
+        MOVB    (R0)+,R1
+        BIC     #177776,R1
+        ADD     R1,R3
+        SOB     R2,30$
+        MOV     R3,NDW0(R5)
+32$:
+
+        MOV     6(SP),R5
+        MOV     R5,R0
+        ADD     #NROF,R0
+        JSR     PC,NKWGTM               ; R0 = mask (0 or -1)
+        MOV     R0,R4
+
+        MOV     0(SP),R3                ; r out
+        MOV     6(SP),R5
+        MOV     R5,R1
+        ADD     #NROF,R1                ; ev
+        MOV     #WVAL,R2
+34$:
+        TST     R2
+        BEQ     38$
+        MOVB    (R1)+,R0
+        TST     R4
+        BEQ     36$
+        MOV     #1.,R0
+36$:
+        MOVB    R0,(R3)+
+        DEC     R2
+        BR      34$
+38$:
+        MOV     #<PVAL-WVAL>,R2
+40$:
+        TST     R2
+        BEQ     44$
+        MOVB    (R1)+,R0
+        TST     R4
+        BEQ     42$
+        CLR     R0
+42$:
+        MOVB    R0,(R3)+
+        DEC     R2
+        BR      40$
+44$:
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        TST     (SP)+
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSMEN -- Small_encode
+;
+;   R0 = out bytes (191)
+;   R1 = in small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSMEN:
+        PUSH    <R1,R2,R3,R4>
+        MOV     #190.,R4
+10$:
+        CLR     R3
+        MOVB    (R1)+,R2
+        INC     R2
+        BIC     #177774,R2
+        BIS     R2,R3
+
+        MOVB    (R1)+,R2
+        INC     R2
+        ASL     R2
+        ASL     R2
+        BIC     #177763,R2
+        BIS     R2,R3
+
+        MOVB    (R1)+,R2
+        INC     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        BIC     #177717,R2
+        BIS     R2,R3
+
+        MOVB    (R1)+,R2
+        INC     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        BIC     #177477,R2
+        BIS     R2,R3
+
+        MOVB    R3,(R0)+
+        SOB     R4,10$
+
+        MOVB    (R1),R2
+        INC     R2
+        BIC     #177774,R2
+        MOVB    R2,(R0)
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSPE -- Small_encode from NKSHRE sorted 32-bit scratch.
+;
+;   R0 = out bytes (191)
+;   R5 = encap context containing sorted values at base
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSPE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R5,R1
+        MOV     #190.,R4
+10$:
+        CLR     R3
+        MOV     (R1),R2
+        BIC     #177774,R2
+        BIS     R2,R3
+        ADD     #4.,R1
+
+        MOV     (R1),R2
+        BIC     #177774,R2
+        ASL     R2
+        ASL     R2
+        BIC     #177763,R2
+        BIS     R2,R3
+        ADD     #4.,R1
+
+        MOV     (R1),R2
+        BIC     #177774,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        BIC     #177717,R2
+        BIS     R2,R3
+        ADD     #4.,R1
+
+        MOV     (R1),R2
+        BIC     #177774,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        BIC     #177477,R2
+        BIS     R2,R3
+        ADD     #4.,R1
+
+        MOVB    R3,(R0)+
+        SOB     R4,10$
+
+        MOV     (R1),R2
+        BIC     #177774,R2
+        MOVB    R2,(R0)
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSMDE -- Small_decode
+;
+;   R0 = out small[761]
+;   R1 = in bytes (191)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSMDE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     #190.,R4
+10$:
+        MOVB    (R1)+,R2
+        BIC     #177400,R2
+
+        MOV     R2,R3
+        BIC     #177774,R3
+        DEC     R3
+        MOVB    R3,(R0)+
+
+        MOV     R2,R3
+        ASR     R3
+        ASR     R3
+        BIC     #177774,R3
+        DEC     R3
+        MOVB    R3,(R0)+
+
+        MOV     R2,R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        BIC     #177774,R3
+        DEC     R3
+        MOVB    R3,(R0)+
+
+        MOV     R2,R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        BIC     #177774,R3
+        DEC     R3
+        MOVB    R3,(R0)+
+
+        SOB     R4,10$
+
+        MOVB    (R1),R2
+        BIC     #177774,R2
+        DEC     R2
+        MOVB    R2,(R0)
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKR3FR -- R3_fromRq
+;
+;   R0 = in Fq[761] words
+;   R1 = out small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKR3FR:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+        MOV     #PVAL,R3
+10$:
+        MOV     (R4)+,R2
+        MOV     R2,R0
+        JSR     PC,NKF3FZ
+        MOVB    R0,(R1)+
+        SOB     R3,10$
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKRQ3M -- Multiply Rq polynomial by 3 and freeze (in place)
+;
+;   R0 = poly Fq[761] words
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKRQ3M:
+        PUSH    <R0,R1,R2,R3>
+        MOV     #PVAL,R3
+10$:
+        MOV     (R0),R1
+        MOV     R1,R2
+        ASL     R2
+        ADD     R1,R2
+20$:
+        CMP     R2,#QHAF
+        BLE     30$
+        SUB     #QVAL,R2
+        BR      20$
+30$:
+        CMP     R2,#-QHAF
+        BGE     40$
+        ADD     #QVAL,R2
+        BR      30$
+40$:
+        MOV     R2,(R0)+
+        SOB     R3,10$
+        POP     <R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKWGTM -- Weight mask: 0 if weight==286 else -1
+;
+;   R0 = small[761]
+;   R0 = mask
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKWGTM:
+        PUSH    <R1,R2,R3>
+        MOV     R0,R1
+        CLR     R2
+        MOV     #PVAL,R3
+10$:
+        MOVB    (R1)+,R0
+        BIC     #177776,R0
+        ADD     R0,R2
+        SOB     R3,10$
+        CMP     R2,#WVAL
+        BEQ     20$
+        MOV     #-1.,R0
+        BR      30$
+20$:
+        CLR     R0
+30$:
+        POP     <R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKF3FZ -- F3_freeze(x)
+;
+;   R0 = x
+;   R0 = x - 3*((10923*x + 16384)>>15)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKF3FZ:
+10$:
+        CMP     R0,#1.
+        BLE     20$
+        SUB     #3.,R0
+        BR      10$
+20$:
+        CMP     R0,#-1.
+        BGE     30$
+        ADD     #3.,R0
+        BR      20$
+30$:
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHCFM -- HashConfirm
+;
+;   R0 = out[32]
+;   R1 = r_enc[191]
+;   R2 = cache[32]
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHCFM:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NHOF,R0
+        MOV     #3.,R1
+        MOV     6(SP),R2
+        MOV     #SMBYT,R3
+        JSR     PC,NKHRPF
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512IN
+
+        MOV     #2.,R0
+        MOV     R5,R1
+        ADD     #NHOF+62.,R1
+        MOVB    R0,(R1)
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     4(SP),R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHSES -- HashSession
+;
+;   R0 = out[32]
+;   R1 = b (0 or 1)
+;   R2 = y (r_enc[191])
+;   R3 = z (ct[1039])
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHSES:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NHOF,R0
+        MOV     #3.,R1
+        MOV     4(SP),R2
+        MOV     #SMBYT,R3
+        JSR     PC,NKHRPF
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512IN
+
+        MOV     6(SP),R0
+        MOV     R5,R1
+        ADD     #NHOF+62.,R1
+        MOVB    R0,(R1)
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     2(SP),R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,NKSU64
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHRPF -- Hash_prefix(out,b,in,len) = SHA512(b||in)[0..31]
+;
+;   R0 = out[32]
+;   R1 = b
+;   R2 = in
+;   R3 = len
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHRPF:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NHOF+62.,R0
+        MOVB    R1,(R0)
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512IN
+
+        MOV     R5,R1
+        ADD     #NHOF+62.,R1
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+
+        MOV     4(SP),R1
+        MOV     2(SP),R2
+        JSR     PC,NKSU64
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHCFE -- encap-only HashConfirm
+;
+;   R0 = out[32]
+;   R1 = r_enc[191]
+;   R2 = cache[32]
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHCFE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NEHOF,R0
+        MOV     #3.,R1
+        MOV     6(SP),R2
+        MOV     #SMBYT,R3
+        JSR     PC,NKHRPE
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512IN
+
+        MOV     #2.,R0
+        MOV     R5,R1
+        ADD     #NEHOF+62.,R1
+        MOVB    R0,(R1)
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     4(SP),R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHSEE -- encap-only HashSession
+;
+;   R0 = out[32]
+;   R1 = b (0 or 1)
+;   R2 = y (r_enc[191])
+;   R3 = z (ct[1039])
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHSEE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NEHOF,R0
+        MOV     #3.,R1
+        MOV     4(SP),R2
+        MOV     #SMBYT,R3
+        JSR     PC,NKHRPE
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512IN
+
+        MOV     6(SP),R0
+        MOV     R5,R1
+        ADD     #NEHOF+62.,R1
+        MOVB    R0,(R1)
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     #32.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     2(SP),R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,NKSU6E
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKHRPE -- encap-only Hash_prefix(out,b,in,len)
+;
+;   R0 = out[32]
+;   R1 = b
+;   R2 = in
+;   R3 = len
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKHRPE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R0,R4
+
+        MOV     R5,R0
+        ADD     #NEHOF+62.,R0
+        MOVB    R1,(R0)
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512IN
+
+        MOV     R5,R1
+        ADD     #NEHOF+62.,R1
+        MOV     #1.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+
+        MOV     4(SP),R1
+        MOV     2(SP),R2
+        JSR     PC,NKSU6E
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        JSR     PC,S512FI
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     #32.,R2
+        JSR     PC,NKMOVB
+
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKRNDM -- deterministic SHA-512 stream (domain || seed32 || ctr32)
+;
+;   R1 = seed[32]
+;   R2 = domain byte
+;   R3 = out
+;   R4 = len
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKRNDM:
+        PUSH    <R1,R2,R3,R4>
+        SUB     #52.,SP
+        MOV     R1,0(SP)
+        MOV     R2,2(SP)
+        MOV     R3,4(SP)
+        MOV     R4,6(SP)
+        CLR     8.(SP)
+
+10$:
+        TST     6(SP)
+        BEQ     90$
+
+        MOV     2(SP),R0
+        MOVB    R0,12.(SP)
+
+        MOV     0(SP),R1
+        MOV     SP,R3
+        ADD     #13.,R3
+        MOV     #32.,R2
+20$:
+        MOVB    (R1)+,(R3)+
+        SOB     R2,20$
+
+        MOV     8.(SP),R0
+        MOVB    R0,45.(SP)
+        SWAB    R0
+        MOVB    R0,46.(SP)
+        CLRB    47.(SP)
+        CLRB    48.(SP)
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512IN
+        MOV     (SP)+,R5
+
+        MOV     SP,R1
+        ADD     #12.,R1
+        MOV     #37.,R2
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512UP
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        MOV     R5,-(SP)
+        JSR     PC,S512FI
+        MOV     (SP)+,R5
+
+        MOV     6(SP),R2
+        CMP     R2,#64.
+        BLOS    30$
+        MOV     #64.,R2
+30$:
+        MOV     R2,R3
+        MOV     4(SP),R0
+        MOV     R5,R1
+        ADD     #NHOF,R1
+        JSR     PC,NKMOVB
+
+        ADD     R3,4(SP)
+        SUB     R3,6(SP)
+        INC     8.(SP)
+        MOV     8.(SP),R0
+        BIT     #7.,R0
+        BNE     40$
+        MOV     #NHSRND,R0
+        JSR     PC,NTHBSW
+40$:
+        BR      10$
+
+90$:
+        ADD     #52.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKRNE -- encapsulation-only deterministic SHA-512 stream
+;
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out
+;   R4 = len
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKRNE:
+        PUSH    <R1,R2,R3,R4>
+        SUB     #52.,SP
+        MOV     R1,0(SP)
+        MOV     R2,2(SP)
+        MOV     R3,4(SP)
+        MOV     R4,6(SP)
+        CLR     8.(SP)
+
+10$:
+        TST     6(SP)
+        BEQ     90$
+
+        MOV     2(SP),R0
+        MOVB    R0,12.(SP)
+
+        MOV     0(SP),R1
+        MOV     SP,R3
+        ADD     #13.,R3
+        MOV     #32.,R2
+20$:
+        MOVB    (R1)+,(R3)+
+        SOB     R2,20$
+
+        MOV     8.(SP),R0
+        MOVB    R0,45.(SP)
+        SWAB    R0
+        MOVB    R0,46.(SP)
+        CLRB    47.(SP)
+        CLRB    48.(SP)
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512IN
+        MOV     (SP)+,R5
+
+        MOV     SP,R1
+        ADD     #12.,R1
+        MOV     #37.,R2
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512UP
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        MOV     R5,-(SP)
+        JSR     PC,S512FI
+        MOV     (SP)+,R5
+
+        MOV     6(SP),R2
+        CMP     R2,#64.
+        BLOS    30$
+        MOV     #64.,R2
+30$:
+        MOV     R2,R3
+        MOV     4(SP),R0
+        MOV     R5,R1
+        ADD     #NEHOF,R1
+        JSR     PC,NKMOVB
+
+        ADD     R3,4(SP)
+        SUB     R3,6(SP)
+        INC     8.(SP)
+        BR      10$
+
+90$:
+        ADD     #52.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKRNC -- encap deterministic SHA-512 stream with caller scratch.
+;
+;   R0 = scratch[SH5CSZ+64]
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out
+;   R4 = len
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKRNC:
+        PUSH    <R1,R2,R3,R4>
+        SUB     #54.,SP
+        BIT     #1.,R0
+        BEQ     10$
+        INC     R0
+10$:
+        MOV     R1,0(SP)
+        MOV     R2,2(SP)
+        MOV     R3,4(SP)
+        MOV     R4,6(SP)
+        CLR     8.(SP)
+        MOV     R0,50.(SP)
+
+20$:
+        TST     6(SP)
+        BEQ     90$
+
+        MOV     2(SP),R0
+        MOVB    R0,12.(SP)
+
+        MOV     0(SP),R1
+        MOV     SP,R3
+        ADD     #13.,R3
+        MOV     #32.,R2
+30$:
+        MOVB    (R1)+,(R3)+
+        SOB     R2,30$
+
+        MOV     8.(SP),R0
+        MOVB    R0,45.(SP)
+        SWAB    R0
+        MOVB    R0,46.(SP)
+        CLRB    47.(SP)
+        CLRB    48.(SP)
+
+        MOV     50.(SP),R0
+        ADD     #64.,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512IN
+        MOV     (SP)+,R5
+
+        MOV     SP,R1
+        ADD     #12.,R1
+        MOV     #37.,R2
+        MOV     50.(SP),R0
+        ADD     #64.,R0
+        MOV     R5,-(SP)
+        JSR     PC,S512UP
+        MOV     (SP)+,R5
+
+        MOV     50.(SP),R0
+        ADD     #64.,R0
+        MOV     50.(SP),R1
+        MOV     R5,-(SP)
+        JSR     PC,S512FI
+        MOV     (SP)+,R5
+
+        MOV     6(SP),R2
+        CMP     R2,#64.
+        BLOS    40$
+        MOV     #64.,R2
+40$:
+        MOV     R2,R3
+        MOV     4(SP),R0
+        MOV     50.(SP),R1
+        JSR     PC,NKMOVB
+
+        ADD     R3,4(SP)
+        SUB     R3,6(SP)
+        INC     8.(SP)
+        BR      20$
+
+90$:
+        ADD     #54.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSMAL -- Small_from_stream
+;
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSMAL:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R3,-(SP)
+
+        MOV     R5,R3
+        MOV     #3044.,R4
+        MOV     R5,-(SP)
+        JSR     PC,NKRNDM
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        MOV     #PVAL,R4
+10$:
+        MOV     (R0),R1
+        MOV     2(R0),R2
+        BIC     #140000,R2
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     #SM1LO,R2
+        MOV     #SM1HI,R3
+        JSR     PC,NKUCMP
+        TST     R0
+        BLT     30$
+
+        MOV     #SM2LO,R2
+        MOV     #SM2HI,R3
+        JSR     PC,NKUCMP
+        TST     R0
+        BLT     20$
+
+        MOV     #1.,R1
+        BR      40$
+20$:
+        CLR     R1
+        BR      40$
+30$:
+        MOV     #-1.,R1
+40$:
+        ADD     #4.,SP
+        MOV     (SP)+,R0
+        MOV     0(SP),R3
+        MOVB    R1,(R3)+
+        MOV     R3,0(SP)
+        ADD     #4.,R0
+        SOB     R4,10$
+
+        ADD     #2.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSHRT -- Short_from_stream
+;
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSHRT:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R3,-(SP)
+
+        MOV     R5,R3
+        MOV     #3044.,R4
+        MOV     R5,-(SP)
+        JSR     PC,NKRNDM
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        MOV     #WVAL,R4
+10$:
+        BIC     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,10$
+
+        MOV     #<PVAL-WVAL>,R4
+20$:
+        BIC     #3.,(R0)
+        BIS     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,20$
+
+        JSR     PC,NKISRT
+
+        MOV     R5,R0
+        MOV     (SP),R1
+        MOV     #PVAL,R4
+30$:
+        MOV     (R0),R2
+        BIC     #177774,R2
+        DEC     R2
+        MOVB    R2,(R1)+
+        ADD     #4.,R0
+        SOB     R4,30$
+
+        ADD     #2.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSHRE -- Encapsulation-only Short_from_stream
+;
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSHRE:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R3,-(SP)
+
+        MOV     R5,R3
+        MOV     #3044.,R4
+        MOV     R5,-(SP)
+        JSR     PC,NKRNE
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        MOV     #WVAL,R4
+10$:
+        BIC     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,10$
+
+        MOV     #<PVAL-WVAL>,R4
+20$:
+        BIC     #3.,(R0)
+        BIS     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,20$
+
+        JSR     PC,NKISRT
+
+        TST     (SP)
+        BEQ     90$
+        MOV     R5,R0
+        MOV     (SP),R1
+        MOV     #PVAL,R4
+30$:
+        MOV     (R0),R2
+        BIC     #177774,R2
+        DEC     R2
+        MOVB    R2,(R1)+
+        ADD     #4.,R0
+        SOB     R4,30$
+
+90$:
+        ADD     #2.,SP
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSHRC -- Encapsulation-only Short_from_stream with caller SHA scratch.
+;
+;   R0 = scratch[SH5CSZ+64]
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761] or zero
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSHRC:
+        PUSH    <R0,R1,R2,R3,R4>
+        MOV     R3,-(SP)
+
+        MOV     R5,R3
+        MOV     #3044.,R4
+        MOV     R5,-(SP)
+        MOV     12.(SP),R0
+        JSR     PC,NKRNC
+        MOV     (SP)+,R5
+
+        MOV     R5,R0
+        MOV     #WVAL,R4
+10$:
+        BIC     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,10$
+
+        MOV     #<PVAL-WVAL>,R4
+20$:
+        BIC     #3.,(R0)
+        BIS     #1.,(R0)
+        ADD     #4.,R0
+        SOB     R4,20$
+
+        JSR     PC,NKISRT
+
+        TST     (SP)
+        BEQ     90$
+        MOV     R5,R0
+        MOV     (SP),R1
+        MOV     #PVAL,R4
+30$:
+        MOV     (R0),R2
+        BIC     #177774,R2
+        DEC     R2
+        MOVB    R2,(R1)+
+        ADD     #4.,R0
+        SOB     R4,30$
+
+90$:
+        ADD     #2.,SP
+        POP     <R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKISRT -- insertion sort of 761 uint32 values at ctx base
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKISRT:
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        SUB     #4.,SP                   ; key lo/hi
+        MOV     R5,R1
+        ADD     #4.,R1
+        MOV     #760.,R4
+10$:
+        MOV     (R1),0(SP)
+        MOV     2(R1),2(SP)
+        MOV     R1,R2
+        SUB     #4.,R2
+20$:
+        CMP     R2,R5
+        BLO     40$
+        MOV     R2,-(SP)
+        MOV     R1,-(SP)
+        MOV     (R2),R0
+        MOV     2(R2),R1
+        MOV     4(SP),R2
+        MOV     6(SP),R3
+        JSR     PC,NKUGTR
+        MOV     (SP)+,R1
+        MOV     (SP)+,R2
+        TST     R0
+        BEQ     30$
+        MOV     (R2),4(R2)
+        MOV     2(R2),6(R2)
+        SUB     #4.,R2
+        BR      20$
+30$:
+40$:
+        ADD     #4.,R2
+        MOV     0(SP),(R2)
+        MOV     2(SP),2(R2)
+        ADD     #4.,R1
+        SOB     R4,10$
+
+        ADD     #4.,SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKUGTR -- unsigned 32-bit greater-than
+;
+;   In: R0:R1 = A (lo:hi), R2:R3 = B (lo:hi)
+;   Out: R0 = 1 if A>B else 0
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKUGTR:
+        PUSH    <R2,R4>
+        MOV     R0,R4                   ; save A low
+        MOV     R1,R0                   ; A high
+        ADD     #100000,R0
+        MOV     R3,R2                   ; B high
+        ADD     #100000,R2
+        CMP     R0,R2
+        BGT     20$
+        BLT     10$
+        MOV     R4,R0                   ; A low
+        ADD     #100000,R0
+        MOV     2(SP),R2                ; B low (saved)
+        ADD     #100000,R2
+        CMP     R0,R2
+        BGT     20$
+10$:
+        CLR     R0
+        BR      30$
+20$:
+        MOV     #1.,R0
+30$:
+        POP     <R4,R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKUCMP -- unsigned 32-bit compare A vs B, sets CC
+;
+;   In: stack top holds A low then A high from caller scratch pattern
+;       R2:R3 = B (lo:hi)
+;   Out: CC from A-B (after unsigned transform)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKUCMP:
+        MOV     R4,-(SP)
+        MOV     6.(SP),R4               ; A low
+        MOV     4(SP),R0                ; A high
+        ADD     #100000,R0
+        MOV     R3,R1                   ; B high
+        ADD     #100000,R1
+        CMP     R0,R1
+        BLT     10$
+        BGT     20$
+        MOV     R4,R0
+        ADD     #100000,R0
+        MOV     R2,R1                   ; B low
+        ADD     #100000,R1
+        CMP     R0,R1
+        BLT     10$
+        BGT     20$
+        CLR     R0
+        BR      30$
+10$:
+        MOV     #-1.,R0
+        BR      30$
+20$:
+        MOV     #1.,R0
+30$:
+        MOV     (SP)+,R4
+        RETURN
+
+;----------------------------------------------------------------------
+; NKMOVB -- byte copy
+;
+;   R0 = dst
+;   R1 = src
+;   R2 = len
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKMOVB:
+        TST     R2
+        BEQ     20$
+10$:
+        MOVB    (R1)+,(R0)+
+        DEC     R2
+        BNE     10$
+20$:
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSU64 -- SHA-512 update using <=64-byte chunks
+;
+;   R1 = input
+;   R2 = length
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSU64:
+        PUSH    <R0,R3,R4>
+10$:
+        TST     R2
+        BEQ     90$
+        MOV     R2,-(SP)
+        CMP     R2,#64.
+        BLOS    20$
+        MOV     #64.,R2
+20$:
+        MOV     R2,R3
+        MOV     R5,R0
+        ADD     #NSOF,R0
+        JSR     PC,S512UP
+        ADD     R3,R1
+        MOV     (SP)+,R4
+        SUB     R3,R4
+        MOV     R4,R2
+        BR      10$
+90$:
+        POP     <R4,R3,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; NKSU6E -- encap-only SHA-512 update using <=64-byte chunks
+;
+;   R1 = input
+;   R2 = length
+;   R5 = encap context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NKSU6E:
+        PUSH    <R0,R3,R4>
+10$:
+        TST     R2
+        BEQ     90$
+        MOV     R2,-(SP)
+        CMP     R2,#64.
+        BLOS    20$
+        MOV     #64.,R2
+20$:
+        MOV     R2,R3
+        MOV     R5,R0
+        ADD     #NESOF,R0
+        JSR     PC,S512UP
+        ADD     R3,R1
+        MOV     (SP)+,R4
+        SUB     R3,R4
+        MOV     R4,R2
+        BR      10$
+90$:
+        POP     <R4,R3,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSMAL -- exported wrapper for NKSMAL (debug/probe use)
+;
+;   R0 = context
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSMAL::
+        PUSH    <R5>
+        MOV     R0,R5
+        JSR     PC,NKSMAL
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSHRT -- exported wrapper for NKSHRT (debug/probe use)
+;
+;   R0 = context
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSHRT::
+        PUSH    <R5>
+        MOV     R0,R5
+        JSR     PC,NKSHRT
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSHRE -- exported wrapper for NKSHRE (debug/probe use)
+;
+;   R0 = encap context
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSHRE::
+        PUSH    <R5>
+        MOV     R3,-(SP)
+        MOV     R0,R5
+        MOV     (SP)+,R0
+        JSR     PC,NKSHRC
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSMEN -- exported wrapper for NKSMEN (debug/probe use)
+;
+;   R0 = out packed[191]
+;   R1 = in small[761]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSMEN::
+        JSR     PC,NKSMEN
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSPAK -- exported wrapper for NKSPE after NTSHRE/NKSHRC.
+;
+;   R0 = encap context containing sorted values at base
+;   R3 = out packed[191]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSPAK::
+        PUSH    <R5>
+        MOV     R0,R5
+        MOV     R3,R0
+        JSR     PC,NKSPE
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSHPE -- exported wrapper for NKSHRE + NKSPE (debug/probe use)
+;
+;   R0 = encap context
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out packed[191]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSHPE::
+        MOV     R3,-(SP)
+        PUSH    <R5>
+        MOV     R0,R5
+        CLR     R3
+        JSR     PC,NKSHRE
+        MOV     2(SP),R0
+        JSR     PC,NKSPE
+        POP     <R5>
+        ADD     #2.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQDEW -- exported wrapper for NTQDEE (debug/probe use)
+;
+;   R0 = encap context
+;   R1 = pk
+;   R3 = out h[761 words]
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQDEW::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        JSR     PC,NTQDEE
+        MOV     R5,R2
+        ADD     #NEHQF,R2
+        MOV     #PVAL,R4
+10$:
+        MOV     (R2)+,(R3)+
+        SOB     R4,10$
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQRPW -- exported wrapper for NTQRP (debug/probe use)
+;
+;   R0 = context
+;   R1 = f (761 words)
+;   R2 = packed g[191]
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQRPW::
+        JSR     PC,NTQRP
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQRMW -- exported wrapper for NTQRM (debug/probe use)
+;
+;   R0 = context
+;   R1 = f (761 words)
+;   R2 = g (761 signed bytes)
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQRMW::
+        JSR     PC,NTQRM
+        RETURN
+
+;----------------------------------------------------------------------
+; NTSRND -- exported wrapper for NKRNDM (debug/probe use)
+;
+;   R0 = context
+;   R1 = seed[32]
+;   R2 = domain
+;   R3 = out
+;   R4 = len
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTSRND::
+        PUSH    <R5>
+        MOV     R0,R5
+        JSR     PC,NKRNDM
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQDEE -- Decode_q for the encapsulation-only context.
+;
+;   R0 = context (NTRECSZ)
+;   R1 = input byte buffer (NTRPKZ)
+;
+; Specializes the top Decode_q levels needed for the SSH encap context.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQDEE:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #10.,SP
+        MOV     R0,R5
+        MOV     R1,0(SP)                ; source cursor
+
+        MOV     R5,R2
+        ADD     #NEDBR,R2
+        MOV     #380.,R3
+10$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,(R2)+
+        SOB     R3,10$
+
+        MOV     R5,R2
+        ADD     #NEDM3,R2
+        MOV     #190.,R3
+12$:
+        MOV     #406.,(R2)+             ; ceil(322.*322. / 256.)
+        SOB     R3,12$
+        MOV     #QVAL,(R2)              ; odd tail modulus
+
+        MOV     R5,R2
+        ADD     #NEDB2,R2
+        MOV     #190.,R3
+14$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,(R2)+
+        SOB     R3,14$
+
+        MOV     R5,R2
+        ADD     #NEDM4,R2
+        MOV     #95.,R3
+16$:
+        MOV     #644.,(R2)+             ; ceil(406.*406. / 256.)
+        SOB     R3,16$
+        MOV     #QVAL,(R2)              ; odd tail modulus
+
+        MOV     R5,R2
+        ADD     #NEDB3,R2
+        MOV     #95.,R3
+18$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,(R2)+
+        SOB     R3,18$
+
+        MOV     R5,R2
+        ADD     #NEDM5,R2
+        MOV     #47.,R3
+20$:
+        MOV     #1621.,(R2)+            ; ceil(644.*644. / 256.)
+        SOB     R3,20$
+        MOV     #11550.,(R2)            ; ceil(644.*QVAL / 256.)
+
+        MOV     R5,R2
+        ADD     #NEDB4,R2
+        MOV     #48.,R3
+22$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,(R2)+
+        SOB     R3,22$
+
+        MOV     R5,R2
+        ADD     #NEDM6,R2
+        MOV     #23.,R3
+24$:
+        MOV     #10265.,(R2)+           ; ceil(1621.*1621. / 256.)
+        SOB     R3,24$
+        MOV     #286.,(R2)              ; ceil(1621.*11550. / 65536.)
+
+        MOV     R5,R2
+        ADD     #NEDB5,R2
+        MOV     #23.,R3
+26$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,(R2)+
+        SOB     R3,26$
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,NEDB5+24.(R5)
+
+        MOV     R5,R2
+        ADD     #NEDM7,R2
+        MOV     #11.,R3
+28$:
+        MOV     #1608.,(R2)+            ; ceil(10265.*10265. / 65536.)
+        SOB     R3,28$
+        MOV     #11468.,(R2)            ; ceil(10265.*286. / 256.)
+
+        MOV     R5,R2
+        ADD     #NEDB6,R2
+        MOV     #11.,R3
+30$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,(R2)+
+        SOB     R3,30$
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,NEDB6+22.(R5)
+
+        MOV     R5,R2
+        ADD     #NEDM8,R2
+        MOV     #5.,R3
+32$:
+        MOV     #10101.,(R2)+           ; ceil(1608.*1608. / 256.)
+        SOB     R3,32$
+        MOV     #282.,(R2)              ; ceil(1608.*11468. / 65536.)
+
+        MOV     R5,R2
+        ADD     #NEDB7,R2
+        MOV     #5.,R3
+34$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,(R2)+
+        SOB     R3,34$
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,NEDB7+6.(R5)
+
+        MOV     R5,R2
+        ADD     #NEDB8,R2
+        MOV     #2.,R3
+36$:
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,(R2)+
+        SOB     R3,36$
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOVB    R0,NEDB8+4.(R5)         ; len=6 final bottom byte
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOV     R1,0(SP)
+        MOV     R0,8.(SP)               ; len=3 first bottom byte
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        MOV     R0,NEDR9(R5)            ; len=2 bottom word
+
+        MOV     0(SP),R1
+        MOVB    (R1)+,R0
+        BIC     #177400,R0
+        MOVB    (R1)+,R4
+        BIC     #177400,R4
+        SWAB    R4
+        BIS     R4,R0
+        MOV     R1,0(SP)
+        CLR     R1                      ; leaf Decode(m=1608.)
+        MOV     #1608.,R2
+        JSR     PC,NTQDIV
+
+        MOV     NEDR9(R5),R0            ; reconstruct recursive len=2
+        MOV     R2,R1
+        MOV     #9470.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,NEDR9(R5)
+
+        MOV     #11127.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,NEDR9+4.(R5)
+
+        MOV     8.(SP),R3               ; reconstruct len=3 first pair
+        MOV     NEDR9(R5),R0
+        CLR     R1
+        MOV     #8.,R4
+38$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,38$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #1557.,R2
+        JSR     PC,NTQDIV
+        MOV     R5,R3
+        ADD     #NEDR9,R3
+        MOV     R2,(R3)+
+
+        MOV     #1557.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     NEDR9+4.(R5),(R3)       ; odd tail
+
+        MOV     R5,R0
+        ADD     #NEDR9,R0
+        MOV     R0,2(SP)                ; eighth r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB8,R1
+        MOV     R1,4(SP)                ; eighth bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR8,R3
+        MOV     R3,6(SP)                ; seventh r2 output cursor
+        MOV     #2.,8.(SP)
+40$:
+        MOV     4(SP),R2
+        MOV     (R2)+,R0                ; x bottom word
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R1                ; x high word
+        MOV     R2,2(SP)
+
+        MOV     #10101.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #10101.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     40$
+
+        MOVB    NEDB8+4.(R5),R3         ; final mixed pair
+        BIC     #177400,R3
+        MOV     2(SP),R2
+        MOV     (R2),R0
+        CLR     R1
+        MOV     #8.,R4
+42$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,42$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #10101.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #282.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     R5,R0
+        ADD     #NEDR8,R0
+        MOV     R0,2(SP)                ; seventh r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB7,R1
+        MOV     R1,4(SP)                ; seventh bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR7,R3
+        MOV     R3,6(SP)                ; sixth r2 output cursor
+        MOV     #5.,8.(SP)
+44$:
+        MOV     4(SP),R2
+        MOVB    (R2)+,R3                ; x bottom byte
+        BIC     #177400,R3
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R0                ; x high field, shifted below
+        MOV     R2,2(SP)
+        CLR     R1
+        MOV     #8.,R4
+46$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,46$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #1608.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #1608.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     44$
+
+        MOV     NEDB7+6.(R5),R0         ; final mixed pair
+        MOV     2(SP),R2
+        MOV     (R2),R1
+
+        MOV     #1608.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #11468.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     R5,R0
+        ADD     #NEDR7,R0
+        MOV     R0,2(SP)                ; sixth r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB6,R1
+        MOV     R1,4(SP)                ; sixth bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR6,R3
+        MOV     R3,6(SP)                ; fifth r2 output cursor
+        MOV     #11.,8.(SP)
+48$:
+        MOV     4(SP),R2
+        MOV     (R2)+,R0                ; x bottom word
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R1                ; x high word
+        MOV     R2,2(SP)
+
+        MOV     #10265.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #10265.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     48$
+
+        MOVB    NEDB6+22.(R5),R3        ; final mixed pair
+        BIC     #177400,R3
+        MOV     2(SP),R2
+        MOV     (R2),R0
+        CLR     R1
+        MOV     #8.,R4
+50$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,50$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #10265.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #286.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     R5,R0
+        ADD     #NEDR6,R0
+        MOV     R0,2(SP)                ; fifth r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB5,R1
+        MOV     R1,4(SP)                ; fifth bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR5,R3
+        MOV     R3,6(SP)                ; fourth r2 output cursor
+        MOV     #23.,8.(SP)
+52$:
+        MOV     4(SP),R2
+        MOVB    (R2)+,R3                ; x bottom byte
+        BIC     #177400,R3
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R0                ; x high field, shifted below
+        MOV     R2,2(SP)
+        CLR     R1
+        MOV     #8.,R4
+54$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,54$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #1621.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #1621.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     52$
+
+        MOV     NEDB5+24.(R5),R0        ; final mixed pair
+        MOV     2(SP),R2
+        MOV     (R2),R1
+        MOV     #1621.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #11550.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     R5,R0
+        ADD     #NEDR5,R0
+        MOV     R0,2(SP)                ; fourth r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB4,R1
+        MOV     R1,4(SP)                ; fourth bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR4,R3
+        MOV     R3,6(SP)                ; third r2 output cursor
+        MOV     #47.,8.(SP)
+56$:
+        MOV     4(SP),R2
+        MOVB    (R2)+,R3                ; x bottom byte
+        BIC     #177400,R3
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R0                ; x high field, shifted below
+        MOV     R2,2(SP)
+        CLR     R1
+        MOV     #8.,R4
+58$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,58$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #644.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #644.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     56$
+
+        MOV     4(SP),R2
+        MOVB    (R2),R3                 ; x bottom byte
+        BIC     #177400,R3
+        MOV     2(SP),R2
+        MOV     (R2),R0                 ; final mixed pair
+        CLR     R1
+        MOV     #8.,R4
+60$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,60$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #644.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #QVAL,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     R5,R0
+        ADD     #NEDR4,R0
+        MOV     R0,2(SP)                ; third r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB3,R1
+        MOV     R1,4(SP)                ; third bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR3,R3
+        MOV     R3,6(SP)                ; second r2 output cursor
+        MOV     #95.,8.(SP)
+62$:
+        MOV     4(SP),R2
+        MOVB    (R2)+,R3                ; x bottom byte
+        BIC     #177400,R3
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R0                ; x high field, shifted below
+        MOV     R2,2(SP)
+        CLR     R1
+        MOV     #8.,R4
+64$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,64$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #406.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #406.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     62$
+
+        MOV     2(SP),R2
+        MOV     6(SP),R3
+        MOV     (R2),(R3)
+
+        MOV     R5,R0
+        ADD     #NEDR3,R0
+        MOV     R0,2(SP)                ; second r2 cursor
+        MOV     R5,R1
+        ADD     #NEDB2,R1
+        MOV     R1,4(SP)                ; second bottomr cursor
+        MOV     R5,R3
+        ADD     #NEDR2,R3
+        MOV     R3,6(SP)                ; top r2 output cursor
+        MOV     #190.,8.(SP)
+66$:
+        MOV     4(SP),R2
+        MOVB    (R2)+,R3                ; x bottom byte
+        BIC     #177400,R3
+        MOV     R2,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R0                ; x high field, shifted below
+        MOV     R2,2(SP)
+        CLR     R1
+        MOV     #8.,R4
+68$:
+        ASL     R0
+        ROL     R1
+        SOB     R4,68$
+        ADD     R3,R0
+        ADC     R1
+
+        MOV     #322.,R2
+        JSR     PC,NTQDIV
+        MOV     6(SP),R3
+        MOV     R2,(R3)+
+
+        MOV     #322.,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        MOV     R3,6(SP)
+        DEC     8.(SP)
+        BNE     66$
+
+        MOV     2(SP),R2
+        MOV     6(SP),R3
+        MOV     (R2),(R3)
+
+        MOV     R5,R0
+        ADD     #NEDR2,R0
+        MOV     R0,2(SP)                ; top r2 cursor
+        MOV     R5,R1
+        ADD     #NEDBR,R1
+        MOV     R1,4(SP)                ; top bottomr cursor
+        MOV     R5,R3
+        ADD     #NEHQF,R3
+        MOV     #380.,R4
+70$:
+        MOV     4(SP),R1
+        MOV     (R1)+,R0                ; x low = bottomr
+        MOV     R1,4(SP)
+        MOV     2(SP),R2
+        MOV     (R2)+,R1                ; x high = r2[i]
+        MOV     R2,2(SP)
+
+        MOV     #QVAL,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+
+        MOV     #QVAL,R2
+        JSR     PC,NTQDIV
+        MOV     R2,(R3)+
+        SOB     R4,70$
+
+        MOV     2(SP),R2
+        MOV     (R2),NEHQF+1520.(R5)
+
+        MOV     R5,R2
+        ADD     #NEHQF,R2
+        MOV     #PVAL,R3
+72$:
+        MOV     (R2),R0
+        SUB     #QHAF,R0
+        MOV     R0,(R2)+
+        SOB     R3,72$
+
+        ADD     #10.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQDIV -- Unsigned 32/16 division.
+;
+;   R0 = dividend low
+;   R1 = dividend high
+;   R2 = divisor
+;   R0 = quotient low
+;   R1 = quotient high
+;   R2 = remainder
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQDIV:
+        PUSH    <R3,R4,R5>
+        SUB     #2.,SP
+        MOV     #32.,(SP)
+
+        MOV     R0,R3
+        MOV     R1,R4
+        CLR     R0
+        CLR     R1
+        CLR     R5
+
+10$:
+        ASL     R3
+        ROL     R4
+        ROL     R5
+
+        ASL     R0
+        ROL     R1
+
+        CMP     R5,R2
+        BLO     20$
+        SUB     R2,R5
+        INC     R0
+        BNE     20$
+        INC     R1
+20$:
+        DEC     (SP)
+        BNE     10$
+
+        MOV     R5,R2
+        ADD     #2.,SP
+        POP     <R5,R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQRM -- Encap-only R_q by small-polynomial multiply.
+;
+;   R0 = context
+;   R1 = f (761 words)
+;   R2 = g (761 signed bytes)
+;   R3 = out (761 words)
+;
+; This avoids the generic 1521-coefficient 32-bit product buffer by
+; folding terms with x^761 = x + 1 during accumulation.  The output
+; coefficients are kept in the signed F_q range after each update.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQRM:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #14.,SP
+        MOV     R2,0(SP)                ; g base
+        MOV     R3,2(SP)                ; out base
+        MOV     R1,4(SP)                ; f cur
+        CLR     6(SP)                   ; i
+
+        MOV     R3,R1
+        MOV     #PVAL,R4
+10$:
+        CLR     (R1)+
+        SOB     R4,10$
+
+20$:
+        CMP     6(SP),#PVAL
+        BEQ     90$
+        MOV     4(SP),R1
+        MOV     (R1)+,R0
+        MOV     R1,4(SP)
+        MOV     R0,8.(SP)               ; f[i]
+        BEQ     70$
+        MOV     0(SP),10.(SP)           ; g cur
+        MOV     6(SP),12.(SP)           ; k = i + j
+        MOV     #PVAL,R4
+30$:
+        MOV     10.(SP),R2
+        MOVB    (R2)+,R1
+        MOV     R2,10.(SP)
+        TST     R1
+        BEQ     60$
+
+        MOV     8.(SP),R0
+        TST     R1
+        BPL     40$
+        NEG     R0
+40$:
+        MOV     12.(SP),R2
+        CMP     R2,#PVAL
+        BLO     50$
+        SUB     #PVAL,R2
+        MOV     R2,R1
+        ASL     R1
+        ADD     2(SP),R1
+        JSR     PC,NTQAD
+        INC     R2
+50$:
+        MOV     R2,R1
+        ASL     R1
+        ADD     2(SP),R1
+        JSR     PC,NTQAD
+60$:
+        INC     12.(SP)
+        SOB     R4,30$
+70$:
+        INC     6(SP)
+        BR      20$
+
+90$:
+        ADD     #14.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQAD -- Add one signed F_q value into one output coefficient.
+;
+;   R0 = signed value to add
+;   R1 = destination coefficient address
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQAD:
+        ADD     R0,(R1)
+        CMP     (R1),#QHAF
+        BLE     10$
+        SUB     #QVAL,(R1)
+        RETURN
+10$:
+        CMP     (R1),#-QHAF
+        BGE     20$
+        ADD     #QVAL,(R1)
+20$:
+        RETURN
+
+;----------------------------------------------------------------------
+; NTQRP -- Encap-only R_q multiply using packed small polynomial.
+;
+;   R0 = context
+;   R1 = f (761 words)
+;   R2 = packed g (191 bytes, two bits per coefficient as g+1)
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTQRP:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #16.,SP
+        MOV     R2,0(SP)                ; packed g base
+        MOV     R3,2(SP)                ; out base
+        MOV     R1,4(SP)                ; f cur
+        CLR     6(SP)                   ; i
+
+        MOV     R3,R1
+        MOV     #PVAL,R4
+10$:
+        CLR     (R1)+
+        SOB     R4,10$
+
+15$:
+        CMP     6(SP),#PVAL
+        BEQ     90$
+        MOV     4(SP),R1
+        MOV     (R1)+,R0
+        MOV     R1,4(SP)
+        MOV     R0,8.(SP)               ; f[i]
+        BEQ     55$
+        MOV     0(SP),10.(SP)           ; packed cursor
+        MOV     6(SP),12.(SP)           ; k = i + j
+        MOV     #190.,14.(SP)           ; full packed bytes
+20$:
+        MOV     10.(SP),R2
+        MOVB    (R2)+,R1
+        BIC     #177400,R1
+        MOV     R2,10.(SP)
+        MOV     #4.,R4
+25$:
+        MOV     R1,R2
+        BIC     #177774,R2
+        DEC     R2
+        BEQ     40$
+        MOV     8.(SP),R0
+        TST     R2
+        BPL     30$
+        NEG     R0
+30$:
+        MOV     12.(SP),R2
+        CMP     R2,#PVAL
+        BLO     35$
+        SUB     #PVAL,R2
+        MOV     R2,R5
+        ASL     R5
+        ADD     2(SP),R5
+        PUSH    <R1>
+        MOV     R5,R1
+        JSR     PC,NTQAD
+        POP     <R1>
+        INC     R2
+35$:
+        MOV     R2,R5
+        ASL     R5
+        ADD     2(SP),R5
+        PUSH    <R1>
+        MOV     R5,R1
+        JSR     PC,NTQAD
+        POP     <R1>
+40$:
+        ASR     R1
+        ASR     R1
+        INC     12.(SP)
+        SOB     R4,25$
+        DEC     14.(SP)
+        BNE     20$
+
+        MOV     10.(SP),R2
+        MOVB    (R2),R1
+        BIC     #177774,R1
+        DEC     R1
+        BEQ     55$
+        MOV     8.(SP),R0
+        TST     R1
+        BPL     45$
+        NEG     R0
+45$:
+        MOV     12.(SP),R2
+        CMP     R2,#PVAL
+        BLO     50$
+        SUB     #PVAL,R2
+        MOV     R2,R1
+        ASL     R1
+        ADD     2(SP),R1
+        JSR     PC,NTQAD
+        INC     R2
+50$:
+        MOV     R2,R1
+        ASL     R1
+        ADD     2(SP),R1
+        JSR     PC,NTQAD
+55$:
+        INC     6(SP)
+        BR      15$
+
+90$:
+        ADD     #16.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRENE -- Encap-only Encode_round.
+;
+;   R0 = output byte buffer (NTRRBZ)
+;   R1 = input polynomial (761 words)
+;   R4 = context (NTRECSZ)
+;
+; Converts the rounded coefficients to fixed base-1531 digits, then runs
+; the generic codec's pair-combine transform in place.  Since every digit
+; has the same modulus, only one scalar modulus is needed per level.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRENE:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #20.,SP
+        MOV     R0,0(SP)                ; output cursor
+        MOV     #PVAL,2(SP)             ; current length
+        MOV     #RMOD,4(SP)             ; current modulus
+        MOV     R4,R5
+
+        MOV     R5,R2
+        MOV     #PVAL,R3
+10$:
+        MOV     (R1)+,R0
+        ADD     #QHAF,R0
+        MOV     R1,-(SP)
+        MUL     #10923.,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        MOV     R2,-(SP)
+        MOV     #15.,R2
+12$:
+        ASR     R1
+        ROR     R0
+        SOB     R2,12$
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     R0,(R2)+
+        SOB     R3,10$
+
+14$:
+        CMP     2(SP),#1.
+        BEQ     36$
+
+        MOV     2(SP),R0
+        INC     R0
+        ASR     R0
+        MOV     R0,6(SP)                ; len2
+        MOV     2(SP),R0
+        ASR     R0
+        MOV     R0,8.(SP)               ; pairs
+
+        CLR     10.(SP)                 ; bytes emitted per pair
+        MOV     4(SP),R0
+        MUL     4(SP),R0
+16$:
+        TST     R0
+        BNE     18$
+        CMP     R1,#MAX2B
+        BLO     22$
+18$:
+        INC     10.(SP)
+        ADD     #255.,R1
+        ADC     R0
+        MOV     #8.,R2
+20$:
+        ASR     R0
+        ROR     R1
+        SOB     R2,20$
+        CMP     10.(SP),#8.
+        BLO     16$
+22$:
+        MOV     R1,12.(SP)              ; next modulus
+
+        MOV     R5,14.(SP)              ; source cursor
+        MOV     R5,16.(SP)              ; destination cursor
+24$:
+        TST     8.(SP)
+        BEQ     32$
+        MOV     14.(SP),R2
+        MOV     2(R2),R0
+        MUL     4(SP),R0
+        ADD     (R2),R1
+        ADC     R0
+
+        MOV     10.(SP),R3
+26$:
+        TST     R3
+        BEQ     30$
+        MOV     0(SP),R2
+        MOVB    R1,(R2)+
+        MOV     R2,0(SP)
+        MOV     #8.,R4
+28$:
+        ASR     R0
+        ROR     R1
+        SOB     R4,28$
+        DEC     R3
+        BR      26$
+30$:
+        MOV     16.(SP),R2
+        MOV     R1,(R2)+
+        MOV     R2,16.(SP)
+        ADD     #4.,14.(SP)
+        DEC     8.(SP)
+        BR      24$
+
+32$:
+        BIT     #1.,2(SP)
+        BEQ     34$
+        MOV     14.(SP),R1
+        MOV     16.(SP),R2
+        MOV     (R1),(R2)
+34$:
+        MOV     6(SP),2(SP)
+        MOV     12.(SP),4(SP)
+        BR      14$
+
+36$:
+        MOV     (R5),R1
+38$:
+        CMP     4(SP),#1.
+        BLOS    90$
+        MOV     0(SP),R2
+        MOVB    R1,(R2)+
+        MOV     R2,0(SP)
+        MOV     #8.,R2
+40$:
+        ASR     R1
+        SOB     R2,40$
+        MOV     4(SP),R0
+        ADD     #255.,R0
+        MOV     #8.,R2
+42$:
+        ASR     R0
+        SOB     R2,42$
+        MOV     R0,4(SP)
+        BR      38$
+
+90$:
+        ADD     #20.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTHBSW -- heartbeat status helper (enabled by NHBFG magic in context)
+;
+;   R0 = status code
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTHBSW:
+        RETURN
+
+        .END

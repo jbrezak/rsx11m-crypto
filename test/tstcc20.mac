@@ -1,0 +1,743 @@
+;======================================================================
+;  TSTCC20.MAC TSTCC20
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTCC20 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTCC20
+;  VERSION:  2.00
+;======================================================================
+
+        .TITLE  TSTCC20 - ChaCha20 test harness
+	.IDENT	/V02.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, CALL
+        .MCALL  RETURN, PUSH, POP, MOVL, ADDL, SUBL, TSTL
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+LBLB01: .ASCIZ  /A.1 #1 block/
+        .EVEN
+LBLB02: .ASCIZ  /A.1 #2 block/
+        .EVEN
+LBLB03: .ASCIZ  /A.1 #3 block/
+        .EVEN
+LBLB04: .ASCIZ  /A.1 #4 block/
+        .EVEN
+LBLB05: .ASCIZ  /A.1 #5 block/
+        .EVEN
+LBLB06: .ASCIZ  /RFC 8439 2.3.2 block/
+        .EVEN
+LBLE01: .ASCIZ  /A.2 #1 encrypt/
+        .EVEN
+LBLE02: .ASCIZ  /A.2 #2 encrypt/
+        .EVEN
+LBLE03: .ASCIZ  /A.2 #3 encrypt/
+        .EVEN
+LBLE04: .ASCIZ  /RFC 8439 2.4.2 encrypt/
+        .EVEN
+LBLS00: .ASCIZ  /RFC 8439 split 0+114/
+        .EVEN
+LBLS01: .ASCIZ  /RFC 8439 split 1+113/
+        .EVEN
+LBLS63: .ASCIZ  /RFC 8439 split 63+51/
+        .EVEN
+LBLS64: .ASCIZ  /RFC 8439 split 64+50/
+        .EVEN
+LBLS65: .ASCIZ  /RFC 8439 split 65+49/
+        .EVEN
+LBLS13: .ASCIZ  /RFC 8439 split 1+63+50/
+        .EVEN
+LBLINP: .ASCIZ  /RFC 8439 in-place encrypt/
+        .EVEN
+LBLCRY: .ASCIZ  /counter carry 0000FFFF to 00010000/
+        .EVEN
+LBLRST: .ASCIZ  /counter reset discards buffered stream/
+        .EVEN
+LBLX01: .ASCIZ  /CH20XR one-shot vs CH20CR reference/
+        .EVEN
+LBLX02: .ASCIZ  /CH20XR block-aligned split 64+50/
+        .EVEN
+
+EXB001: .ASCII /76B8E0ADA0F13D90405D6AE55386BD28BDD219B8A08DED1AA836EFCC8B770DC7/
+        .ASCIZ /DA41597C5157488D7724E03FB8D84A376A43B8F41518A11CC387B669B2EE6586/
+        .EVEN
+EXB002: .ASCII /9F07E7BE5551387A98BA977C732D080DCB0F29A048E3656912C6533E32EE7AED/
+        .ASCIZ /29B721769CE64E43D57133B074D839D531ED1F28510AFB45ACE10A1F4B794D6F/
+        .EVEN
+EXB003: .ASCII /3AEB5224ECF849929B9D828DB1CED4DD832025E8018B8160B82284F3C949AA5A/
+        .ASCIZ /8ECA00BBB4A73BDAD192B5C42F73F2FD4E273644C8B36125A64ADDEB006C13A0/
+        .EVEN
+EXB004: .ASCII /72D54DFBF12EC44B362692DF94137F328FEA8DA73990265EC1BBBEA1AE9AF0CA/
+        .ASCIZ /13B25AA26CB4A648CB9B9D1BE65B2C0924A66C54D545EC1B7374F4872E99F096/
+        .EVEN
+EXB005: .ASCII /C2C64D378CD536374AE204B9EF933FCD1A8B2288B3DFA49672AB765B54EE27C7/
+        .ASCIZ /8A970E0E955C14F3A88E741B97C286F75F8FC299E8148362FA198A39531BED6D/
+        .EVEN
+
+EXE002: .ASCII /A3FBF07DF3FA2FDE4F376CA23E82737041605D9F4F4F57BD8CFF2C1D4B7955EC/
+        .ASCII /2A97948BD3722915C8F3D337F7D370050E9E96D647B7C39F56E031CA5EB6250D/
+        .ASCII /4042E02785ECECFA4B4BB5E8EAD0440E20B6E8DB09D881A7C6132F420E527950/
+        .ASCII /42BDFA7773D8A9051447B3291CE1411C680465552AA6C405B7764D5E87BEA85A/
+        .ASCII /D00F8449ED8F72D0D662AB052691CA66424BC86D2DF80EA41F43ABF937D3259D/
+        .ASCII /C4B2D0DFB48A6C9139DDD7F76966E928E635553BA76C5C879D7B35D49EB2E62B/
+        .ASCII /0871CDAC638939E25E8A1E0EF9D5280FA8CA328B351C3C765989CBCF3DAA8B6C/
+        .ASCII /CC3AAF9F3979C92B3720FC88DC95ED84A1BE059C6499B9FDA236E7E818B04B0B/
+        .ASCII /C39C1E876B193BFE5569753F88128CC08AAA9B63D1A16F80EF2554D7189C411F/
+        .ASCII /5869CA52C5B83FA36FF216B9C1D30062BEBCFD2DC5BCE0911934FDA79A86F6E6/
+        .ASCII /98CED759C3FF9B6477338F3DA4F9CD8514EA9982CCAFB341B2384DD902F3D1AB/
+        .ASCIZ /7AC61DD29C6F21BA5B862F3730E37CFDC4FD806C22F221/
+        .EVEN
+EXE003: .ASCII /62E6347F95ED87A45FFAE7426F27A1DF5FB69110044C0D73118EFFA95B01E5CF/
+        .ASCII /166D3DF2D721CAF9B21E5FB14C616871FD84C54F9D65B283196C7FE4F60553EB/
+        .ASCII /F39C6402C42234E32A356B3E764312A61A5532055716EAD6962568F87D3F3F77/
+        .ASCIZ /04C6A8D1BCD1BF4D50D6154B6DA731B187B58DFD728AFA36757A797AC188D1/
+        .EVEN
+
+EXB006: .ASCII /10F1E7E4D13B5915500FDD1FA32071C4C7D1F4C733C068030422AA9AC3D46C4E/
+        .ASCIZ /D2826446079FAA0914C2D705D98B02A2B5129CD1DE164EB9CBD083E8A2503C4E/
+        .EVEN
+EXE004: .ASCII /6E2E359A2568F98041BA0728DD0D6981E97E7AEC1D4360C20A27AFCCFD9FAE0B/
+        .ASCII /F91B65C5524733AB8F593DABCD62B3571639D624E65152AB8F530C359F0861D8/
+        .ASCII /07CA0DBF500D6A6156A38E088A22B65E52BC514D16CCF806818CE91AB7793736/
+        .ASCIZ /5AF90BBF74A35BE6B40B8EEDF2785E42874D/
+        .EVEN
+
+KEY00:  .BLKB   32.
+        .EVEN
+KEY01:  .BLKB   31.
+        .BYTE   ^X01
+        .EVEN
+KEYFF:  .BYTE   ^X00,^X0FF
+        .BLKB   30.
+        .EVEN
+KEYA03: .BYTE   ^X1C,^X92,^X40,^X0A5,^X0EB,^X55,^X0D3,^X8A,^X0F3,^X33,^X88,^X86,^X04,^X0F6,^X0B5,^X0F0
+        .BYTE   ^X47,^X39,^X17,^X0C1,^X40,^X2B,^X80,^X09,^X9D,^X0CA,^X5C,^X0BC,^X20,^X70,^X75,^X0C0
+        .EVEN
+KEYCC:  .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07,^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17,^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .EVEN
+
+NON00:  .BLKB   12.
+        .EVEN
+NON02:  .BLKB   11.
+        .BYTE   ^X02
+        .EVEN
+NONC1:  .BYTE   ^X00,^X00,^X00,^X09,^X00,^X00,^X00,^X4A,^X00,^X00,^X00,^X00
+        .EVEN
+NONC2:  .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X4A,^X00,^X00,^X00,^X00
+        .EVEN
+
+PTZ64:  .BLKB   64.
+PL0LN   = 64.
+PL0HX   = PL0LN*2
+        .EVEN
+
+PLT02:  .BYTE   ^X41,^X6E,^X79,^X20,^X73,^X75,^X62,^X6D
+        .BYTE   ^X69,^X73,^X73,^X69,^X6F,^X6E,^X20,^X74
+        .BYTE   ^X6F,^X20,^X74,^X68,^X65,^X20,^X49,^X45
+        .BYTE   ^X54,^X46,^X20,^X69,^X6E,^X74,^X65,^X6E
+        .BYTE   ^X64,^X65,^X64,^X20,^X62,^X79,^X20,^X74
+        .BYTE   ^X68,^X65,^X20,^X43,^X6F,^X6E,^X74,^X72
+        .BYTE   ^X69,^X62,^X75,^X74,^X6F,^X72,^X20,^X66
+        .BYTE   ^X6F,^X72,^X20,^X70,^X75,^X62,^X6C,^X69
+        .BYTE   ^X63,^X61,^X74,^X69,^X6F,^X6E,^X20,^X61
+        .BYTE   ^X73,^X20,^X61,^X6C,^X6C,^X20,^X6F,^X72
+        .BYTE   ^X20,^X70,^X61,^X72,^X74,^X20,^X6F,^X66
+        .BYTE   ^X20,^X61,^X6E,^X20,^X49,^X45,^X54,^X46
+        .BYTE   ^X20,^X49,^X6E,^X74,^X65,^X72,^X6E,^X65
+        .BYTE   ^X74,^X2D,^X44,^X72,^X61,^X66,^X74,^X20
+        .BYTE   ^X6F,^X72,^X20,^X52,^X46,^X43,^X20,^X61
+        .BYTE   ^X6E,^X64,^X20,^X61,^X6E,^X79,^X20,^X73
+        .BYTE   ^X74,^X61,^X74,^X65,^X6D,^X65,^X6E,^X74
+        .BYTE   ^X20,^X6D,^X61,^X64,^X65,^X20,^X77,^X69
+        .BYTE   ^X74,^X68,^X69,^X6E,^X20,^X74,^X68,^X65
+        .BYTE   ^X20,^X63,^X6F,^X6E,^X74,^X65,^X78,^X74
+        .BYTE   ^X20,^X6F,^X66,^X20,^X61,^X6E,^X20,^X49
+        .BYTE   ^X45,^X54,^X46,^X20,^X61,^X63,^X74,^X69
+        .BYTE   ^X76,^X69,^X74,^X79,^X20,^X69,^X73,^X20
+        .BYTE   ^X63,^X6F,^X6E,^X73,^X69,^X64,^X65,^X72
+        .BYTE   ^X65,^X64,^X20,^X61,^X6E,^X20,^X22,^X49
+        .BYTE   ^X45,^X54,^X46,^X20,^X43,^X6F,^X6E,^X74
+        .BYTE   ^X72,^X69,^X62,^X75,^X74,^X69,^X6F,^X6E
+        .BYTE   ^X22,^X2E,^X20,^X53,^X75,^X63,^X68,^X20
+        .BYTE   ^X73,^X74,^X61,^X74,^X65,^X6D,^X65,^X6E
+        .BYTE   ^X74,^X73,^X20,^X69,^X6E,^X63,^X6C,^X75
+        .BYTE   ^X64,^X65,^X20,^X6F,^X72,^X61,^X6C,^X20
+        .BYTE   ^X73,^X74,^X61,^X74,^X65,^X6D,^X65,^X6E
+        .BYTE   ^X74,^X73,^X20,^X69,^X6E,^X20,^X49,^X45
+        .BYTE   ^X54,^X46,^X20,^X73,^X65,^X73,^X73,^X69
+        .BYTE   ^X6F,^X6E,^X73,^X2C,^X20,^X61,^X73,^X20
+        .BYTE   ^X77,^X65,^X6C,^X6C,^X20,^X61,^X73,^X20
+        .BYTE   ^X77,^X72,^X69,^X74,^X74,^X65,^X6E,^X20
+        .BYTE   ^X61,^X6E,^X64,^X20,^X65,^X6C,^X65,^X63
+        .BYTE   ^X74,^X72,^X6F,^X6E,^X69,^X63,^X20,^X63
+        .BYTE   ^X6F,^X6D,^X6D,^X75,^X6E,^X69,^X63,^X61
+        .BYTE   ^X74,^X69,^X6F,^X6E,^X73,^X20,^X6D,^X61
+        .BYTE   ^X64,^X65,^X20,^X61,^X74,^X20,^X61,^X6E
+        .BYTE   ^X79,^X20,^X74,^X69,^X6D,^X65,^X20,^X6F
+        .BYTE   ^X72,^X20,^X70,^X6C,^X61,^X63,^X65,^X2C
+        .BYTE   ^X20,^X77,^X68,^X69,^X63,^X68,^X20,^X61
+        .BYTE   ^X72,^X65,^X20,^X61,^X64,^X64,^X72,^X65
+        .BYTE   ^X73,^X73,^X65,^X64,^X20,^X74,^X6F
+PL2LN   = . - PLT02
+PL2HX   = PL2LN*2
+        .EVEN
+
+PLT03:  .BYTE   ^X27,^X54,^X77,^X61,^X73,^X20,^X62,^X72
+        .BYTE   ^X69,^X6C,^X6C,^X69,^X67,^X2C,^X20,^X61
+        .BYTE   ^X6E,^X64,^X20,^X74,^X68,^X65,^X20,^X73
+        .BYTE   ^X6C,^X69,^X74,^X68,^X79,^X20,^X74,^X6F
+        .BYTE   ^X76,^X65,^X73,^X0A,^X44,^X69,^X64,^X20
+        .BYTE   ^X67,^X79,^X72,^X65,^X20,^X61,^X6E,^X64
+        .BYTE   ^X20,^X67,^X69,^X6D,^X62,^X6C,^X65,^X20
+        .BYTE   ^X69,^X6E,^X20,^X74,^X68,^X65,^X20,^X77
+        .BYTE   ^X61,^X62,^X65,^X3A,^X0A,^X41,^X6C,^X6C
+        .BYTE   ^X20,^X6D,^X69,^X6D,^X73,^X79,^X20,^X77
+        .BYTE   ^X65,^X72,^X65,^X20,^X74,^X68,^X65,^X20
+        .BYTE   ^X62,^X6F,^X72,^X6F,^X67,^X6F,^X76,^X65
+        .BYTE   ^X73,^X2C,^X0A,^X41,^X6E,^X64,^X20,^X74
+        .BYTE   ^X68,^X65,^X20,^X6D,^X6F,^X6D,^X65,^X20
+        .BYTE   ^X72,^X61,^X74,^X68,^X73,^X20,^X6F,^X75
+        .BYTE   ^X74,^X67,^X72,^X61,^X62,^X65,^X2E
+PL3LN   = . - PLT03
+PL3HX   = PL3LN*2
+        .EVEN
+
+PLTXT1: .ASCIZ  /Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it./
+PLTLN1  = 114.
+PL1HX   = PLTLN1*2
+        .EVEN
+
+        .PSECT  DATA,D,RW
+CTXCC:  .BLKB   CH20CSZ
+BLKOUT: .BLKB   64.
+BLKREF: .BLKB   64.
+ENCOUT: .BLKB   PL2LN
+        .EVEN
+INPOUT: .BLKB   PLTLN1
+        .EVEN
+HXBLK:  .BLKB   129.
+        .EVEN
+HXREF:  .BLKB   129.
+        .EVEN
+HXENC:  .BLKB   PL2HX+1
+        .EVEN
+RNGCTX: .BLKB   RNGCSZ
+        .EVEN
+RNDIN:  .BLKB   4096.
+RNDOUT: .BLKB   4096.
+        .EVEN
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TPSV:   .BLKW   1
+DLTTK:  .BLKW   2
+RATEK:  .BLKW   1
+CNT4K:  .BLKW   1
+STTIK:  .BLKW   2
+ENTIK:  .BLKW   2
+TIKDN:  .BLKW   1                ; Non-zero when G.TICT counts down
+DBGST:  .BLKW   4                ; GTIM start snapshot (hr,min,sec,tick)
+DBGEND: .BLKW   4                ; GTIM end snapshot
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+.MACRO TBLK LAB, KEY, NON, CNT, EXP
+        MOV     #KEY,R0
+        MOV     #NON,R1
+        MOV     #CNT,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #CTXCC,R4
+        MOV     #BLKOUT,R5
+        JSR     PC,CH20BL
+
+        MOV     #BLKOUT,R0
+        MOV     #HXBLK,R1
+        MOV     #128.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXP,R1
+        MOV     #HXBLK,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.MACRO TENC LAB, KEY, NON, CNT, PTX, PTL, HEXD, EXP
+        MOV     #KEY,R0
+        MOV     #NON,R1
+        MOV     #CNT,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #PTX,R0
+        MOV     #ENCOUT,R1
+        MOV     #PTL,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #ENCOUT,R0
+        MOV     #HXENC,R1
+        MOV     #HEXD,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXP,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.MACRO TSPLIT LAB, SPL
+        MOV     #KEYCC,R0
+        MOV     #NONC2,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #PLTXT1,R0
+        MOV     #ENCOUT,R1
+        MOV     #SPL,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #PLTXT1+SPL,R0
+        MOV     #ENCOUT+SPL,R1
+        MOV     #PLTLN1-SPL,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #ENCOUT,R0
+        MOV     #HXENC,R1
+        MOV     #PL1HX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXE004,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.MACRO TSPL3 LAB, SPL1, SPL2
+        MOV     #KEYCC,R0
+        MOV     #NONC2,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #PLTXT1,R0
+        MOV     #ENCOUT,R1
+        MOV     #SPL1,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #PLTXT1+SPL1,R0
+        MOV     #ENCOUT+SPL1,R1
+        MOV     #SPL2,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #PLTXT1+SPL1+SPL2,R0
+        MOV     #ENCOUT+SPL1+SPL2,R1
+        MOV     #PLTLN1-SPL1-SPL2,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #ENCOUT,R0
+        MOV     #HXENC,R1
+        MOV     #PL1HX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXE004,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+.ENDM
+
+; CH20XR one-shot call must match the CH20CR reference vector exactly --
+; CH20XR's own contract makes no exception for a single call of any length.
+.MACRO TXONE LAB
+        MOV     #KEYCC,R0
+        MOV     #NONC2,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #PLTXT1,R0
+        MOV     #ENCOUT,R1
+        MOV     #PLTLN1,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20XR
+
+        MOV     #ENCOUT,R0
+        MOV     #HXENC,R1
+        MOV     #PL1HX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXE004,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+.ENDM
+
+; CH20XR split at 64+50 -- the *only* split shape CH20XR's contract
+; guarantees (every non-final call an exact multiple of 64 bytes).
+; Unlike TSPLIT/TSPL3 above, this is NOT exercised at 63/65 -- CH20XR is
+; documented to desynchronize at a non-block-aligned split, so asserting
+; a match there would be asserting the wrong thing.
+.MACRO TXSPL LAB
+        MOV     #KEYCC,R0
+        MOV     #NONC2,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #PLTXT1,R0
+        MOV     #ENCOUT,R1
+        MOV     #64.,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20XR
+
+        MOV     #PLTXT1+64.,R0
+        MOV     #ENCOUT+64.,R1
+        MOV     #PLTLN1-64.,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20XR
+
+        MOV     #ENCOUT,R0
+        MOV     #HXENC,R1
+        MOV     #PL1HX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXE004,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+.ENDM
+
+        .ENABL  LSB
+TSTCC20::
+        ; A.1 block test vectors
+        TBLK    LBLB01,KEY00,NON00,0.,EXB001
+        TBLK    LBLB02,KEY00,NON00,1.,EXB002
+        TBLK    LBLB03,KEY01,NON00,1.,EXB003
+        TBLK    LBLB04,KEYFF,NON00,2.,EXB004
+        TBLK    LBLB05,KEY00,NON02,0.,EXB005
+
+        ; A.2 encryption test vectors
+        TENC    LBLE01,KEY00,NON00,0.,PTZ64,PL0LN,PL0HX,EXB001
+        TENC    LBLE02,KEY01,NON02,1.,PLT02,PL2LN,PL2HX,EXE002
+        TENC    LBLE03,KEYA03,NON02,42.,PLT03,PL3LN,PL3HX,EXE003
+
+        ; RFC 8439 examples (additional)
+        TBLK    LBLB06,KEYCC,NONC1,1.,EXB006
+        TENC    LBLE04,KEYCC,NONC2,1.,PLTXT1,PLTLN1,PL1HX,EXE004
+
+        ; Streaming calls around the 64-byte keystream boundary.
+        TSPLIT  LBLS00,0.
+        TSPLIT  LBLS01,1.
+        TSPLIT  LBLS63,63.
+        TSPLIT  LBLS64,64.
+        TSPLIT  LBLS65,65.
+        TSPL3   LBLS13,1.,63.
+
+        ; CH20XR: block-aligned-only smaller-context variant (CH20SC=48
+        ; vs CH20CR's CH20CSZ=112). One-shot must match; a 64+50 split
+        ; (every non-final call an exact multiple of 64) must also match.
+        TXONE   LBLX01
+        TXSPL   LBLX02
+
+        ; In-place operation exercises the aligned word path and tail byte.
+        MOV     #PLTXT1,R0
+        MOV     #INPOUT,R1
+        MOV     #PLTLN1,R2
+10$:    MOVB    (R0)+,(R1)+
+        SOB     R2,10$
+
+        MOV     #KEYCC,R0
+        MOV     #NONC2,R1
+        MOV     #1.,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        MOV     #INPOUT,R0
+        MOV     R0,R1
+        MOV     #PLTLN1,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+
+        MOV     #INPOUT,R0
+        MOV     #HXENC,R1
+        MOV     #PL1HX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LBLINP,R0
+        MOV     #EXE004,R1
+        MOV     #HXENC,R2
+        JSR     PC,VERIFY
+
+        ; Carry the 16-bit low half of the 32-bit block counter.
+        MOV     #KEY00,R0
+        MOV     #NON00,R1
+        MOV     #177777,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+        MOV     #CTXCC,R4
+        MOV     #BLKREF,R5
+        JSR     PC,CH20BL
+        MOV     #CTXCC,R4
+        MOV     #BLKOUT,R5
+        JSR     PC,CH20BL
+
+        MOV     #KEY00,R0
+        MOV     #NON00,R1
+        CLR     R2
+        MOV     #1,R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+        MOV     #CTXCC,R4
+        MOV     #BLKREF,R5
+        JSR     PC,CH20BL
+
+        MOV     #BLKOUT,R0
+        MOV     #HXBLK,R1
+        MOV     #128.,R2
+        JSR     PC,HEXENC
+        MOV     #BLKREF,R0
+        MOV     #HXREF,R1
+        MOV     #128.,R2
+        JSR     PC,HEXENC
+        MOV     #LBLCRY,R0
+        MOV     #HXREF,R1
+        MOV     #HXBLK,R2
+        JSR     PC,VERIFY
+
+        ; CH20CT must discard a partially consumed keystream block.
+        MOV     #KEY00,R0
+        MOV     #NON00,R1
+        CLR     R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+        MOV     #PTZ64,R0
+        MOV     #ENCOUT,R1
+        MOV     #1,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+        MOV     #1,R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CT
+        MOV     #PTZ64,R0
+        MOV     #ENCOUT,R1
+        MOV     #64.,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+        MOV     #ENCOUT,R0
+        MOV     #HXBLK,R1
+        MOV     #128.,R2
+        JSR     PC,HEXENC
+        MOV     #LBLRST,R0
+        MOV     #EXB002,R1
+        MOV     #HXBLK,R2
+        JSR     PC,VERIFY
+
+        ; 4KB perf sample (1-second burst rate)
+        MOV     #RNGCTX,R0
+        MOV     #RNDIN,R1
+        MOV     #4096.,R2
+        MOV     #4,R3                   ; use lun 4 for RN0:
+        MOV     #4,R4                   ; efn
+        JSR     PC,RNGET
+
+        MOV     #KEY00,R0
+        MOV     #NON00,R1
+        CLR     R2
+        CLR     R3
+        MOV     #CTXCC,R4
+        JSR     PC,CH20IN
+
+        CLR     TIKDN
+        MOV     #4,R2
+20$:    DIR$    #GTIMB
+        DIR$    #GTIME
+        MOV     #TMSTA,R0
+        MOV     #TMEND,R1
+        MOV     G.TISC(R1),R3
+        CMP     G.TISC(R0),R3
+        BNE     30$
+        MOV     G.TICT(R1),R3
+        CMP     G.TICT(R0),R3
+        BGE     30$
+        MOV     #1,TIKDN
+        BR      40$
+30$:
+        DEC     R2
+        BGT     20$
+40$:
+
+        DIR$    #GTIMB
+        MOV     #TMSTA,R0
+        MOV     G.TICP(R0),R5
+        MOV     R5,TPSV
+        CLR     CNT4K
+
+50$:    MOV     #RNDIN,R0
+        MOV     #RNDOUT,R1
+        MOV     #4096.,R2
+        MOV     #CTXCC,R4
+        JSR     PC,CH20CR
+        INC     CNT4K
+
+        DIR$    #GTIME
+
+        ; delta ticks via GTIM$ totals
+        MOV     #TMSTA,R0
+        MOV     G.TIHR(R0),DBGST
+        MOV     G.TIMI(R0),DBGST+2
+        MOV     G.TISC(R0),DBGST+4
+        MOV     G.TICT(R0),DBGST+6
+        MOV     #TMEND,R1
+        MOV     G.TIHR(R1),DBGEND
+        MOV     G.TIMI(R1),DBGEND+2
+        MOV     G.TISC(R1),DBGEND+4
+        MOV     G.TICT(R1),DBGEND+6
+        MOV     #TMSTA,R0
+        JSR     PC,CVTTK
+        MOVL    R0,STTIK
+
+        MOV     #TMEND,R0
+        JSR     PC,CVTTK
+        MOVL    R0,DLTTK
+        MOVL    R0,ENTIK
+
+        MOV     #TMEND,R0
+        MOV     G.TICP(R0),R5
+        MOV     R5,TPSV
+
+        SUBL    STTIK,DLTTK
+        TSTL    DLTTK
+        BNE     60$
+        MOV     #1,DLTTK
+        CLR     DLTTK+2
+60$:
+        MOV     DLTTK+2,R1
+        BNE     70$
+        MOV     DLTTK,R0
+        CMP     R0,TPSV
+        BHIS    70$
+        BR      50$
+
+70$:
+
+        MOV     CNT4K,R2
+        ASL     R2
+        ASL     R2
+        MOV     TPSV,R5
+        MUL     R5,R2
+        MOV     DLTTK,R0
+        DIV     R0,R2
+        MOV     R2,RATEK
+
+        MOV     DLTTK,R0
+        MOV     TPSV,R1
+        MOV     CNT4K,R2
+        .MSG    <"INFO: 4KB CH20CR ticks=%D tps=%D loops=%D">,<R0,R1,R2>
+        MOV     CNT4K,R0
+        .MSG    <"INFO: loops raw=%D">,R0
+        MOV     STTIK,R0
+        MOV     STTIK+2,R1
+        .MSG    <"INFO: start ticks=%O.%O">,<R1,R0>
+        MOV     ENTIK,R0
+        MOV     ENTIK+2,R1
+        .MSG    <"INFO: end ticks=%O.%O">,<R1,R0>
+        MOV     DBGST,R0
+        MOV     DBGST+2,R1
+        MOV     DBGST+4,R2
+        MOV     DBGST+6,R3
+        .MSG    <"INFO: GTIM start=%O:%O:%O.%O">,<R0,R1,R2,R3>
+        MOV     DBGEND,R0
+        MOV     DBGEND+2,R1
+        MOV     DBGEND+4,R2
+        MOV     DBGEND+6,R3
+        .MSG    <"INFO: GTIM end=%O:%O:%O.%O">,<R0,R1,R2,R3>
+        MOV     RATEK,R0
+        .MSG    <"INFO: rate=%D KB/s">,R0
+
+        EXIT$S
+
+;-
+; CVTTK - Convert GTIM$ buffer to total ticks
+;  In : R0 = buffer address
+; Out: R1:R0 = total ticks
+; Mod: R2-R4
+;--
+        .ENABL  LSB
+CVTTK:
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+
+        MOV     R0,R4
+        MOV     G.TICP(R4),R5
+
+        MOV     G.TIHR(R4),R2
+        MOV     #3600.,R3
+        MUL     R3,R2
+        MOV     R2,R0
+        MOV     R3,R1
+
+        MOV     G.TIMI(R4),R2
+        MOV     #60.,R3
+        MUL     R3,R2
+        ADD     R2,R0
+        ADC     R1
+        ADD     R3,R1
+
+        MOV     G.TISC(R4),R2
+        ADD     R2,R0
+        ADC     R1
+
+        MOV     R1,R2
+        MOV     R0,R3
+        MOV     R5,R0
+        CALL    $DMUL
+        MOV     R0,R2
+        MOV     R1,R0
+        MOV     R2,R1
+
+        MOV     G.TICT(R4),R2
+        TST     TIKDN
+        BEQ     10$
+        MOV     R5,R3
+        SUB     R2,R3
+        MOV     R3,R2
+10$:    ADD     R2,R0
+        ADC     R1
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        RETURN
+
+        .DSABL  LSB
+        .END TSTCC20

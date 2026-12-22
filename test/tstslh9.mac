@@ -1,0 +1,2119 @@
+;======================================================================
+;  TSTSLH9.MAC TSTSLH9
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  SLH-DSA top-level deterministic keygen/sign/verify KAT coverage.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTSLH9
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTSLH9 - SLH-DSA top-level KAT
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+	        .LIBRARY /LB:[1,1]BQTMAC/
+	        .MCALL  .MSG, EXIT$S, RETURN, GTIM$S
+
+; Shared SLH context layout (matches SLHDSA/SLHXMS/SLHFOR)
+SLPUB   = 0.
+SLSKD   = SLPUB+SLHN
+SLSHA   = SLSKD+SLHN
+SLTMP   = SLSHA+SH2CSZ
+SLOUT   = SLTMP+SH2CSZ
+SLLEN   = SLOUT+32.
+SLADR   = SLLEN+36.
+SLBUF   = SLADR+SLHADZ
+SLWSTP  = SLBUF+64.
+SLWSTR  = SLWSTP+2.
+SXXPK   = SLWSTR+2.
+SXCUR   = SXXPK+SLHWBZ
+SXSTK   = SXCUR+32.
+SXLEA   = SXSTK+SLHXAZ
+SXPKA   = SXLEA+SLHADZ
+SXTAD   = SXPKA+SLHADZ
+SXSIG   = SXTAD+SLHADZ
+SXROP   = SXSIG+2.
+SXMSG   = SXROP+2.
+SXSIX   = SXMSG+2.
+SXBAS   = SXSIX+2.
+SXREM   = SXBAS+2.
+SXOUT   = SXREM+2.
+SXMIN   = SXOUT+2.
+SFPSHA  = SXXPK
+SFSTK   = SXMIN
+SFSHG   = SFSTK+112.
+SFIAD   = SFSHG+8.
+SFOAD   = SFIAD+SLHADZ
+SFISIG  = SFOAD+SLHADZ
+SFIPKR  = SFISIG+2.
+SFIMSG  = SFIPKR+2.
+SFIADR  = SFIMSG+2.
+SFITIX  = SFIADR+2.
+SFIDX   = SFITIX+2.
+SFMAX   = SFIDX+2.
+SDDGS   = SFMAX
+SDRIN   = SDDGS+34.
+SDROT   = SDRIN+SLHN
+SDMSGP  = SDROT+SLHN
+SDMSGL  = SDMSGP+2.
+SDSIGP  = SDMSGL+2.
+SDSKP   = SDSIGP+2.
+SDPKP   = SDSKP+2.
+SDLYR   = SDPKP+2.
+SDIDX   = SDLYR+2.
+
+        .PSECT  SLH9DT,RO,D
+
+        .INCLUDE /slh5vec.inc/
+
+OKS01:  .ASCIZ  /SLH KAT0 KEYGEN PK: PASS/
+FLS01:  .ASCIZ  /SLH KAT0 KEYGEN PK: FAIL/
+OKS02:  .ASCIZ  /SLH KAT0 KEYGEN SK: PASS/
+FLS02:  .ASCIZ  /SLH KAT0 KEYGEN SK: FAIL/
+OKS03:  .ASCIZ  /SLH KAT0 SIGN HASH: PASS/
+FLS03:  .ASCIZ  /SLH KAT0 SIGN HASH: FAIL/
+OKS04:  .ASCIZ  /SLH KAT0 VERIFY: PASS/
+FLS04:  .ASCIZ  /SLH KAT0 VERIFY: FAIL/
+OKS05:  .ASCIZ  /SLH KAT1 KEYGEN PK: PASS/
+FLS05:  .ASCIZ  /SLH KAT1 KEYGEN PK: FAIL/
+OKS06:  .ASCIZ  /SLH KAT1 KEYGEN SK: PASS/
+FLS06:  .ASCIZ  /SLH KAT1 KEYGEN SK: FAIL/
+OKS07:  .ASCIZ  /SLH KAT1 SIGN HASH: PASS/
+FLS07:  .ASCIZ  /SLH KAT1 SIGN HASH: FAIL/
+OKS08:  .ASCIZ  /SLH KAT1 VERIFY: PASS/
+FLS08:  .ASCIZ  /SLH KAT1 VERIFY: FAIL/
+DBGLF0: .ASCIZ  /SLH TOP LEAF0/
+INFSGN: .ASCIZ  /INFO: SLH FORS SIGN/
+INFSGD: .ASCIZ  /INFO: SLH FORS DONE/
+INFHTS: .ASCIZ  /INFO: SLH HT SIGN LAYER/
+INFHTD: .ASCIZ  /INFO: SLH HT SIGN DONE/
+INFVRF: .ASCIZ  /INFO: SLH FORS VERIFY/
+INFHTV: .ASCIZ  /INFO: SLH HT VERIFY LAYER/
+INFIX0: .ASCIZ  /INFO: SLH IDX 0/
+INFIX1: .ASCIZ  /INFO: SLH IDX 1/
+INFIX2: .ASCIZ  /INFO: SLH IDX 2/
+INFIX3: .ASCIZ  /INFO: SLH IDX 3/
+INFIX4: .ASCIZ  /INFO: SLH IDX 4/
+INFIX5: .ASCIZ  /INFO: SLH IDX 5/
+INFIX6: .ASCIZ  /INFO: SLH IDX 6/
+INFIX7: .ASCIZ  /INFO: SLH IDX 7/
+FLC01:  .ASCIZ  /SLH KAT CANARY CTX LO: FAIL/
+FLC02:  .ASCIZ  /SLH KAT CANARY CTX HI: FAIL/
+FLC03:  .ASCIZ  /SLH KAT CANARY SIG LO: FAIL/
+FLC04:  .ASCIZ  /SLH KAT CANARY SIG HI: FAIL/
+INFHIN: .ASCIZ  /INFO: FAIL AFTER SLHINI/
+INFPRM: .ASCIZ  /INFO: FAIL AFTER SLDPRM/
+INFHMS: .ASCIZ  /INFO: FAIL AFTER SLDHMS/
+INFPRR: .ASCIZ  /INFO: FAIL PRF_MSG R/
+INFMHG: .ASCIZ  /INFO: FAIL H_MSG DIGEST/
+INFTRE: .ASCIZ  /INFO: FAIL H_MSG TREE/
+INFIDX: .ASCIZ  /INFO: FAIL H_MSG IDX/
+INFTRI: .ASCIZ  /INFO: FAIL H_MSG TREE+IDX/
+INFMG2: .ASCIZ  /INFO: FAIL MGF1 BLOCK1/
+INFMGC: .ASCIZ  /INFO: FAIL MGF1 COUNT/
+INFM32: .ASCIZ  /INFO: MGF1 PTR +32/
+INFM34: .ASCIZ  /INFO: MGF1 PTR +34/
+INFFSG: .ASCIZ  /INFO: FAIL AFTER SLFSGN/
+INFPRE: .ASCIZ  /INFO: FAIL BEFORE SLHINI/
+INFCAN: .ASCIZ  /INFO: FAIL AFTER INICAN/
+INFSKP: .ASCIZ  /INFO: FAIL AFTER SDSKP/
+INFMSG: .ASCIZ  /INFO: FAIL AFTER SDMSGP/
+INFMSL: .ASCIZ  /INFO: FAIL AFTER SDMSGL/
+INFSIG: .ASCIZ  /INFO: FAIL AFTER SDSIGP/
+INFCKI: .ASCIZ  /INFO: CHKCAN FALSE POSITIVE/
+INFCII: .ASCIZ  /INFO: INICAN BAD FILL/
+INFFOV: .ASCIZ  /INFO: FORS SLOT OVERRUN/
+INFXOV: .ASCIZ  /INFO: XMSS SLOT OVERRUN/
+INFSPC: .ASCIZ  /INFO: SDSIGP CLOBBERED/
+INFR5C: .ASCIZ  /INFO: R5 CLOBBERED/
+INFHTP: .ASCIZ  /INFO: FAIL HT TREE PRESERVE/
+INFHIP: .ASCIZ  /INFO: FAIL HT IDX PRESERVE/
+INFHTR: .ASCIZ  /INFO: FAIL HT ROOT ORACLE/
+INFFRT: .ASCIZ  /INFO: FAIL FORS ROOT/
+INFCL0: .ASCIZ  /INFO: FAIL L0 CHAIN LENGTHS/
+INFTP0: .ASCIZ  /INFO: FAIL POST-FORS TREE/
+INFST0: .ASCIZ  /INFO: FAIL L0 HT TREE SRC/
+INFDI0: .ASCIZ  /INFO: FAIL L0 DBGADR TREE/
+INFAI0: .ASCIZ  /INFO: FAIL L0 SFIAD TREE/
+INFAD0: .ASCIZ  /INFO: FAIL L0 PRF ADRS/
+INFAD1: .ASCIZ  /INFO: FAIL L1 PRF ADRS/
+INFPF0: .ASCIZ  /INFO: FAIL L0 PRF CHAIN0/
+INFPF1: .ASCIZ  /INFO: FAIL L1 PRF CHAIN0/
+INFWC0: .ASCIZ  /INFO: FAIL L0 WOTS CHAIN0/
+INFWC1: .ASCIZ  /INFO: FAIL L0 WOTS CHAIN1/
+INFWL1: .ASCIZ  /INFO: FAIL L1 WOTS CHAIN0/
+INFWT0: .ASCIZ  /INFO: FAIL L0 WOTS SHA/
+INFAU0: .ASCIZ  /INFO: FAIL L0 AUTH/
+INFVFR: .ASCIZ  /INFO: FAIL VFY FORS ROOT/
+INFVHR: .ASCIZ  /INFO: FAIL VFY HT ROOT/
+INFDEP: .ASCIZ  /INFO: DEEPTEST enabled; running deep oracles/
+INFFST: .ASCIZ  /INFO: fast gate failed; running deep oracles/
+TPKPB:  .ASCIZ  /%4Z FAST KEYGEN PK begin/
+TPKPE:  .ASCIZ  /%4Z FAST KEYGEN PK end/
+TSKPB:  .ASCIZ  /%4Z FAST KEYGEN SK begin/
+TSKPE:  .ASCIZ  /%4Z FAST KEYGEN SK end/
+TSGNB:  .ASCIZ  /%4Z FAST SIGN begin/
+TSGNE:  .ASCIZ  /%4Z FAST SIGN end/
+TVFYB:  .ASCIZ  /%4Z FAST VERIFY begin/
+TVFYE:  .ASCIZ  /%4Z FAST VERIFY end/
+
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+	        .EVEN
+KLF00:  .BYTE   ^X94,^X96,^X0C2,^X0B4,^X4F,^X0A,^X0D,^X0B8
+        .BYTE   ^X0E3,^X69,^X0C1,^X0B9,^X0FF,^X8A,^X0EF,^X44
+        .EVEN
+KCAN16: .BYTE   ^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5
+        .BYTE   ^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5,^X0A5
+        .EVEN
+
+	        .PSECT  SLH9WK,D,RW
+NFAIL:  .WORD   0
+FASTFAIL:
+        .WORD   0
+DEEPTEST::
+        .WORD   0               ; Set to 1 and rebuild to run deep staged Step 9 oracles after the fast gate.
+CANCL:  .BLKB   16.
+CTXSLH: .BLKB   SLDCSZ
+CANCH:  .BLKB   16.
+DBGADR: .BLKB   SLHADZ
+KPKOUT: .BLKB   SLHPKZ
+KSKOUT: .BLKB   SLHSKZ
+CANSL:  .BLKB   16.
+KSIGOUT:.BLKB   SLHSGZ
+CANSH:  .BLKB   16.
+KSHCTX: .BLKB   SH2CSZ
+KSHAOUT:.BLKB   32.
+KTRSAV: .BLKB   8.
+HEXEXP: .BLKB   129.
+HEXACT: .BLKB   129.
+DBGSAV: .WORD   0
+DBGR5S: .WORD   0
+DBGKAT: .WORD   0
+TSRAW:  .BLKW   8.              ; GTIM$S raw buffer
+TSMIN:  .WORD   0               ; minute
+TSSEC:  .WORD   0               ; second
+TSTIK:  .WORD   0               ; sub-second tick
+TSTPS:  .WORD   0               ; ticks per second
+
+	        .PSECT  SLH9TS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        CLR     FASTFAIL
+        JSR     PC,FASTST
+        TST     NFAIL
+        BEQ     10$
+        MOV     NFAIL,FASTFAIL
+        CLR     NFAIL
+        MOV     #INFFST,R0
+        JSR     PC,MSGOUT
+        JSR     PC,DEEPST
+        BR      20$
+10$:
+        TST     DEEPTEST
+        BEQ     20$
+        MOV     #INFDEP,R0
+        JSR     PC,MSGOUT
+        JSR     PC,DEEPST
+20$:
+        TST     FASTFAIL
+        BEQ     30$
+        TST     NFAIL
+        BNE     30$
+        INC     NFAIL
+30$:
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        BR      95$
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+95$:
+        EXIT$S
+
+        .ENABL  LSB
+FASTST:
+        .MSG    <"STEP: SLH-DSA FAST KAT0 KEYGEN">
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST KEYGEN PK begin">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        MOV     #CTXSLH,R0
+        MOV     #KSEED0,R1
+        MOV     #KPKOUT,R2
+        MOV     #KSKOUT,R3
+        JSR     PC,SLHKGN
+        MOV     #KPKOUT,R0
+        MOV     #KPK0,R1
+        MOV     #SLHPKZ,R2
+        JSR     PC,VFYCHK
+        BEQ     10$
+        MOV     #KPK0,R0
+        MOV     #HEXEXP,R1
+        MOV     #<SLHPKZ+SLHPKZ>,R2
+        JSR     PC,HEXENC
+        MOV     #KPKOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #<SLHPKZ+SLHPKZ>,R2
+        JSR     PC,HEXENC
+        MOV     #FLS01,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      15$
+10$:
+        MOV     #OKS01,R0
+        JSR     PC,MSGOUT
+15$:
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST KEYGEN PK end">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST KEYGEN SK begin">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        MOV     #KSKOUT,R0
+        MOV     #KSK0,R1
+        MOV     #SLHSKZ,R2
+        JSR     PC,VFYCHK
+        BEQ     20$
+        MOV     #KSK0,R0
+        MOV     #HEXEXP,R1
+        MOV     #<SLHSKZ+SLHSKZ>,R2
+        JSR     PC,HEXENC
+        MOV     #KSKOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #<SLHSKZ+SLHSKZ>,R2
+        JSR     PC,HEXENC
+        MOV     #FLS02,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      25$
+20$:
+        MOV     #OKS02,R0
+        JSR     PC,MSGOUT
+25$:
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST KEYGEN SK end">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        TST     NFAIL
+        BEQ     30$
+        RETURN
+30$:
+        .MSG    <"STEP: SLH-DSA FAST KAT0 SIGN HASH">
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST SIGN begin">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        MOV     #CTXSLH,R0
+        MOV     #KSKOUT,R1
+        MOV     #KMSG0,R2
+        MOV     #17.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,SLHSGN
+        BCC     35$
+        JSR     PC,T9F03
+        RETURN
+35$:
+        TST     R0
+        BEQ     40$
+        JSR     PC,T9F03
+        RETURN
+40$:
+        MOV     #CTXSLH,R0
+        JSR     PC,SHAINI
+        MOV     #CTXSLH,R0
+        MOV     #KSIGOUT,R1
+        MOV     #SLHSGZ,R2
+        JSR     PC,SHAUPD
+        MOV     #CTXSLH,R0
+        MOV     #KSHAOUT,R1
+        JSR     PC,SHAFIN
+        MOV     #KSHAOUT,R0
+        MOV     #KSIGH0,R1
+        MOV     #32.,R2
+        JSR     PC,VFYCHK
+        BEQ     45$
+        MOV     #KSIGH0,R0
+        MOV     #HEXEXP,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #FLS03,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        JSR     PC,T9FSE
+        RETURN
+45$:
+        MOV     #OKS03,R0
+        JSR     PC,MSGOUT
+        JSR     PC,T9FSE
+        .MSG    <"STEP: SLH-DSA FAST KAT0 VERIFY">
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST VERIFY begin">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        MOV     #CTXSLH,R0
+        MOV     #KPKOUT,R1
+        MOV     #KMSG0,R2
+        MOV     #17.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,SLHVERI
+        BCC     50$
+        JSR     PC,T9F04
+        RETURN
+50$:
+        TST     R0
+        BEQ     55$
+        JSR     PC,T9F04
+        RETURN
+55$:
+        MOV     #OKS04,R0
+        JSR     PC,MSGOUT
+        JSR     PC,T9FVE
+        RETURN
+
+        .ENABL  LSB
+T9F03:
+        MOV     #FLS03,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JSR     PC,T9FSE
+        RETURN
+
+        .ENABL  LSB
+T9F04:
+        MOV     #FLS04,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JSR     PC,T9FVE
+        RETURN
+
+        .ENABL  LSB
+T9FSE:
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST SIGN end">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        RETURN
+
+        .ENABL  LSB
+T9FVE:
+        JSR     PC,TSTAMP
+        .MSG    <"%4Z FAST VERIFY end">,<TSMIN,TSSEC,TSTIK,TSTPS>
+        RETURN
+
+        .ENABL  LSB
+DEEPST:
+        .MSG    <"STEP: SLH-DSA DEEP ORACLES">
+
+        .MSG    <"STEP: SLH-DSA KAT0 KEYGEN">
+        MOV     #CTXSLH,R0
+        MOV     #KSEED0,R1
+        MOV     #KPKOUT,R2
+        MOV     #KSKOUT,R3
+        JSR     PC,SLHKGN
+        MOV     #KPKOUT,R0
+	        MOV     #KPK0,R1
+	        MOV     #SLHPKZ,R2
+	        JSR     PC,VFYCHK
+	        BEQ     10$
+	        MOV     #KPK0,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #<SLHPKZ+SLHPKZ>,R2
+	        JSR     PC,HEXENC
+	        MOV     #KPKOUT,R0
+	        MOV     #HEXACT,R1
+	        MOV     #<SLHPKZ+SLHPKZ>,R2
+	        JSR     PC,HEXENC
+	        MOV     #FLS01,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #HEXACT,R2
+	        JSR     PC,VERIFY
+	        INC     NFAIL
+	        BR      12$
+10$:
+	        MOV     #OKS01,R0
+	        JSR     PC,MSGOUT
+12$:
+        MOV     #KSKOUT,R0
+	        MOV     #KSK0,R1
+	        MOV     #SLHSKZ,R2
+	        JSR     PC,VFYCHK
+	        BEQ     14$
+	        MOV     #KSK0,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #<SLHSKZ+SLHSKZ>,R2
+	        JSR     PC,HEXENC
+	        MOV     #KSKOUT,R0
+	        MOV     #HEXACT,R1
+	        MOV     #<SLHSKZ+SLHSKZ>,R2
+	        JSR     PC,HEXENC
+	        MOV     #FLS02,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #HEXACT,R2
+	        JSR     PC,VERIFY
+	        INC     NFAIL
+	        BR      16$
+14$:
+	        MOV     #OKS02,R0
+	        JSR     PC,MSGOUT
+16$:
+	        TST     NFAIL
+	        BEQ     18$
+	        MOV     #CTXSLH,R0
+	        MOV     #<KSEED0+32.>,R1
+	        MOV     #KSEED0,R2
+	        JSR     PC,SLHINI
+	        MOV     #DBGADR,R0
+	        JSR     PC,SLAZRO
+	        MOV     #DBGADR,R0
+	        MOV     #<SLHDLY-1.>,R1
+	        JSR     PC,SLASLY
+	        MOV     #KSHAOUT,R0
+	        MOV     #16.,R2
+	        JSR     PC,CLRBUF
+	        MOV     #CTXSLH,R0
+	        MOV     #KSHAOUT,R1
+	        CLR     R3
+	        MOV     #DBGADR,R4
+	        JSR     PC,SLXLF0
+	        MOV     #KLF00,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #32.,R2
+	        JSR     PC,HEXENC
+	        MOV     #KSHAOUT,R0
+	        MOV     #HEXACT,R1
+	        MOV     #32.,R2
+	        JSR     PC,HEXENC
+	        MOV     #DBGLF0,R0
+	        MOV     #HEXEXP,R1
+	        MOV     #HEXACT,R2
+	        JSR     PC,VERIFY
+	        JMP     90$
+18$:
+
+        .MSG    <"STEP: SLH-DSA KAT0 SIGN HASH">
+        CLR     DBGKAT
+        MOV     #CTXSLH,R0
+        MOV     #KSKOUT,R1
+        MOV     #KMSG0,R2
+        MOV     #17.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,INICAN
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     24$
+        MOV     #CANCL,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     20$
+        MOV     #INFCII,R0
+        JSR     PC,MSGOUT
+        BR      22$
+20$:
+        MOV     #INFCKI,R0
+        JSR     PC,MSGOUT
+22$:
+        MOV     #INFCAN,R0
+        JSR     PC,MSGOUT
+        MOV     #FLS03,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JMP     90$
+24$:
+        MOV     #CTXSLH,R0
+        MOV     #KSKOUT,R1
+        MOV     #KMSG0,R2
+        MOV     #17.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,T9SGN
+        BCS     26$
+        TST     R0
+        BNE     26$
+        MOV     #CTXSLH,R0
+        JSR     PC,SHAINI
+        MOV     #CTXSLH,R0
+        MOV     #KSIGOUT,R1
+        MOV     #SLHSGZ,R2
+        JSR     PC,SHAUPD
+        MOV     #CTXSLH,R0
+        MOV     #KSHAOUT,R1
+        JSR     PC,SHAFIN
+        MOV     #KSHAOUT,R0
+        MOV     #KSIGH0,R1
+        MOV     #32.,R2
+        JSR     PC,VFYCHK
+        BEQ     28$
+        MOV     #KSIGH0,R0
+        MOV     #HEXEXP,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #FLS03,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      30$
+26$:
+        MOV     #FLS03,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JMP     90$
+28$:
+        MOV     #OKS03,R0
+        JSR     PC,MSGOUT
+30$:
+
+        .MSG    <"STEP: SLH-DSA KAT0 VERIFY">
+        MOV     #CTXSLH,R0
+        MOV     #KPKOUT,R1
+        MOV     #KMSG0,R2
+        MOV     #17.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,T9VER
+        BCS     32$
+        TST     R0
+        BNE     32$
+        MOV     #OKS04,R0
+        JSR     PC,MSGOUT
+        BR      34$
+32$:
+        MOV     #FLS04,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+34$:
+
+        .MSG    <"STEP: SLH-DSA KAT1 KEYGEN">
+        MOV     #CTXSLH,R0
+        MOV     #KSEED1,R1
+        MOV     #KPKOUT,R2
+        MOV     #KSKOUT,R3
+        JSR     PC,SLHKGN
+        MOV     #KPKOUT,R0
+        MOV     #KPK1,R1
+        MOV     #SLHPKZ,R2
+        JSR     PC,VFYCHK
+        BEQ     36$
+        MOV     #FLS05,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      38$
+36$:
+        MOV     #OKS05,R0
+        JSR     PC,MSGOUT
+38$:
+        MOV     #KSKOUT,R0
+        MOV     #KSK1,R1
+        MOV     #SLHSKZ,R2
+        JSR     PC,VFYCHK
+        BEQ     40$
+        MOV     #FLS06,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      42$
+40$:
+        MOV     #OKS06,R0
+        JSR     PC,MSGOUT
+42$:
+
+        .MSG    <"STEP: SLH-DSA KAT1 SIGN HASH">
+        MOV     #1.,DBGKAT
+        MOV     #CTXSLH,R0
+        MOV     #KSKOUT,R1
+        MOV     #KMSG1,R2
+        MOV     #33.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,INICAN
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     48$
+        MOV     #CANCL,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     44$
+        MOV     #INFCII,R0
+        JSR     PC,MSGOUT
+        BR      46$
+44$:
+        MOV     #INFCKI,R0
+        JSR     PC,MSGOUT
+46$:
+        MOV     #INFCAN,R0
+        JSR     PC,MSGOUT
+        MOV     #FLS07,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JMP     90$
+48$:
+        MOV     #CTXSLH,R0
+        MOV     #KSKOUT,R1
+        MOV     #KMSG1,R2
+        MOV     #33.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,T9SGN
+        BCS     50$
+        TST     R0
+        BNE     50$
+        MOV     #CTXSLH,R0
+        JSR     PC,SHAINI
+        MOV     #CTXSLH,R0
+        MOV     #KSIGOUT,R1
+        MOV     #SLHSGZ,R2
+        JSR     PC,SHAUPD
+        MOV     #CTXSLH,R0
+        MOV     #KSHAOUT,R1
+        JSR     PC,SHAFIN
+        MOV     #KSHAOUT,R0
+        MOV     #KSIGH1,R1
+        MOV     #32.,R2
+        JSR     PC,VFYCHK
+        BEQ     52$
+        MOV     #KSIGH1,R0
+        MOV     #HEXEXP,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #FLS07,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      54$
+50$:
+        MOV     #FLS07,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        JMP     90$
+52$:
+        MOV     #OKS07,R0
+        JSR     PC,MSGOUT
+54$:
+
+        .MSG    <"STEP: SLH-DSA KAT1 VERIFY">
+        MOV     #CTXSLH,R0
+        MOV     #KPKOUT,R1
+        MOV     #KMSG1,R2
+        MOV     #33.,R3
+        MOV     #KSIGOUT,R4
+        JSR     PC,T9VER
+        BCS     56$
+        TST     R0
+        BNE     56$
+        MOV     #OKS08,R0
+        JSR     PC,MSGOUT
+        BR      58$
+56$:
+        MOV     #FLS08,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+58$:
+        RETURN
+90$:
+        RETURN
+
+; T9SGN -- staged top-level sign with progress output.
+        .ENABL  LSB
+T9SGN:
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     R0,R5
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     10$
+        MOV     #INFPRE,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+10$:
+        MOV     R1,SDSKP(R5)
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     11$
+        MOV     #INFSKP,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+11$:
+        MOV     R2,SDMSGP(R5)
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     12$
+        MOV     #INFMSG,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+12$:
+        MOV     R3,SDMSGL(R5)
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     13$
+        MOV     #INFMSL,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+13$:
+        MOV     R4,SDSIGP(R5)
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     14$
+        MOV     #INFSIG,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+14$:
+
+        MOV     R5,R0
+        MOV     SDSKP(R5),R1
+        ADD     #32.,R1
+        MOV     SDSKP(R5),R2
+        JSR     PC,SLHINI
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     15$
+        MOV     #INFHIN,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+15$:
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDSKP(R5),R2
+        ADD     #SLHN,R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDPRM
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     16$
+        MOV     #INFPRM,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+16$:
+        CMP     #KMSG0,SDMSGP(R5)
+        BNE     17$
+        CMP     #17.,SDMSGL(R5)
+        BNE     17$
+        MOV     SDSIGP(R5),R0
+        MOV     #KRND0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     17$
+        MOV     #KRND0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     SDSIGP(R5),R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFPRR,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+17$:
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDSKP(R5),R2
+        ADD     #32.,R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDHMS
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     18$
+        MOV     #INFHMS,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+18$:
+        CMP     #KMSG0,SDMSGP(R5)
+        BEQ     19$
+        JMP     23$
+19$:
+        CMP     #17.,SDMSGL(R5)
+        BEQ     20$
+        JMP     23$
+20$:
+        MOV     R5,R0
+        ADD     #SDDGS,R0
+        MOV     #KMH00,R1
+        MOV     #SLHFMZ,R2
+        JSR     PC,VFYCHK
+        BEQ     21$
+        MOV     #KMH00,R0
+        MOV     #HEXEXP,R1
+        MOV     #50.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SDDGS,R0
+        MOV     #HEXACT,R1
+        MOV     #50.,R2
+        JSR     PC,HEXENC
+        MOV     #INFMHG,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+21$:
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #KTRE0,R1
+        MOV     #8.,R2
+        JSR     PC,VFYCHK
+        BEQ     22$
+        MOV     #KTRE0,R0
+        MOV     #HEXEXP,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #HEXACT,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     #INFTRE,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+22$:
+        CMP     #5.,SDIDX(R5)
+        BEQ     23$
+        MOV     #INFIDX,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+23$:
+
+        ADD     #SLHN,SDSIGP(R5)
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        CLR     R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        MOV     #INFSGN,R0
+        JSR     PC,MSGOUT
+        MOV     #<KSIGOUT+SLHN>,R1
+        CMP     SDSIGP(R5),R1
+        BEQ     24$
+        MOV     #INFSPC,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+24$:
+        MOV     #<KSIGOUT+SLHN>,R0
+        ADD     #SLHFSZ,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     R5,R2
+        ADD     #SDRIN,R2
+        MOV     R5,R3
+        ADD     #SDDGS,R3
+        MOV     #CTXSLH,R4
+        ADD     #SLADR,R4
+        JSR     PC,SLFSGN
+        MOV     #CTXSLH,R5
+        MOV     #<KSIGOUT+SLHN>,R0
+        ADD     #SLHFSZ,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     25$
+        MOV     #INFFOV,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+25$:
+        MOV     #<KSIGOUT+SLHN>,R1
+        CMP     SDSIGP(R5),R1
+        BEQ     26$
+        MOV     #INFSPC,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+26$:
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     27$
+        MOV     #INFFSG,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+27$:
+        TST     DBGKAT
+        BNE     28$
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #KFOR0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     28$
+        MOV     #KFOR0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFFRT,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+28$:
+        TST     DBGKAT
+        BNE     29$
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #KTRE0,R1
+        MOV     #8.,R2
+        JSR     PC,VFYCHK
+        BEQ     29$
+        MOV     #KTRE0,R0
+        MOV     #HEXEXP,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #HEXACT,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     #INFTP0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+29$:
+        TST     DBGKAT
+        BNE     30$
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        JSR     PC,SLWCLN
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        MOV     #KL0LN0,R1
+        MOV     #35.,R2
+        JSR     PC,VFYCHK
+        BEQ     30$
+        MOV     #KL0LN0,R0
+        MOV     #HEXEXP,R1
+        MOV     #70.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        MOV     #HEXACT,R1
+        MOV     #70.,R2
+        JSR     PC,HEXENC
+        MOV     #INFCL0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+30$:
+        MOV     #INFSGD,R0
+        JSR     PC,MSGOUT
+
+        ADD     #SLHFSZ,SDSIGP(R5)
+        CLR     SDLYR(R5)
+
+31$:
+        MOV     SDLYR(R5),R0
+        CMP     #SLHDLY,R0
+        BNE     32$
+        CLC
+        CLR     R0
+        JMP     90$
+32$:
+        MOV     #INFHTS,R0
+        JSR     PC,MSGOUT
+        MOV     SDIDX(R5),R0
+        JSR     PC,PRTIDX
+        TST     DBGKAT
+        BNE     33$
+        TST     SDLYR(R5)
+        BNE     33$
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #KTRE0,R1
+        MOV     #8.,R2
+        JSR     PC,VFYCHK
+        BEQ     33$
+        MOV     #KTRE0,R0
+        MOV     #HEXEXP,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #HEXACT,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     #INFST0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+33$:
+        TST     DBGKAT
+        BNE     34$
+        TST     SDLYR(R5)
+        BNE     34$
+        MOV     #DBGADR,R0
+        JSR     PC,SLAZRO
+        MOV     #DBGADR,R0
+        MOV     SDLYR(R5),R1
+        JSR     PC,SLASLY
+        MOV     #DBGADR,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+        MOV     #DBGADR,R0
+        MOV     #KL0AD0,R1
+        MOV     #9.,R2
+        JSR     PC,VFYCHK
+        BEQ     34$
+        MOV     #KL0AD0,R0
+        MOV     #HEXEXP,R1
+        MOV     #18.,R2
+        JSR     PC,HEXENC
+        MOV     #DBGADR,R0
+        MOV     #HEXACT,R1
+        MOV     #18.,R2
+        JSR     PC,HEXENC
+        MOV     #INFDI0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+34$:
+        MOV     #KTRSAV,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        MOV     #8.,R2
+        JSR     PC,K9CPY
+        MOV     SDIDX(R5),DBGSAV
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     SDLYR(R5),R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+
+        TST     DBGKAT
+        BNE     35$
+        TST     SDLYR(R5)
+        BNE     35$
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #KL0AD0,R1
+        MOV     #9.,R2
+        JSR     PC,VFYCHK
+        BEQ     35$
+        MOV     #KL0AD0,R0
+        MOV     #HEXEXP,R1
+        MOV     #18.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     #HEXACT,R1
+        MOV     #18.,R2
+        JSR     PC,HEXENC
+        MOV     #INFAI0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+35$:
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #SFIAD,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        TST     DBGKAT
+        BEQ     36$
+        JMP     43$
+36$:
+        CMP     #1.,SDLYR(R5)
+        BEQ     40$
+        TST     SDLYR(R5)
+        BEQ     37$
+        JMP     43$
+37$:
+        MOV     #DBGADR,R0
+        JSR     PC,SLAZRO
+        MOV     #DBGADR,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        JSR     PC,SLACST
+        MOV     #DBGADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+        MOV     #DBGADR,R0
+        CLR     R1
+        JSR     PC,SLASCH
+        MOV     #DBGADR,R0
+        CLR     R1
+        JSR     PC,SLASHA
+        MOV     #DBGADR,R0
+        MOV     #SLATWF,R1
+        JSR     PC,SLASTY
+        MOV     #DBGADR,R0
+        MOV     #KL0AD0,R1
+        MOV     #SLHAHZ,R2
+        JSR     PC,VFYCHK
+        BEQ     38$
+        MOV     #KL0AD0,R0
+        MOV     #HEXEXP,R1
+        MOV     #44.,R2
+        JSR     PC,HEXENC
+        MOV     #DBGADR,R0
+        MOV     #HEXACT,R1
+        MOV     #44.,R2
+        JSR     PC,HEXENC
+        MOV     #INFAD0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+38$:
+        MOV     R5,R0
+        MOV     #KSHAOUT,R1
+        MOV     #DBGADR,R2
+        JSR     PC,SLHPRF
+        MOV     #KSHAOUT,R0
+        MOV     #KL0SK0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BNE     39$
+        JMP     43$
+39$:
+        MOV     #KL0SK0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFPF0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+40$:
+        MOV     #DBGADR,R0
+        JSR     PC,SLAZRO
+        MOV     #DBGADR,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        JSR     PC,SLACST
+        MOV     #DBGADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+        MOV     #DBGADR,R0
+        CLR     R1
+        JSR     PC,SLASCH
+        MOV     #DBGADR,R0
+        CLR     R1
+        JSR     PC,SLASHA
+        MOV     #DBGADR,R0
+        MOV     #SLATWF,R1
+        JSR     PC,SLASTY
+        MOV     #DBGADR,R0
+        MOV     #KL1AD0,R1
+        MOV     #SLHAHZ,R2
+        JSR     PC,VFYCHK
+        BEQ     41$
+        MOV     #KL1AD0,R0
+        MOV     #HEXEXP,R1
+        MOV     #44.,R2
+        JSR     PC,HEXENC
+        MOV     #DBGADR,R0
+        MOV     #HEXACT,R1
+        MOV     #44.,R2
+        JSR     PC,HEXENC
+        MOV     #INFAD1,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+41$:
+        MOV     R5,R0
+        MOV     #KSHAOUT,R1
+        MOV     #DBGADR,R2
+        JSR     PC,SLHPRF
+        MOV     #KSHAOUT,R0
+        MOV     #KL1SK0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BNE     42$
+        JMP     43$
+42$:
+        MOV     #KL1SK0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFPF1,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+43$:
+        JSR     PC,K9XSP
+        MOV     R0,R1
+        CMP     SDSIGP(R5),R1
+        BEQ     44$
+        MOV     #INFSPC,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+44$:
+        MOV     R1,R0
+        ADD     #SLHXSZ,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     R5,R2
+        ADD     #SDROT,R2
+        MOV     R5,R3
+        ADD     #SDRIN,R3
+        MOV     SDIDX(R5),R4
+        MOV     #CTXSLH,R5
+        ADD     #SLADR,R5
+        JSR     PC,SLXSGN
+        MOV     #CTXSLH,R5
+        JSR     PC,K9XSP
+        ADD     #SLHXSZ,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     45$
+        MOV     #INFXOV,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+45$:
+        JSR     PC,K9XSP
+        MOV     R0,R1
+        CMP     SDSIGP(R5),R1
+        BEQ     46$
+        MOV     #INFSPC,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+46$:
+        JSR     PC,CHKCAN
+        TST     R0
+        BEQ     47$
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+47$:
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #KTRSAV,R1
+        MOV     #8.,R2
+        JSR     PC,VFYCHK
+        BEQ     48$
+        MOV     #KTRSAV,R0
+        MOV     #HEXEXP,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #<SDDGS+SLHFMZ>,R0
+        MOV     #HEXACT,R1
+        MOV     #16.,R2
+        JSR     PC,HEXENC
+        MOV     #INFHTP,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+48$:
+        CMP     DBGSAV,SDIDX(R5)
+        BEQ     49$
+        MOV     #INFHIP,R0
+        JSR     PC,MSGOUT
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+49$:
+        TST     DBGKAT
+        BEQ     50$
+        JMP     57$
+50$:
+        TST     SDLYR(R5)
+        BEQ     52$
+        CMP     #1.,SDLYR(R5)
+        BNE     51$
+        JMP     56$
+51$:
+        JMP     57$
+52$:
+        MOV     SDSIGP(R5),R0
+        MOV     #KL0SG0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     53$
+        MOV     #KL0SG0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     SDSIGP(R5),R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFWC0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+53$:
+        MOV     SDSIGP(R5),R0
+        ADD     #SLHN,R0
+        MOV     #KL0SG1,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     54$
+        MOV     #KL0SG1,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     SDSIGP(R5),R0
+        ADD     #SLHN,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFWC1,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+54$:
+        MOV     #KSHCTX,R0
+        JSR     PC,SHAINI
+        MOV     #KSHCTX,R0
+        MOV     SDSIGP(R5),R1
+        MOV     #SLHWBZ,R2
+        JSR     PC,SHAUPD
+        MOV     #KSHCTX,R0
+        MOV     #KSHAOUT,R1
+        JSR     PC,SHAFIN
+        MOV     #KSHAOUT,R0
+        MOV     #KL0WS0,R1
+        MOV     #32.,R2
+        JSR     PC,VFYCHK
+        BEQ     55$
+        MOV     #KL0WS0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #KSHAOUT,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFWT0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+55$:
+        MOV     SDSIGP(R5),R0
+        ADD     #SLHWBZ,R0
+        MOV     #KL0AU0,R1
+        MOV     #SLHXAZ,R2
+        JSR     PC,VFYCHK
+        BEQ     57$
+        MOV     #KL0AU0,R0
+        MOV     #HEXEXP,R1
+        MOV     #96.,R2
+        JSR     PC,HEXENC
+        MOV     SDSIGP(R5),R0
+        ADD     #SLHWBZ,R0
+        MOV     #HEXACT,R1
+        MOV     #96.,R2
+        JSR     PC,HEXENC
+        MOV     #INFAU0,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+56$:
+        MOV     SDSIGP(R5),R0
+        MOV     #KL1SG0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     57$
+        MOV     #KL1SG0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     SDSIGP(R5),R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFWL1,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+57$:
+        TST     DBGKAT
+        BNE     58$
+        MOV     SDLYR(R5),R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     #KRTK0,R1
+        ADD     R0,R1
+        MOV     R5,R0
+        ADD     #SDROT,R0
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     58$
+        MOV     #KRTK0,R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        ADD     SDLYR(R5),R1
+        MOV     R1,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SDROT,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFHTR,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     90$
+58$:
+        MOV     #INFHTD,R0
+        JSR     PC,MSGOUT
+
+        ADD     #SLHXSZ,SDSIGP(R5)
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     #SLHN,R2
+        JSR     PC,K9CPY
+
+        MOV     R5,R0
+        JSR     PC,SLDNXT
+        INC     SDLYR(R5)
+        JMP     31$
+
+90$:
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+; T9VER -- staged top-level verify with progress output.
+        .ENABL  LSB
+T9VER:
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     R0,R5
+        MOV     R1,SDPKP(R5)
+        MOV     R2,SDMSGP(R5)
+        MOV     R3,SDMSGL(R5)
+        MOV     R4,SDSIGP(R5)
+        CMP     #KMSG0,SDMSGP(R5)
+        BNE     10$
+        CMP     #17.,SDMSGL(R5)
+        BNE     10$
+        CLR     DBGKAT
+        BR      20$
+10$:
+        MOV     #1.,DBGKAT
+20$:
+
+        MOV     R5,R0
+        MOV     SDPKP(R5),R1
+        CLR     R2
+        JSR     PC,SLHINI
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDPKP(R5),R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDHMS
+
+        ADD     #SLHN,SDSIGP(R5)
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        CLR     R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        MOV     #INFVRF,R0
+        JSR     PC,MSGOUT
+        MOV     R5,DBGR5S
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     SDSIGP(R5),R2
+        MOV     R5,R3
+        ADD     #SDDGS,R3
+        MOV     DBGR5S,R4
+        ADD     #SLADR,R4
+        JSR     PC,SLFPKF
+        MOV     DBGR5S,R5
+
+        TST     DBGKAT
+        BNE     30$
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #KFOR0,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     30$
+        MOV     #KFOR0,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFVFR,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     95$
+30$:
+        ADD     #SLHFSZ,SDSIGP(R5)
+        CLR     SDLYR(R5)
+
+40$:
+        MOV     SDLYR(R5),R0
+        CMP     #SLHDLY,R0
+        BNE     60$
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     SDPKP(R5),R1
+        ADD     #SLHN,R1
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        TST     R0
+        BNE     50$
+        JMP     90$
+50$:
+        SEC
+        MOV     #1.,R0
+        JMP     95$
+60$:
+        MOV     #INFHTV,R0
+        JSR     PC,MSGOUT
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     SDLYR(R5),R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #SFIAD,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     #SLATWO,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        JSR     PC,SLACKP
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     #SLATWP,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     SDSIGP(R5),R2
+        MOV     R5,R3
+        ADD     #SDRIN,R3
+        MOV     R5,R4
+        ADD     #SLADR,R4
+        JSR     PC,SLWPKF
+
+        ADD     #SLHWBZ,SDSIGP(R5)
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     R5,R2
+        ADD     #SXXPK,R2
+        MOV     #SLHWLN,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+
+        MOV     R5,DBGR5S
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     R5,R2
+        ADD     #SLOUT,R2
+        MOV     SDIDX(R5),R3
+        MOV     SDSIGP(R5),R4
+        MOV     DBGR5S,R5
+        ADD     #SFIAD,R5
+        JSR     PC,SLXROT
+        MOV     DBGR5S,R5
+
+        TST     DBGKAT
+        BNE     70$
+        MOV     SDLYR(R5),R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     #KRTK0,R1
+        ADD     R0,R1
+        MOV     R5,R0
+        ADD     #SDROT,R0
+        MOV     #SLHN,R2
+        JSR     PC,VFYCHK
+        BEQ     70$
+        MOV     SDLYR(R5),R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     #KRTK0,R1
+        ADD     R0,R1
+        MOV     R1,R0
+        MOV     #HEXEXP,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     R5,R0
+        ADD     #SDROT,R0
+        MOV     #HEXACT,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+        MOV     #INFVHR,R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        SEC
+        MOV     #1.,R0
+        JMP     95$
+70$:
+        ADD     #SLHXAZ,SDSIGP(R5)
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     #SLHN,R2
+        JSR     PC,K9CPY
+
+        MOV     R5,R0
+        JSR     PC,SLDNXT
+        INC     SDLYR(R5)
+        JMP     40$
+
+90$:
+        CLC
+        CLR     R0
+95$:
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+; TSTAMP - snapshot GTIM$S and expose MM:SS.tt fields for %4Z logging.
+        .ENABL  LSB
+TSTAMP:
+        MOV     #TSRAW,R4
+        GTIM$S  R4
+        MOV     TSRAW+8.,TSMIN
+        MOV     TSRAW+10.,TSSEC
+        MOV     TSRAW+12.,TSTIK
+        MOV     TSRAW+14.,TSTPS
+        RETURN
+
+        .ENABL  LSB
+K9CPY:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     90$
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+90$:
+        MOV     (SP)+,R3
+        RETURN
+
+        .ENABL  LSB
+K9XSP:
+        MOV     R1,-(SP)
+        MOV     #<KSIGOUT+SLHN+SLHFSZ>,R0
+10$:
+        TST     SDLYR(R5)
+        BEQ     90$
+        MOV     SDLYR(R5),R1
+20$:
+        ADD     #SLHXSZ,R0
+        SOB     R1,20$
+90$:
+        MOV     (SP)+,R1
+        RETURN
+
+        .ENABL  LSB
+INICAN:
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     #CANCL,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     #CANCH,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     #CANSL,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     #CANSH,R0
+        MOV     #16.,R2
+        JSR     PC,FILCAN
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .ENABL  LSB
+FILCAN:
+        MOV     R1,-(SP)
+        MOV     #^X0A5,R1
+10$:
+        TST     R2
+        BEQ     90$
+        MOVB    R1,(R0)+
+        SOB     R2,10$
+90$:
+        MOV     (SP)+,R1
+        RETURN
+
+        .ENABL  LSB
+CHKCAN:
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     #CANCL,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     10$
+        MOV     #FLC01,R0
+        JSR     PC,MSGOUT
+        MOV     #1.,R0
+        BR      90$
+10$:
+        MOV     #CANCH,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     20$
+        MOV     #FLC02,R0
+        JSR     PC,MSGOUT
+        MOV     #1.,R0
+        BR      90$
+20$:
+        MOV     #CANSL,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     30$
+        MOV     #FLC03,R0
+        JSR     PC,MSGOUT
+        MOV     #1.,R0
+        BR      90$
+30$:
+        MOV     #CANSH,R0
+        MOV     #KCAN16,R1
+        MOV     #16.,R2
+        JSR     PC,VFYCHK
+        BEQ     40$
+        MOV     #FLC04,R0
+        JSR     PC,MSGOUT
+        MOV     #1.,R0
+        BR      90$
+40$:
+        CLR     R0
+90$:
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+MSGOUT:
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        .MSG    <"%I">,R0
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+        .ENABL  LSB
+PRTIDX:
+        CMP     #0.,R0
+        BNE     10$
+        MOV     #INFIX0,R0
+        BR      90$
+10$:
+        CMP     #1.,R0
+        BNE     20$
+        MOV     #INFIX1,R0
+        BR      90$
+20$:
+        CMP     #2.,R0
+        BNE     30$
+        MOV     #INFIX2,R0
+        BR      90$
+30$:
+        CMP     #3.,R0
+        BNE     40$
+        MOV     #INFIX3,R0
+        BR      90$
+40$:
+        CMP     #4.,R0
+        BNE     50$
+        MOV     #INFIX4,R0
+        BR      90$
+50$:
+        CMP     #5.,R0
+        BNE     60$
+        MOV     #INFIX5,R0
+        BR      90$
+60$:
+        CMP     #6.,R0
+        BNE     70$
+        MOV     #INFIX6,R0
+        BR      90$
+70$:
+        MOV     #INFIX7,R0
+90$:
+        JSR     PC,MSGOUT
+        RETURN
+
+; VFYCHK -- byte comparison (R0=actual, R1=expected, R2=length)
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     20$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     30$
+        DEC     R3
+        BR      10$
+20$:
+        CLR     R0
+        BR      90$
+30$:
+        MOV     #1.,R0
+90$:
+	        MOV     (SP)+,R3
+	        TST     R0
+	        RETURN
+
+        .ENABL  LSB
+CLRBUF:
+	        MOV     R1,-(SP)
+	        MOV     R2,-(SP)
+	        MOV     R0,R1
+	        TST     R2
+	        BEQ     90$
+10$:
+	        CLRB    (R1)+
+	        SOB     R2,10$
+90$:
+	        MOV     (SP)+,R2
+	        MOV     (SP)+,R1
+	        RETURN
+	
+	        .END    START

@@ -1,0 +1,138 @@
+; TSTKPE -- ACVP keygen error-vector intermediate oracle.
+        .TITLE  TSTKPE - ML-KEM error test
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /kga.inc/
+        .INCLUDE /krow.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+KCTX:   .BLKB   MLKCSZ
+KSEED:  .BLKB   MLKSDZ
+KPUB:   .BLKB   MLKPKZ
+KSEC:   .BLKB   MLKPSZ
+KDK:    .BLKB   MLKSKZ
+KPOLY:  .BLKB   512.
+KOUT:   .BLKB   384.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #KCTX,R0
+        MOV     #KGD0,R1
+        MOV     #KPUB,R2
+        MOV     #KSEC,R3
+        JSR     PC,MLKEPK
+        MOV     #KSEC,R0
+        MOV     #KGK0,R1
+        MOV     #MLKPSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     25$
+        JMP     80$
+25$:
+        .MSG    <"ACVP keygen s matches">
+        MOV     #KPUB,R0
+        MOV     #KGE0,R1
+        MOV     #MLKPKZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        .MSG    <"ACVP keygen t[0] matches">
+        MOV     #KCTX+MKW1B,R0
+        JSR     PC,MLKFRZ
+        MOV     #KCTX+MKW1B,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT3,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:
+        .MSG    <"ACVP keygen e[0] matches">
+        MOV     #KCTX+MKW1B+512.,R0
+        JSR     PC,MLKFRZ
+        MOV     #KCTX+MKW1B+512.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT4,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     45$
+        JMP     80$
+45$:
+        .MSG    <"ACVP keygen e[1] matches">
+        MOV     #KCTX+MKW1B+1024.,R0
+        JSR     PC,MLKFRZ
+        MOV     #KCTX+MKW1B+1024.,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     #KNTT5,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     55$
+        JMP     80$
+55$:
+        .MSG    <"ACVP keygen e[2] matches">
+        MOV     #KGD0,R4
+        MOV     #KSEED,R5
+        MOV     #32.,R2
+10$:
+        MOVB    (R4)+,R0
+        MOVB    R0,(R5)+
+        SOB     R2,10$
+        MOV     #KGZ0,R4
+        MOV     #32.,R2
+20$:
+        MOVB    (R4)+,R0
+        MOVB    R0,(R5)+
+        SOB     R2,20$
+        MOV     #KCTX,R0
+        MOV     #KSEED,R1
+        MOV     #KPUB,R2
+        MOV     #KDK,R3
+        JSR     PC,MLKKG
+        MOV     #KDK,R0
+        MOV     #KGK0,R1
+        MOV     #MLKPSZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     35$
+        JMP     80$
+35$:
+        .MSG    <"ACVP MLKKG s matches">
+        MOV     #KPUB,R0
+        MOV     #KGE0,R1
+        MOV     #MLKPKZ,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     50$
+        JMP     80$
+50$:
+        .MSG    <"ACVP MLKKG t[0] matches">
+        .MSG    <"ACVP error-vector oracle: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"ACVP error-vector oracle: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+        .END    START

@@ -1,0 +1,243 @@
+;======================================================================
+;  CRYPTO.MAC CRYPTO
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements CRYPTO cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   CRYPTO
+;  VERSION:  1.00
+;======================================================================
+
+.MACRO MD4CX$
+       ; MD4
+       MD4CSZ = 88.
+.ENDM
+
+.MACRO MD5CX$
+       ; MD5
+       MD5CSZ = 88.
+.ENDM
+
+.MACRO SH1CX$
+       ; SHA1
+       SH1CSZ = 416.
+.ENDM
+
+.MACRO SH2CX$
+       ; SHA256
+       SH2CSZ = 392.
+.ENDM
+
+.MACRO SH5CX$
+       ; SHA512
+       SH5CSZ = 364.
+.ENDM
+
+.MACRO HS1CX$
+       ; HMAC-SHA1 (2 * SH1CSZ + 64 + 20)
+       HS1CSZ   = 916.
+.ENDM
+
+.MACRO HM5CX$
+       ; HMAC-MD5 (2 * MD5CSZ + 64 + 16)
+       HM5CSZ   = 256.
+.ENDM
+
+.MACRO HS2CX$
+       ; HMAC-SHA256 (2 * SH2CSZ + 64 + 32)
+       HS256CSZ = 880.
+.ENDM
+
+.MACRO DRBGCX$
+       ; HMAC_DRBG / RFC6979 context (K,V,HMAC ctx,temp,x,h)
+       HDB_CSZ = 1040.
+       .IF NE, <HDB_CSZ-HDBCSZ>
+       .ERROR ; HMAC_DRBG context size mismatch
+       .ENDC
+.ENDM
+
+.MACRO HKFCX$
+       ; HKDF context (HMAC work area + Tprev + SHA256 context + SHA digest)
+       HKF_CSZ = HS256CSZ + 32. + SH2CSZ + 32.
+       .IF NE, <HKF_CSZ-HKFCSZ>
+       .ERROR ; HKDF context size mismatch
+       .ENDC
+.ENDM
+
+.MACRO NTOWF$
+       ; NTLM OWF
+       NTLMSZ = 16.
+.ENDM
+
+.MACRO UIDCX$
+       ; UUID
+       UUIDSZ  = 16.
+.ENDM
+
+.MACRO AESCX$
+       ; AES core context: 240 bytes of sliced round keys (AES-256 maximum),
+       ; 16 bytes reserved, round-count byte, format-marker byte (see aes256.mac)
+       AES_CSZ = 240. + 16. + 2.
+       .IF NE, <AES_CSZ-AESCSZ>
+       .ERROR ; AES context size mismatch
+       .ENDC
+.ENDM
+
+.MACRO NTRCX$
+       ; sntrup761 workspace and encoded object sizes
+       NTR_MIN = 15880.
+       .IF GT, <NTR_MIN-NTRCSZ>
+       .ERROR ; sntrup761 context too small
+       .ENDC
+       NTR_DBG = 16048.
+       .IF GT, <NTR_DBG-NTRDGSZ>
+       .ERROR ; sntrup761 diagnostic context too small
+       .ENDC
+       NTR_EMN = 3434.
+       .IF GT, <NTR_EMN-NTRECSZ>
+       .ERROR ; sntrup761 encap context too small
+       .ENDC
+       .IF NE, <1158.-NTRPKZ>
+       .ERROR ; sntrup761 public key size mismatch
+       .ENDC
+       .IF NE, <1763.-NTRSKZ>
+       .ERROR ; sntrup761 secret key size mismatch
+       .ENDC
+       .IF NE, <1039.-NTRCTZ>
+       .ERROR ; sntrup761 ciphertext size mismatch
+       .ENDC
+       .IF NE, <1007.-NTRRBZ>
+       .ERROR ; sntrup761 rounded body size mismatch
+       .ENDC
+       .IF NE, <32.-NTRSSZ>
+       .ERROR ; sntrup761 shared secret size mismatch
+       .ENDC
+       .IF NE, <32.-NTRSDZ>
+       .ERROR ; sntrup761 seed size mismatch
+       .ENDC
+.ENDM
+
+.MACRO SLHCX$
+       ; SLH-DSA-SHA2-128f-simple fixed sizes
+       .IF NE, <16.-SLHN>
+       .ERROR ; SLH-DSA N mismatch
+       .ENDC
+       .IF NE, <32.-SLHADZ>
+       .ERROR ; SLH-DSA ADRS size mismatch
+       .ENDC
+       .IF NE, <22.-SLHAHZ>
+       .ERROR ; SLH-DSA hashed ADRS size mismatch
+       .ENDC
+       .IF NE, <32.-SLHPKZ>
+       .ERROR ; SLH-DSA public key size mismatch
+       .ENDC
+       .IF NE, <64.-SLHSKZ>
+       .ERROR ; SLH-DSA secret key size mismatch
+       .ENDC
+       .IF NE, <17088.-SLHSGZ>
+       .ERROR ; SLH-DSA signature size mismatch
+       .ENDC
+       .IF NE, <48.-SLHSDZ>
+       .ERROR ; SLH-DSA seed size mismatch
+       .ENDC
+       .IF NE, <66.-SLHHGT>
+       .ERROR ; SLH-DSA tree height mismatch
+       .ENDC
+       .IF NE, <22.-SLHDLY>
+       .ERROR ; SLH-DSA layer count mismatch
+       .ENDC
+       .IF NE, <3.-SLHTHT>
+       .ERROR ; SLH-DSA subtree height mismatch
+       .ENDC
+       .IF NE, <6.-SLHFHT>
+       .ERROR ; SLH-DSA FORS height mismatch
+       .ENDC
+       .IF NE, <33.-SLHFTT>
+       .ERROR ; SLH-DSA FORS tree count mismatch
+       .ENDC
+       .IF NE, <25.-SLHFMZ>
+       .ERROR ; SLH-DSA FORS message bytes mismatch
+       .ENDC
+       .IF NE, <32.-SLHWL1>
+       .ERROR ; SLH-DSA WOTS len1 mismatch
+       .ENDC
+       .IF NE, <3.-SLHWL2>
+       .ERROR ; SLH-DSA WOTS len2 mismatch
+       .ENDC
+       .IF NE, <35.-SLHWLN>
+       .ERROR ; SLH-DSA WOTS len mismatch
+       .ENDC
+       .IF NE, <560.-SLHWBZ>
+       .ERROR ; SLH-DSA WOTS bytes mismatch
+       .ENDC
+       .IF NE, <48.-SLHXAZ>
+       .ERROR ; SLH-DSA XMSS auth-path bytes mismatch
+       .ENDC
+       .IF NE, <608.-SLHXSZ>
+       .ERROR ; SLH-DSA XMSS subtree signature bytes mismatch
+       .ENDC
+       .IF NE, <3696.-SLHFSZ>
+       .ERROR ; SLH-DSA FORS signature bytes mismatch
+       .ENDC
+       .IF GT, <2010.-SLDCSZ>
+       .ERROR ; SLH-DSA context too small
+       .ENDC
+.ENDM
+
+.MACRO C20CX$
+       ; ChaCha20
+       CH20CSZ = 112.
+.ENDM
+
+.MACRO RNGCX$
+       ; ChaCha20 RNG
+       RNGCSZ   = 156.
+.ENDM
+
+.MACRO P130CX$
+       ; Poly1305
+       PLYCSZ   = 84.
+.ENDM
+
+.MACRO X255CX$
+       ; Curve25519/X25519
+       C25CSZ   = 32.
+.ENDM
+
+.MACRO FLDCX$
+       ; Field math workspace plus X25519 hybrid ladder scratch (68 + 64 bytes)
+       FLDWSZ   = 132.
+.ENDM
+
+.MACRO P25CX$
+       ; P-256 point arithmetic caller-owned workspace -- shrunk from
+       ; 768 to the measured high-water (test/tsthw1.mac's guard-fill
+       ; probe, O7 compaction pass): 714 bytes, set by src/p256scm.mac's
+       ; MADDGA (its MFLG2 flag at offset 712-714 is the tightest
+       ; consumer, 2 bytes past P25JAD's own PTDUB-based 712-byte need;
+       ; P256PAD/P256PDB/P25PAJ/P256AFF/P256PEQ, exercised only by
+       ; test/tstp254.mac, all stay within 580 bytes, well under this).
+       P25CSZ   = 714.
+       ; P-256 scalar multiply caller-owned workspace -- grew from 1344
+       ; to 1646 when O3's 3-bit-window fixed-generator P25SCG was
+       ; wired in (src/p256scm.mac's SGEND); shrunk again to 1528 by
+       ; O7's compaction pass (test/tsthw1.mac's measured high-water,
+       ; closing SGWPT's gap after P25CSZ's own 768->714 shrink and
+       ; aliasing SGASCR onto SGADD). P25KSZ/P25NSZ/P25VSZ below track
+       ; this same delta each time, since each embeds this workspace
+       ; at offset 0 of its own larger context.
+       P25SSZ   = 1528.
+       ; P-256 ECDSA caller-owned workspaces
+       P25KSZ   = 1656.
+       P25NSZ   = 2856.
+       P25VSZ   = 2168.
+.ENDM
+
+.MACRO E255CX$
+       ; Ed25519 context (1024 workspace + 128 base point B scratch)
+       EDBSC    = 1024.
+       EDCSZ    = 1152.
+.ENDM

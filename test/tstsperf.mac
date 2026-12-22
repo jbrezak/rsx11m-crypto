@@ -1,0 +1,395 @@
+;======================================================================
+;  TSTSPERF.MAC TSTSPERF
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  SHA-256 and HMAC-SHA256 correctness gate and timing (SMB2 signing).
+;  Uses only the public ABI (SHAINI/SHAUPD/SHAFIN, SHACOM, HMACSI/
+;  HMACSU/HMACSF), so the same source measures every version.
+;  Expected digests were computed on the host with Python hashlib/hmac
+;  over MSG[i] = (13*i) mod 256 and the 16-byte key 0..15.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTSPERF
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTSPERF - SHA-256/HMAC performance
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP
+
+CNRSZ   =       16.             ; Canary words on each side
+CNRWD   =       052652
+MSGSZ   =       4096.
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+LENTB:  .WORD   0.,55.,56.,63.,64.,65.,127.,128.,200.,1000.
+NLEN    =       10.
+KEY:    .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+EXPEV:  .BYTE   227.,176.,196.,66.,152.,252.,28.,20.
+        .BYTE   154.,251.,244.,200.,153.,111.,185.,36.
+        .BYTE   39.,174.,65.,228.,100.,155.,147.,76.
+        .BYTE   164.,149.,153.,27.,120.,82.,184.,85.
+        .BYTE   1.,32.,106.,205.,168.,65.,144.,14.
+        .BYTE   195.,184.,92.,94.,91.,107.,162.,47.
+        .BYTE   43.,29.,243.,206.,46.,124.,22.,155.
+        .BYTE   189.,168.,83.,242.,249.,176.,250.,170.
+        .BYTE   215.,161.,85.,0.,65.,122.,216.,93.
+        .BYTE   121.,221.,196.,162.,254.,137.,92.,86.
+        .BYTE   59.,70.,69.,1.,192.,191.,191.,11.
+        .BYTE   26.,169.,2.,231.,11.,159.,24.,144.
+        .BYTE   63.,112.,176.,131.,153.,56.,102.,10.
+        .BYTE   150.,65.,146.,231.,143.,122.,91.,65.
+        .BYTE   248.,77.,141.,132.,40.,240.,236.,251.
+        .BYTE   90.,166.,88.,73.,81.,42.,105.,190.
+        .BYTE   17.,228.,233.,176.,220.,229.,138.,233.
+        .BYTE   205.,225.,156.,216.,237.,127.,95.,109.
+        .BYTE   124.,122.,21.,108.,5.,95.,74.,253.
+        .BYTE   0.,220.,239.,53.,125.,48.,227.,114.
+        .BYTE   179.,210.,145.,155.,255.,65.,241.,119.
+        .BYTE   12.,219.,206.,180.,196.,111.,16.,217.
+        .BYTE   77.,77.,34.,229.,11.,251.,226.,198.
+        .BYTE   53.,169.,34.,76.,126.,71.,134.,24.
+        .BYTE   37.,186.,236.,182.,170.,65.,208.,31.
+        .BYTE   104.,233.,123.,66.,216.,23.,151.,241.
+        .BYTE   30.,17.,153.,142.,226.,82.,9.,15.
+        .BYTE   244.,230.,166.,242.,180.,137.,75.,123.
+        .BYTE   210.,12.,25.,176.,198.,185.,220.,95.
+        .BYTE   176.,117.,80.,175.,151.,4.,91.,221.
+        .BYTE   165.,44.,71.,21.,108.,25.,96.,191.
+        .BYTE   19.,9.,219.,16.,46.,55.,200.,235.
+        .BYTE   2.,42.,63.,51.,28.,236.,96.,109.
+        .BYTE   106.,175.,4.,150.,7.,178.,69.,176.
+        .BYTE   206.,10.,23.,154.,90.,142.,250.,133.
+        .BYTE   208.,31.,153.,64.,133.,218.,230.,100.
+        .BYTE   214.,84.,33.,118.,121.,87.,100.,157.
+        .BYTE   112.,123.,85.,63.,176.,6.,43.,250.
+        .BYTE   120.,71.,94.,170.,204.,137.,249.,115.
+        .BYTE   39.,42.,72.,65.,222.,55.,174.,121.
+EXPOD:  .BYTE   227.,176.,196.,66.,152.,252.,28.,20.
+        .BYTE   154.,251.,244.,200.,153.,111.,185.,36.
+        .BYTE   39.,174.,65.,228.,100.,155.,147.,76.
+        .BYTE   164.,149.,153.,27.,120.,82.,184.,85.
+        .BYTE   47.,214.,108.,15.,59.,68.,228.,177.
+        .BYTE   186.,31.,197.,102.,11.,162.,23.,195.
+        .BYTE   82.,144.,103.,12.,44.,43.,124.,49.
+        .BYTE   103.,151.,18.,69.,195.,144.,121.,27.
+        .BYTE   246.,56.,90.,89.,170.,217.,201.,252.
+        .BYTE   106.,191.,242.,155.,199.,231.,195.,115.
+        .BYTE   200.,112.,42.,3.,107.,170.,22.,0.
+        .BYTE   251.,96.,88.,93.,55.,111.,110.,157.
+        .BYTE   167.,205.,254.,43.,147.,83.,3.,224.
+        .BYTE   252.,179.,87.,163.,122.,100.,134.,113.
+        .BYTE   102.,29.,214.,194.,1.,185.,82.,115.
+        .BYTE   27.,214.,17.,155.,237.,172.,251.,87.
+        .BYTE   52.,160.,100.,129.,202.,10.,23.,222.
+        .BYTE   156.,46.,119.,233.,186.,71.,39.,9.
+        .BYTE   250.,53.,91.,68.,147.,182.,62.,208.
+        .BYTE   73.,37.,108.,126.,201.,89.,32.,41.
+        .BYTE   200.,162.,13.,61.,20.,14.,71.,19.
+        .BYTE   53.,92.,73.,119.,254.,32.,89.,79.
+        .BYTE   5.,56.,69.,167.,166.,233.,231.,190.
+        .BYTE   117.,9.,252.,49.,220.,14.,233.,80.
+        .BYTE   29.,185.,226.,225.,25.,53.,65.,68.
+        .BYTE   63.,55.,104.,37.,100.,171.,234.,132.
+        .BYTE   229.,124.,24.,207.,38.,106.,251.,239.
+        .BYTE   44.,236.,103.,165.,241.,166.,33.,206.
+        .BYTE   28.,228.,234.,217.,1.,241.,21.,73.
+        .BYTE   172.,52.,148.,244.,82.,125.,210.,227.
+        .BYTE   63.,135.,28.,167.,200.,176.,209.,43.
+        .BYTE   73.,153.,201.,229.,60.,101.,195.,238.
+        .BYTE   247.,1.,20.,80.,66.,174.,124.,136.
+        .BYTE   100.,85.,79.,156.,10.,176.,202.,39.
+        .BYTE   80.,175.,96.,142.,213.,177.,103.,158.
+        .BYTE   242.,11.,201.,12.,231.,149.,85.,243.
+        .BYTE   173.,201.,65.,60.,60.,236.,98.,2.
+        .BYTE   35.,211.,211.,6.,52.,223.,215.,1.
+        .BYTE   195.,253.,13.,96.,75.,62.,23.,198.
+        .BYTE   11.,47.,167.,163.,29.,52.,231.,181.
+EXP200: .BYTE   107.,51.,151.,217.,116.,176.,188.,69.
+        .BYTE   229.,40.,235.,118.,94.,156.,28.,133.
+        .BYTE   81.,189.,157.,217.,250.,65.,137.,53.
+        .BYTE   223.,217.,150.,161.,123.,153.,188.,19.
+EXPOD2: .BYTE   4.,160.,249.,224.,126.,174.,218.,155.
+        .BYTE   154.,64.,29.,208.,118.,29.,46.,120.
+        .BYTE   89.,151.,103.,91.,216.,78.,17.,3.
+        .BYTE   13.,119.,253.,93.,16.,157.,160.,232.
+EXP64K: .BYTE   124.,121.,124.,142.,12.,236.,194.,224.
+        .BYTE   8.,154.,166.,52.,161.,46.,55.,114.
+        .BYTE   161.,67.,252.,187.,165.,38.,225.,145.
+        .BYTE   7.,252.,2.,248.,106.,168.,163.,231.
+EXPLK:  .BYTE   29.,100.,79.,180.,210.,122.,205.,251.
+        .BYTE   104.,13.,222.,50.,102.,42.,86.,246.
+        .BYTE   227.,181.,239.,239.,105.,115.,177.,65.
+        .BYTE   194.,215.,211.,122.,62.,45.,88.,73.
+SPLIT:  .WORD   1.,62.,1.,65.,7.,64.,0.
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+SHLO:   .BLKW   CNRSZ
+SHCTX:  .BLKB   SH2CSZ
+SHHI:   .BLKW   CNRSZ
+HMLO:   .BLKW   CNRSZ
+HMCTX:  .BLKB   HS256CSZ
+HMHI:   .BLKW   CNRSZ
+OUT:    .BLKB   32.
+MSGBUF: .BLKB   MSGSZ+2
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+NFAIL:  .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #SHLO,R0
+        JSR     PC,CANINI
+        MOV     #SHHI,R0
+        JSR     PC,CANINI
+        MOV     #HMLO,R0
+        JSR     PC,CANINI
+        MOV     #HMHI,R0
+        JSR     PC,CANINI
+        MOV     #MSGBUF,R0
+        MOV     #MSGSZ+2,R1
+        CLR     R2
+10$:    MOVB    R2,(R0)+
+        ADD     #13.,R2
+        SOB     R1,10$
+
+        ; ---- SHA-256 over boundary lengths, even then odd source.
+        MOV     #MSGBUF,R4
+        MOV     #EXPEV,R5
+        JSR     PC,SHALEN
+        .MSG    <"SHA256 lengths even done">
+        MOV     #MSGBUF+1,R4
+        MOV     #EXPOD,R5
+        JSR     PC,SHALEN
+        .MSG    <"SHA256 lengths odd done">
+
+        ; ---- HMAC, odd source, split updates totalling 200 bytes.
+        JSR     PC,HMKEY
+        MOV     #MSGBUF+1,R4
+        MOV     #SPLIT,R5
+20$:    MOV     (R5)+,R2
+        BEQ     30$
+        MOV     #HMCTX,R0
+        MOV     R4,R1
+        ADD     R2,R4
+        JSR     PC,HMACSU
+        BR      20$
+30$:    MOV     #EXPOD2,R5
+        JSR     PC,HMFIN
+
+        ; ---- HMAC with a key longer than one block (hashed first).
+        MOV     #HMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #131.,R2
+        JSR     PC,HMACSI
+        MOV     #HMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #200.,R2
+        JSR     PC,HMACSU
+        MOV     #EXPLK,R5
+        JSR     PC,HMFIN
+
+        ; ---- Timing: one compression.
+        MOV     #SHCTX,R0
+        JSR     PC,SHAINI
+        DIR$    #GTIMB
+        MOV     #2000.,R3
+40$:    MOV     #SHCTX,R0
+        JSR     PC,SHACOM
+        SOB     R3,40$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SHACOM x2000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- Timing: HMAC of 200 bytes, keyed each time.
+        DIR$    #GTIMB
+        MOV     #400.,R3
+50$:    JSR     PC,HMKEY
+        MOV     #HMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #200.,R2
+        JSR     PC,HMACSU
+        MOV     #HMCTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMACSF
+        SOB     R3,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: HMSH 200B x400 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #EXP200,R5
+        JSR     PC,CMP32
+
+        ; ---- Timing: HMAC of 64 KiB (16 updates of 4 KiB).
+        DIR$    #GTIMB
+        MOV     #8.,R4
+60$:    JSR     PC,HMKEY
+        MOV     #16.,R3
+70$:    MOV     #HMCTX,R0
+        MOV     #MSGBUF,R1
+        MOV     #MSGSZ,R2
+        JSR     PC,HMACSU
+        SOB     R3,70$
+        MOV     #HMCTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMACSF
+        SOB     R4,60$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: HMSH 64KB x8 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #EXP64K,R5
+        JSR     PC,CMP32
+
+        ; ---- Canaries.
+        MOV     #SHLO,R0
+        JSR     PC,CANCHK
+        BNE     80$
+        MOV     #SHHI,R0
+        JSR     PC,CANCHK
+        BNE     80$
+        MOV     #HMLO,R0
+        JSR     PC,CANCHK
+        BNE     80$
+        MOV     #HMHI,R0
+        JSR     PC,CANCHK
+        BNE     80$
+        .MSG    <"Context canaries: PASS">
+        TST     NFAIL
+        BNE     85$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+80$:    .MSG    <"Context canaries: FAIL">
+85$:    .MSG    <"Result: FAIL">
+        EXIT$S
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; SHALEN - hash every length in LENTB from R4, compare with table R5.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SHALEN:
+        MOV     #LENTB,R3
+10$:    MOV     #SHCTX,R0
+        JSR     PC,SHAINI
+        MOV     #SHCTX,R0
+        MOV     R4,R1
+        MOV     (R3),R2
+        JSR     PC,SHAUPD
+        MOV     #SHCTX,R0
+        MOV     #OUT,R1
+        JSR     PC,SHAFIN
+        JSR     PC,CMP32
+        ADD     #32.,R5
+        TST     (R3)+
+        CMP     R3,#LENTB+<2*NLEN>
+        BLO     10$
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+HMKEY:
+        MOV     #HMCTX,R0
+        MOV     #KEY,R1
+        MOV     #16.,R2
+        JSR     PC,HMACSI
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+HMFIN:
+        MOV     #HMCTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMACSF
+        JMP     CMP32
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CMP32 - compare OUT with the 32 bytes at R5; report mismatch.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CMP32:
+        PUSH    <R0,R1,R2>
+        MOV     #OUT,R0
+        MOV     R5,R1
+        MOV     #32.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     20$
+        SOB     R2,10$
+        BR      90$
+20$:    INC     NFAIL
+        .MSG    <"Digest mismatch: FAIL">
+90$:    POP     <R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+CANINI:
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+CANCHK:
+        MOV     #CNRSZ,R1
+10$:    CMP     (R0)+,#CNRWD
+        BNE     90$
+        SOB     R1,10$
+90$:    RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+;----------------------------------------------------------------------
+; PRFTIM - elapsed ticks between the GTIMB and GTIME snapshots.
+;
+; Works on deltas of hour/minute/second/tick, so a measurement may cross
+; a minute or hour boundary.  (The CVTTK helper used by older tests folds
+; the minute into a high word and returns garbage across a minute
+; boundary.)  Midnight crossings are not handled.
+;
+; Output:
+;   R0 = low word of ticks, R1 = high word, R2 = ticks per second
+;----------------------------------------------------------------------
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1         ; hours delta
+        MUL     #60.,R1                 ; odd register: low product only
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1         ; minutes delta
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1         ; seconds delta (signed)
+        MOV     TMEND+G.TICP,R2         ; ticks per second
+        MOV     R1,R0
+        MUL     R2,R0                   ; R0:R1 = seconds * tps
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3         ; tick-of-second delta (signed)
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3                   ; return low in R0, high in R1
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

@@ -1,0 +1,97 @@
+;======================================================================
+;  VERIFY.MAC VERIFY
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements VERIFY test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   VERIFY
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  VERIFY - Compare expected vs actual hex string
+	.IDENT	/V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+VERIFY::
+        PUSH    <R3,R4,R5>
+        MOV     R1,R3          ; Expected
+        MOV     R2,R4          ; Actual
+
+        ; R0 = label (ASCIZ)
+        ; R1 = expected string (ASCIZ)
+        ; R2 = actual string (ASCIZ)
+
+        .MSG    <"INFO: %I">,R0
+        .MSG    <"INFO: expected:">
+        MOV     R3,R0
+        JSR     PC,PRTSTR
+        .MSG    <"INFO:   result:">
+        MOV     R4,R0
+        JSR     PC,PRTSTR
+
+10$:    MOVB    (R3)+,R5
+        MOVB    (R4)+,R0
+        CMP     R5,R0
+        BNE     20$
+        TSTB    R5
+        BEQ     30$
+        BR      10$
+
+20$:    .MSG    <"FAIL">
+        BR      90$
+
+30$:    .MSG    <"PASS">
+
+90$:    POP     <R5,R4,R3>
+        RETURN
+
+;------------------------------------------------------------------------------
+; PRTSTR: Print ASCIZ string in chunks to avoid TIBUF overflow
+; In: R0 = string pointer
+;------------------------------------------------------------------------------
+        .ENABL  LSB
+PRTSTR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R3
+
+10$:    MOV     #PRBUF,R4
+        MOV     #64.,R5
+20$:    MOVB    (R3)+,R1
+        BEQ     30$
+        MOVB    R1,(R4)+
+        DEC     R5
+        BNE     20$
+        CLRB    (R4)
+        JSR     PC,PRTBUF
+        BR      10$
+
+30$:    CLRB    (R4)
+        JSR     PC,PRTBUF
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;------------------------------------------------------------------------------
+; PRTBUF: Print current PRBUF contents
+;------------------------------------------------------------------------------
+        .ENABL  LSB
+PRTBUF:
+        PUSH    <R0>
+        MOV     #PRBUF,R0
+        .MSG    <"%I">,R0
+        POP     <R0>
+        RETURN
+
+        .DSABL  LSB
+
+        .PSECT  DATA,D,RW
+PRBUF:  .BLKB   65.
+        .EVEN
+        .END

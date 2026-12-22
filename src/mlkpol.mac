@@ -1,0 +1,493 @@
+; MLKPOL -- ML-KEM-768 polynomial primitives.
+; All coefficient and byte buffers are caller-owned. No writable module data.
+        .TITLE  MLKPOL - ML-KEM polynomial operations
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  PUSH, POP, RETURN
+        .PSECT  CODE,I,RO
+
+; MLKMQ: Montgomery product of signed words R0 and R1 -> R0.
+        .ENABL  LSB
+MLKMQ::
+        MUL     R1,R0
+        JMP     MLKRED
+
+; MLKBAS: basemul two coefficients in Zq[X]/(X^2-zeta).
+; R0=output, R1=left pair, R2=right pair, R3=zeta.
+; Uses 12 stack bytes; preserves R1-R5.
+        .ENABL  LSB
+MLKBAS::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #12.,SP
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,0.(SP)
+        MOV     R3,2.(SP)
+        ; r0 = fqmul(fqmul(a1,b1),zeta) + fqmul(a0,b0)
+        MOV     2.(R4),R0
+        MOV     2.(SP),R1
+        MOV     0.(SP),R1
+        MOV     2.(R1),R1
+        JSR     PC,MLKMQ
+        MOV     R0,4.(SP)
+        MOV     4.(SP),R0
+        MOV     2.(SP),R1
+        MOV     2.(SP),R1
+        JSR     PC,MLKMQ
+        MOV     R0,6.(SP)
+        MOV     (R4),R0
+        MOV     0.(SP),R1
+        MOV     (R1),R1
+        JSR     PC,MLKMQ
+        ADD     R0,6.(SP)
+        ; r1 = fqmul(a0,b1) + fqmul(a1,b0)
+        MOV     (R4),R0
+        MOV     0.(SP),R1
+        MOV     2.(R1),R1
+        JSR     PC,MLKMQ
+        MOV     R0,8.(SP)
+        MOV     2.(R4),R0
+        MOV     0.(SP),R1
+        MOV     (R1),R1
+        JSR     PC,MLKMQ
+        ADD     R0,8.(SP)
+        MOV     6.(SP),(R5)+
+        MOV     8.(SP),(R5)
+        ADD     #12.,SP
+        POP     <R5,R4,R3,R2,R1>
+        CLR     R0
+        RETURN
+
+; MLKMUL: polynomial base multiplication.
+; R0=output poly, R1=left poly, R2=right poly, R3=MLKTJI zeta table.
+; Output may alias either input. Zetas 64..127 are used in signed pairs.
+        .ENABL  LSB
+MLKMUL::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #8.,SP
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,0.(SP)
+        MOV     R3,2.(SP)
+        CLR     4.(SP)
+10$:
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     0.(SP),R2
+        MOV     2.(SP),R3
+        MOV     128.(R3),6.(SP)
+        MOV     6.(SP),R3
+        JSR     PC,MLKBAS
+        ADD     #4.,R5
+        ADD     #4.,R4
+        ADD     #4.,0.(SP)
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     0.(SP),R2
+        MOV     2.(SP),R3
+        MOV     6.(SP),R3
+        NEG     R3
+        JSR     PC,MLKBAS
+        ADD     #4.,R5
+        ADD     #4.,R4
+        ADD     #4.,0.(SP)
+        ADD     #2.,2.(SP)
+        INC     4.(SP)
+        CMP     #64.,4.(SP)
+        BGT     10$
+        CLR     R0
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPADD: coefficient-wise polynomial addition (no reduction, PQClean contract).
+; R0=destination, R1=left, R2=right, R3=coefficient count.
+        .ENABL  LSB
+MLPADD::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+10$:
+        MOV     (R4)+,R0
+        ADD     (R2)+,R0
+        MOV     R0,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPSUB: coefficient-wise polynomial subtraction (no reduction).
+; R0=destination, R1=left, R2=right, R3=coefficient count.
+        .ENABL  LSB
+MLPSUB::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+10$:
+        MOV     (R4)+,R0
+        SUB     (R2)+,R0
+        MOV     R0,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+
+; MLPENC: encode 256 unsigned coefficients, d=1..12, to packed bytes.
+; R0=coefficient words, R1=byte output, R2=d. Output is cleared first.
+        .ENABL  LSB
+MLPENC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #6.,SP
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,0.(SP)
+        MOV     R1,4.(SP)
+        MOV     R2,R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+10$:
+        CLRB    (R5)+
+        SOB     R3,10$
+        MOV     4.(SP),R5
+        MOV     #256.,2.(SP)
+        MOV     #1.,R3
+20$:
+        MOV     (R4)+,R0
+        MOV     0.(SP),R2
+30$:
+        BIT     #1.,R0
+        BEQ     40$
+        BISB    R3,(R5)
+40$:
+        ASR     R0
+        ASL     R3
+        CMP     #256.,R3
+        BNE     50$
+        INC     R5
+        MOV     #1.,R3
+50$:
+        SOB     R2,30$
+        DEC     2.(SP)
+        BNE     20$
+        CLR     R0
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPDEC: decode packed bytes to 256 unsigned coefficients, d=1..12.
+; R0=input bytes, R1=coefficient output, R2=d.
+        .ENABL  LSB
+MLPDEC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #6.,SP
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,0.(SP)
+        MOV     #256.,2.(SP)
+        MOV     #1.,R3
+10$:
+        CLR     R0
+        MOV     #1.,R2
+        MOV     0.(SP),4.(SP)
+20$:
+        MOVB    (R4),R1
+        BIT     R3,R1
+        BEQ     30$
+        BIS     R2,R0
+30$:
+        ASL     R2
+        ASL     R3
+        CMP     #256.,R3
+        BNE     40$
+        INC     R4
+        MOV     #1.,R3
+40$:
+        DEC     4.(SP)
+        BNE     20$
+        MOV     R0,(R5)+
+        DEC     2.(SP)
+        BNE     10$
+        CLR     R0
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+
+; MLPCMP: Compress a polynomial to d packed bits per coefficient.
+; R0=input poly, R1=output bytes, R2=d, R3=256-word work area.
+; Uses exact rounded division by q, then calls MLPENC for packing.
+        .ENABL  LSB
+MLPCMP::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #14.,SP
+        MOV     R0,R4
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,R5
+        MOV     R3,6.(SP)
+        MOV     #256.,10.(SP)
+        MOV     #1.,12.(SP)
+        MOV     4.(SP),R2
+10$:
+        ASL     12.(SP)
+        SOB     R2,10$
+20$:
+        MOV     (R4)+,R0
+        JSR     PC,MLKBAR
+        MOV     R0,8.(SP)
+        SXT     R0
+        MOV     #MLKQ,R1
+        MUL     R1,R0
+        NEG     R1
+        MOV     R1,R0
+        ADD     8.(SP),R0
+        MUL     12.(SP),R0
+        ADD     #1664.,R1
+        ADC     R0
+        DIV     #MLKQ,R0
+        MOV     R0,(R5)+
+        DEC     10.(SP)
+        BNE     20$
+        MOV     6.(SP),R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R2
+        JSR     PC,MLPENC
+        ADD     #14.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPDCP: Decode d packed bits and decompress to [0,q) coefficients.
+; R0=input bytes, R1=output poly, R2=d, R3=256-word work area.
+        .ENABL  LSB
+MLPDCP::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #6.,SP
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,0.(SP)
+        MOV     R3,2.(SP)
+        MOV     #256.,4.(SP)
+        MOV     R4,R0
+        MOV     2.(SP),R1
+        MOV     0.(SP),R2
+        JSR     PC,MLPDEC
+        MOV     2.(SP),R4
+20$:
+        MOV     (R4)+,R0
+        MUL     #MLKQ,R0
+        MOV     #1.,R3
+        MOV     0.(SP),R2
+        DEC     R2
+        TST     R2
+        ; d=1 has no shifts; keep the rounding constant at one.
+        BEQ     35$
+30$:
+        ASL     R3
+        SOB     R2,30$
+35$:
+        ADD     R3,R1
+        ADC     R0
+        MOV     0.(SP),R2
+40$:
+        CLC
+        ROR     R0
+        ROR     R1
+        SOB     R2,40$
+        MOV     R1,(R5)+
+        DEC     4.(SP)
+        BNE     20$
+        CLR     R0
+        ADD     #6.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPNMV: multiply a 3x3 NTT-domain matrix by a three-polynomial vector.
+; R0=3-polynomial output, R1=9-polynomial row-major matrix, R2=vector,
+; R3=MLKTJI zeta table, R4=256-word temporary polynomial.
+; Each result is the sum of three MLKMUL products; R4 is caller workspace.
+        .ENABL  LSB
+MLPNMV::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #16.,SP
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R2,6.(SP)
+        MOV     R3,8.(SP)
+        MOV     R4,10.(SP)
+        MOV     #3.,12.(SP)
+10$:
+        MOV     0.(SP),R5
+        MOV     #256.,14.(SP)
+20$:
+        CLR     (R5)+
+        DEC     14.(SP)
+        BNE     20$
+        MOV     #3.,14.(SP)
+30$:
+        MOV     10.(SP),R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R2
+        MOV     8.(SP),R3
+        JSR     PC,MLKMUL
+        MOV     0.(SP),R0
+        MOV     0.(SP),R1
+        MOV     10.(SP),R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        ADD     #512.,2.(SP)
+        ADD     #512.,4.(SP)
+        DEC     14.(SP)
+        BNE     30$
+        MOV     0.(SP),R5
+        MOV     #256.,14.(SP)
+40$:
+        MOV     (R5),R0
+        JSR     PC,MLKBAR
+        MOV     R0,(R5)+
+        DEC     14.(SP)
+        BNE     40$
+        ADD     #512.,0.(SP)
+        MOV     6.(SP),4.(SP)
+        DEC     12.(SP)
+        BNE     10$
+        CLR     R0
+        ADD     #16.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPSAM: sample one NTT-domain polynomial from SHAKE-128.
+; R0=output poly, R1=32-byte rho, R2=x, R3=y, R4=KCKCSZ context.
+; The nonce order is x then y, matching ML-KEM matrix generation.
+        .ENABL  LSB
+MLPSAM::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #8.,SP
+        MOV     R0,R5
+        MOV     R1,0.(SP)
+        MOV     R2,2.(SP)
+        MOV     R3,4.(SP)
+        MOV     R4,6.(SP)
+        MOV     R4,R0
+        MOV     #168.,R1
+        JSR     PC,SHKINI
+        MOV     6.(SP),R0
+        MOV     0.(SP),R1
+        MOV     #32.,R2
+        JSR     PC,SHKABS
+        MOV     2.(SP),R0
+        MOVB    R0,0.(SP)
+        MOV     4.(SP),R0
+        MOVB    R0,1.(SP)
+        MOV     6.(SP),R0
+        MOV     SP,R1
+        MOV     #2.,R2
+        JSR     PC,SHKABS
+        MOV     6.(SP),R0
+        JSR     PC,SHKFIN
+        CLR     4.(SP)
+10$:
+        MOV     6.(SP),R0
+        MOV     SP,R1
+        MOV     #3.,R2
+        JSR     PC,SHKSQZ
+        MOVB    0.(SP),R0
+        BIC     #^O177400,R0
+        MOVB    1.(SP),R1
+        BIC     #^O177760,R1
+        ASH     #8.,R1
+        BIS     R1,R0
+        CMP     #MLKQ,R0
+        BLE     20$
+        MOV     R0,(R5)+
+        INC     4.(SP)
+        CMP     #256.,4.(SP)
+        BEQ     90$
+20$:
+        MOVB    1.(SP),R0
+        BIC     #^O177400,R0
+        ASH     #-4.,R0
+        MOVB    2.(SP),R1
+        BIC     #^O177400,R1
+        ASH     #4.,R1
+        BIS     R1,R0
+        CMP     #MLKQ,R0
+        BLE     30$
+        MOV     R0,(R5)+
+        INC     4.(SP)
+        CMP     #256.,4.(SP)
+        BEQ     90$
+30$:
+        BR      10$
+90$:
+        CLR     R0
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLPCN4: CBD eta=2 difference for a four-bit nibble, constant-time.
+; R0=nibble 0..15; returns popcount(low pair)-popcount(high pair).
+        .ENABL  LSB
+MLPCN4:
+        PUSH    <R1,R2>
+        MOV     R0,R2
+        MOV     R0,R1
+        ASR     R1
+        BIC     #^O177776,R1
+        BIC     #^O177776,R0
+        ADD     R1,R0
+        MOV     R2,R1
+        ASR     R1
+        ASR     R1
+        MOV     R1,R2
+        ASR     R2
+        BIC     #^O177776,R2
+        BIC     #^O177776,R1
+        ADD     R2,R1
+        SUB     R1,R0
+        POP     <R2,R1>
+        RETURN
+
+; MLPCBD: CBD eta=2 from 128 input bytes to 256 coefficients in [0,q).
+; R0=input bytes, R1=coefficient output. No data-dependent branches.
+        .ENABL  LSB
+MLPCBD::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #2.,SP
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     #128.,R3
+10$:
+        MOVB    (R4)+,R0
+        BIC     #^O177400,R0
+        MOV     R0,R2
+        BIC     #^O177760,R0
+        JSR     PC,MLPCN4
+        MOV     R0,(SP)
+        SXT     R1
+        BIC     #^O171376,R1
+        MOV     (SP),R0
+        ADD     R1,R0
+        MOV     R0,(R5)+
+        MOV     R2,R0
+        ASH     #-4.,R0
+        BIC     #^O177760,R0
+        JSR     PC,MLPCN4
+        MOV     R0,(SP)
+        SXT     R1
+        BIC     #^O171376,R1
+        MOV     (SP),R0
+        ADD     R1,R0
+        MOV     R0,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END

@@ -1,0 +1,214 @@
+;======================================================================
+;  TSTP254.MAC TSTP254
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Phase 4 gate tests for P-256 point arithmetic.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTP254
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTP254 - P-256 Phase 4 Gate Tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+
+OKAFX:  .ASCIZ  /P256AFF G X: PASS/
+FLAFX:  .ASCIZ  /P256AFF G X: FAIL/
+OKAFY:  .ASCIZ  /P256AFF G Y: PASS/
+FLAFY:  .ASCIZ  /P256AFF G Y: FAIL/
+OKDBX:  .ASCIZ  /P256PDB 2G X: PASS/
+FLDBX:  .ASCIZ  /P256PDB 2G X: FAIL/
+OKDBY:  .ASCIZ  /P256PDB 2G Y: PASS/
+FLDBY:  .ASCIZ  /P256PDB 2G Y: FAIL/
+OKADX:  .ASCIZ  /P256PAD 3G X: PASS/
+FLADX:  .ASCIZ  /P256PAD 3G X: FAIL/
+OKADY:  .ASCIZ  /P256PAD 3G Y: PASS/
+FLADY:  .ASCIZ  /P256PAD 3G Y: FAIL/
+OKAJX:  .ASCIZ  /P25PAJ 3G X: PASS/
+FLAJX:  .ASCIZ  /P25PAJ 3G X: FAIL/
+OKAJY:  .ASCIZ  /P25PAJ 3G Y: PASS/
+FLAJY:  .ASCIZ  /P25PAJ 3G Y: FAIL/
+FLCLO:  .ASCIZ  /P256 POINT CANARY LO: FAIL/
+FLCHI:  .ASCIZ  /P256 POINT CANARY HI: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+ONE:    .WORD   1.,0,0,0,0,0,0,0
+        .WORD   0,0,0,0,0,0,0,0
+GX:     .WORD   141226,154230,034505,172241
+        .WORD   031640,026753,076601,073403
+        .WORD   040362,061644,163345,174274
+        .WORD   041107,160454,150762,065427
+GY:     .WORD   050765,033677,040150,145666
+        .WORD   057316,065461,031527,025716
+        .WORD   117026,076017,165512,107347
+        .WORD   077633,177032,041342,047743
+TWOX:   .WORD   114570,043546,044374,123013
+        .WORD   015465,073762,064742,140211
+        .WORD   015303,002265,034003,105122
+        .WORD   047576,106403,075430,076362
+TWOY:   .WORD   071721,021170,133635,117004
+        .WORD   101051,036351,126746,135175
+        .WORD   030333,117564,115306,024475
+        .WORD   150100,155616,052420,003567
+THRX:   .WORD   176554,143347,063033,175501
+        .WORD   124605,167655,133441,163306
+        .WORD   170545,016513,167625,144367
+        .WORD   005104,123063,162321,057313
+THRY:   .WORD   050062,121175,130447,115171
+        .WORD   134075,034117,130066,154052
+        .WORD   121354,015144,003316,033513
+        .WORD   177576,044630,062014,103464
+CANLO:  .WORD   052652
+CANHI:  .WORD   125125
+
+        .PSECT  DATA,D,RW
+NFAIL:  .WORD   0
+WLO:    .WORD   0
+WORK:   .BLKB   P25CSZ
+WHI:    .WORD   0
+GJ:     .BLKW   48.
+TWOJ:   .BLKW   48.
+OUTJ:   .BLKW   48.
+OUTA:   .BLKW   32.
+
+        .PSECT  CODE,I,RO
+
+.MACRO  TVFY OK, FL, ACT, EXP, ?VFYOK, ?VFYDN
+        MOV     #ACT,R1
+        MOV     #EXP,R2
+        JSR     PC,CMP32
+        BEQ     VFYOK
+        MOV     #FL,R0
+        JSR     PC,FAIL
+        BR      VFYDN
+VFYOK:  MOV     #OK,R0
+        .MSG    <"%I">,R0
+VFYDN:
+.ENDM
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        JSR     PC,INITPT
+
+        MOV     #WORK,R0
+        MOV     #GJ,R1
+        MOV     #OUTA,R2
+        JSR     PC,INICAN
+        JSR     PC,P256AFF
+        JSR     PC,CHKC
+        TVFY    OKAFX,FLAFX,OUTA,GX
+        TVFY    OKAFY,FLAFY,OUTA+32.,GY
+
+        MOV     #WORK,R0
+        MOV     #GJ,R1
+        MOV     #TWOJ,R3
+        JSR     PC,INICAN
+        JSR     PC,P256PDB
+        JSR     PC,CHKC
+        MOV     #WORK,R0
+        MOV     #TWOJ,R1
+        MOV     #OUTA,R2
+        JSR     PC,P256AFF
+        TVFY    OKDBX,FLDBX,OUTA,TWOX
+        TVFY    OKDBY,FLDBY,OUTA+32.,TWOY
+
+        MOV     #WORK,R0
+        MOV     #GJ,R1
+        MOV     #TWOJ,R2
+        MOV     #OUTJ,R3
+        JSR     PC,INICAN
+        JSR     PC,P256PAD
+        JSR     PC,CHKC
+        MOV     #WORK,R0
+        MOV     #OUTJ,R1
+        MOV     #OUTA,R2
+        JSR     PC,P256AFF
+        TVFY    OKADX,FLADX,OUTA,THRX
+        TVFY    OKADY,FLADY,OUTA+32.,THRY
+
+        MOV     #WORK,R0
+        MOV     #GJ,R1
+        MOV     #TWOX,R2
+        MOV     #OUTJ,R3
+        JSR     PC,INICAN
+        JSR     PC,P25PAJ
+        JSR     PC,CHKC
+        MOV     #WORK,R0
+        MOV     #OUTJ,R1
+        MOV     #OUTA,R2
+        JSR     PC,P256AFF
+        TVFY    OKAJX,FLAJX,OUTA,THRX
+        TVFY    OKAJY,FLAJY,OUTA+32.,THRY
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        .MSG    <"%I">,R0
+        BR      95$
+90$:    MOV     #MSGFAL,R0
+        .MSG    <"%I">,R0
+95$:    EXIT$S
+
+        .ENABL  LSB
+INITPT:
+        MOV     #GX,R1
+        MOV     #GJ,R2
+        JSR     PC,MPCPY
+        MOV     #GY,R1
+        MOV     #GJ+32.,R2
+        JSR     PC,MPCPY
+        MOV     #ONE,R1
+        MOV     #GJ+64.,R2
+        JSR     PC,MPCPY
+        RETURN
+
+        .ENABL  LSB
+INICAN:
+        MOV     CANLO,WLO
+        MOV     CANHI,WHI
+        RETURN
+
+        .ENABL  LSB
+CHKC:
+        CMP     WLO,CANLO
+        BEQ     10$
+        MOV     #FLCLO,R0
+        JSR     PC,FAIL
+10$:    CMP     WHI,CANHI
+        BEQ     20$
+        MOV     #FLCHI,R0
+        JSR     PC,FAIL
+20$:    RETURN
+
+        .ENABL  LSB
+CMP32:
+        MOV     R3,-(SP)
+        MOV     #16.,R3
+10$:    CMP     (R1)+,(R2)+
+        BNE     20$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+20$:    MOV     #1.,R0
+90$:    MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"%I">,R0
+        INC     NFAIL
+        RETURN
+
+        .END    START

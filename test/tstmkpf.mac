@@ -1,0 +1,126 @@
+;======================================================================
+; TSTMKPF -- Mod-3329 reduction and NTT target timing.
+;======================================================================
+
+        .TITLE  TSTMKPF - ML-KEM NTT performance
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, PUSH, POP, RETURN
+
+RDCNT   = 10000.
+NTCNT   = 100.
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+        .PSECT  DATA,D,RW
+        .EVEN
+TWDL:   .BLKB   MLKTWZ
+POLY:   .BLKW   256.
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TPS:    .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #TWDL,R0
+        JSR     PC,MLKTJI
+        MOV     #POLY,R0
+        MOV     #256.,R1
+        CLR     R2
+        JSR     PC,FILLWR
+
+        MOV     #RDCNT,R3
+        DIR$    #GTIMB
+10$:
+        MOV     #-1665.,R0
+        MOV     #7936.,R1
+        JSR     PC,MLKRED
+        SOB     R3,10$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: MLKRED x10000 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #RDCNT,R3
+        DIR$    #GTIMB
+20$:
+        MOV     #-30000.,R0
+        JSR     PC,MLKBAR
+        SOB     R3,20$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: MLKBAR x10000 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #NTCNT,R3
+        DIR$    #GTIMB
+30$:
+        MOV     #POLY,R0
+        MOV     #TWDL,R1
+        JSR     PC,MLKNTT
+        SOB     R3,30$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: MLKNTT x100 %P.%P %D">,<R1,R0,TPS>
+
+        MOV     #NTCNT,R3
+        DIR$    #GTIMB
+40$:
+        MOV     #POLY,R0
+        MOV     #TWDL,R1
+        JSR     PC,MLKINT
+        SOB     R3,40$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: MLKINT x100 %P.%P %D">,<R1,R0,TPS>
+        .MSG    <"Result: ALL TESTS PASSED">
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; FILLWR: store R2 in R1 words starting at R0.
+        .ENABL  LSB
+FILLWR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R3
+        MOV     R2,R4
+10$:
+        MOV     R4,(R5)+
+        SOB     R3,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; PRFTIM: return elapsed GTIM$ ticks in R1:R0 and ticks/second in TPS.
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+        MOV     TMEND+G.TICP,TPS
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

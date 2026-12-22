@@ -1,0 +1,1084 @@
+;======================================================================
+;  SLHDSA.MAC SLHDSA
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SLH-DSA SHA2-128f-simple top-level keygen, sign, and verify helpers.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SLHDSA
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SLHDSA - SLH-DSA top level
+        .IDENT  /V01.00/
+
+; Calling convention (top-level):
+;   SLHKGN   R0=CTX R1=SEED48 R2=PK32  R3=SK64
+;   SLHSGN   R0=CTX R1=SK64   R2=MSG   R3=MSGLEN R4=SIG17088
+;   SLHVERI  R0=CTX R1=PK32   R2=MSG   R3=MSGLEN R4=SIG17088
+;
+; Success: CLC, R0=0
+; Failure: SEC, R0=1
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Shared SLH context layout (caller allocated, SLDCSZ bytes)
+;----------------------------------------------------------------------
+SLPUB   = 0.
+SLSKD   = SLPUB+SLHN
+SLSHA   = SLSKD+SLHN
+SLTMP   = SLSHA+SH2CSZ
+SLOUT   = SLTMP+SH2CSZ
+SLLEN   = SLOUT+32.
+SLADR   = SLLEN+36.
+SLBUF   = SLADR+SLHADZ
+SLWSTP  = SLBUF+64.
+SLWSTR  = SLWSTP+2.
+SXXPK   = SLWSTR+2.
+
+; XMSS extensions
+SXCUR   = SXXPK+SLHWBZ
+SXSTK   = SXCUR+32.
+SXLEA   = SXSTK+SLHXAZ
+SXPKA   = SXLEA+SLHADZ
+SXTAD   = SXPKA+SLHADZ
+SXSIG   = SXTAD+SLHADZ
+SXROP   = SXSIG+2.
+SXMSG   = SXROP+2.
+SXSIX   = SXMSG+2.
+SXBAS   = SXSIX+2.
+SXREM   = SXBAS+2.
+SXOUT   = SXREM+2.
+SXMIN   = SXOUT+2.
+
+; FORS extensions
+SFPSHA  = SXXPK
+SFSTK   = SXMIN
+SFSHG   = SFSTK+112.
+SFIAD   = SFSHG+8.
+SFOAD   = SFIAD+SLHADZ
+SFISIG  = SFOAD+SLHADZ
+SFIPKR  = SFISIG+2.
+SFIMSG  = SFIPKR+2.
+SFIADR  = SFIMSG+2.
+SFITIX  = SFIADR+2.
+SFIDX   = SFITIX+2.
+SFMAX   = SFIDX+2.
+
+; Top-level extensions
+SDDGS   = SFMAX                 ; 34 bytes: FORS msg || tree || leaf
+SDRIN   = SDDGS+34.             ; current root / transient input (16 bytes)
+SDROT   = SDRIN+SLHN            ; next root / transient output (16 bytes)
+SDMSGP  = SDROT+SLHN            ; saved message pointer
+SDMSGL  = SDMSGP+2.             ; saved message length
+SDSIGP  = SDMSGL+2.             ; current signature cursor
+SDSKP   = SDSIGP+2.             ; saved secret-key pointer
+SDPKP   = SDSKP+2.              ; saved public-key pointer / temp pointer
+SDLYR   = SDPKP+2.              ; bounded loop counter
+SDIDX   = SDLYR+2.              ; current leaf index / temp counter
+SDMAX   = SDIDX+2.
+
+        .IF GT, <SDMAX-SLDCSZ>
+        .ERROR  ; SLH-DSA context too small for top-level routines
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SLHKGN -- Deterministic SLH-DSA key generation.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHKGN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SDMSGP(R5)
+        MOV     R2,SDPKP(R5)
+        MOV     R3,SDSKP(R5)
+
+        MOV     SDSKP(R5),R0
+        MOV     SDMSGP(R5),R1
+        MOV     #SLHSDZ,R2
+        JSR     PC,SLDCPY
+
+        MOV     SDPKP(R5),R0
+        MOV     SDMSGP(R5),R1
+        ADD     #32.,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        MOV     R5,R0
+        MOV     SDMSGP(R5),R1
+        ADD     #32.,R1
+        MOV     R1,R2
+        SUB     #32.,R2
+        JSR     PC,SLHINI
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     #<SLHDLY-1.>,R1
+        JSR     PC,SLASLY
+
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #SLHN,R2
+        JSR     PC,SLDZRO
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     R5,R2
+        ADD     #SLADR,R2
+        JSR     PC,SLDGRT
+
+        MOV     SDSKP(R5),R0
+        ADD     #48.,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        MOV     SDPKP(R5),R0
+        ADD     #SLHN,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        CLC
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHSGN -- Deterministic detached SLH-DSA signature generation.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHSGN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SDSKP(R5)
+        MOV     R2,SDMSGP(R5)
+        MOV     R3,SDMSGL(R5)
+        MOV     R4,SDSIGP(R5)
+
+        MOV     R5,R0
+        MOV     SDSKP(R5),R1
+        ADD     #32.,R1
+        MOV     SDSKP(R5),R2
+        JSR     PC,SLHINI
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDSKP(R5),R2
+        ADD     #SLHN,R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDPRM
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDSKP(R5),R2
+        ADD     #32.,R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDHMS
+
+        ADD     #SLHN,SDSIGP(R5)
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        CLR     R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        MOV     R5,-(SP)
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     R5,R2
+        ADD     #SDRIN,R2
+        MOV     R5,R3
+        ADD     #SDDGS,R3
+	        MOV     (SP),R4
+	        ADD     #SLADR,R4
+	        JSR     PC,SLFSGN
+	        MOV     (SP)+,R5
+
+	        ADD     #SLHFSZ,SDSIGP(R5)
+	        CLR     SDLYR(R5)
+
+10$:
+        MOV     SDLYR(R5),R0
+        CMP     #SLHDLY,R0
+        BNE     20$
+        CLC
+        CLR     R0
+        BR      90$
+20$:
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     SDLYR(R5),R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #SFIAD,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        MOV     R5,-(SP)
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     R5,R2
+        ADD     #SDROT,R2
+        MOV     R5,R3
+        ADD     #SDRIN,R3
+	        MOV     SDIDX(R5),R4
+	        MOV     (SP),R5
+	        ADD     #SLADR,R5
+	        JSR     PC,SLXSGN
+	        MOV     (SP)+,R5
+
+	        ADD     #SLHXSZ,SDSIGP(R5)
+	        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        MOV     R5,R0
+        JSR     PC,SLDNXT
+        INC     SDLYR(R5)
+        BR      10$
+
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHVERI -- Detached SLH-DSA verification.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHVERI::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,SDPKP(R5)
+        MOV     R2,SDMSGP(R5)
+        MOV     R3,SDMSGL(R5)
+        MOV     R4,SDSIGP(R5)
+
+        MOV     R5,R0
+        MOV     SDPKP(R5),R1
+        CLR     R2
+        JSR     PC,SLHINI
+
+        MOV     R5,R0
+        MOV     SDSIGP(R5),R1
+        MOV     SDPKP(R5),R2
+        MOV     SDMSGP(R5),R3
+        MOV     SDMSGL(R5),R4
+        JSR     PC,SLDHMS
+
+        ADD     #SLHN,SDSIGP(R5)
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        CLR     R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+
+        MOV     R5,-(SP)
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     SDSIGP(R5),R2
+        MOV     R5,R3
+        ADD     #SDDGS,R3
+        MOV     (SP),R4
+        ADD     #SLADR,R4
+        JSR     PC,SLFPKF
+        MOV     (SP)+,R5
+
+        ADD     #SLHFSZ,SDSIGP(R5)
+        CLR     SDLYR(R5)
+
+10$:
+        MOV     SDLYR(R5),R0
+        CMP     #SLHDLY,R0
+        BNE     20$
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     SDPKP(R5),R1
+        ADD     #SLHN,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCMP
+        TST     R0
+        BNE     90$
+        JMP     92$
+90$:
+        SEC
+        MOV     #1.,R0
+        JMP     94$
+20$:
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     SDLYR(R5),R1
+        JSR     PC,SLASLY
+        MOV     R5,R0
+        ADD     #SFIAD,R0
+        MOV     R5,R1
+        ADD     #<SDDGS+SLHFMZ>,R1
+        JSR     PC,SLASTR
+
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        ADD     #SFIAD,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     SDIDX(R5),R1
+        JSR     PC,SLASKP
+        MOV     R5,R0
+        ADD     #SLADR,R0
+        MOV     #SLATWO,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     R5,R1
+        ADD     #SLADR,R1
+        JSR     PC,SLACKP
+        MOV     R5,R0
+        ADD     #SFOAD,R0
+        MOV     #SLATWP,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     SDSIGP(R5),R2
+        MOV     R5,R3
+        ADD     #SDRIN,R3
+        MOV     R5,R4
+        ADD     #SLADR,R4
+        JSR     PC,SLWPKF
+
+        ADD     #SLHWBZ,SDSIGP(R5)
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     R5,R2
+        ADD     #SXXPK,R2
+        MOV     #SLHWLN,R3
+        MOV     R5,R4
+        ADD     #SFOAD,R4
+        JSR     PC,SLHTH1
+
+        MOV     R5,-(SP)
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     R5,R2
+        ADD     #SLOUT,R2
+        MOV     SDIDX(R5),R3
+        MOV     SDSIGP(R5),R4
+        MOV     (SP),R5
+        ADD     #SFIAD,R5
+        JSR     PC,SLXROT
+        MOV     (SP)+,R5
+
+        ADD     #SLHXAZ,SDSIGP(R5)
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     R5,R1
+        ADD     #SDROT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        MOV     R5,R0
+        JSR     PC,SLDNXT
+        INC     SDLYR(R5)
+        JMP     10$
+
+92$:
+        CLC
+        CLR     R0
+94$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDPRM -- Deterministic PRF_msg using zero optrand.
+;
+;   R0 = context
+;   R1 = output R (16 bytes)
+;   R2 = SK.prf (16 bytes)
+;   R3 = message pointer
+;   R4 = message length
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDPRM::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SXROP(R0)
+        MOV     R2,SFIPKR(R0)
+        MOV     R3,SFIMSG(R0)
+        MOV     R4,SFITIX(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     #64.,R2
+        JSR     PC,SLDZRO
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     SFIPKR(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     #^X36,R1
+        MOV     #64.,R2
+        JSR     PC,SLDXBY
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        JSR     PC,SHAINI
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLBUF,R1
+        MOV     #64.,R2
+        JSR     PC,SHAUPD
+
+        MOV     R5,R0
+        ADD     #SDRIN,R0
+        MOV     #SLHN,R2
+        JSR     PC,SLDZRO
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SDRIN,R1
+        MOV     #SLHN,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     SFIMSG(R5),R1
+        MOV     SFITIX(R5),R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     #^X6A,R1
+        MOV     #64.,R2
+        JSR     PC,SLDXBY
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        JSR     PC,SHAINI
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLBUF,R1
+        MOV     #64.,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #32.,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     SXROP(R5),R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDHMS -- H_msg helper.
+;
+;   R0 = context
+;   R1 = R pointer (16 bytes)
+;   R2 = PK pointer (32 bytes)
+;   R3 = message pointer
+;   R4 = message length
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDHMS::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SXROP(R0)
+        MOV     R2,SDPKP(R0)
+        MOV     R3,SDMSGP(R0)
+        MOV     R4,SDMSGL(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        JSR     PC,SHAINI
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     SXROP(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     SDPKP(R5),R1
+        MOV     #SLHPKZ,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     SDMSGP(R5),R1
+        MOV     SDMSGL(R5),R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     SXROP(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+        MOV     R5,R0
+        ADD     #<SLBUF+SLHN>,R0
+        MOV     SDPKP(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLDCPY
+        MOV     R5,R0
+        ADD     #<SLBUF+32.>,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #32.,R2
+        JSR     PC,SLDCPY
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SDDGS,R1
+        MOV     R5,R2
+        ADD     #SLBUF,R2
+        MOV     #34.,R3
+        JSR     PC,SLDMGF
+
+        BICB    #200,<SDDGS+SLHFMZ>(R5)
+        MOVB    <SDDGS+33.>(R5),R0
+        BIC     #177770,R0
+        MOV     R0,SDIDX(R5)
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDMGF -- bounded MGF1-SHA256 helper.
+;
+;   R0 = context
+;   R1 = output buffer
+;   R2 = seed buffer (64 bytes)
+;   R3 = output length
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDMGF:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SFISIG(R0)
+        MOV     R2,SFIPKR(R0)
+        MOV     R3,SFITIX(R0)
+        CLR     SFIDX(R0)
+        MOV     R0,R5
+
+10$:
+        TST     SFITIX(R5)
+        BEQ     90$
+
+        ; Use WOTS scratch, not SLADR, so the second MGF1 block does not
+        ; re-read a seed buffer that was partially overwritten by block 0.
+        MOV     R5,R0
+        ADD     #SXXPK,R0
+        MOV     SFIPKR(R5),R1
+        MOV     #64.,R2
+        JSR     PC,SLDCPY
+
+        CLRB    <SXXPK+64.>(R5)
+        CLRB    <SXXPK+65.>(R5)
+        CLRB    <SXXPK+66.>(R5)
+        MOV     SFIDX(R5),R0
+        MOVB    R0,<SXXPK+67.>(R5)
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        JSR     PC,SHAINI
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     #68.,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     SFITIX(R5),R4
+        MOV     #32.,R0
+        CMP     R4,R0
+        BLE     20$
+        MOV     #32.,R4
+20$:
+        MOV     SFISIG(R5),R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     R4,R2
+        JSR     PC,SLDCPY
+        ADD     R4,SFISIG(R5)
+        SUB     R4,SFITIX(R5)
+        INC     SFIDX(R5)
+        BR      10$
+
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDNXT -- Advance the hypertree (idx_leaf = tree & 7; tree >>= 3).
+;
+;   R0 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDNXT::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOVB    <SDDGS+32.>(R5),R0
+        BIC     #177770,R0
+        MOV     R0,SDIDX(R5)
+
+        CLR     R3
+        MOV     R5,R2
+        ADD     #<SDDGS+SLHFMZ>,R2
+        MOV     #8.,-(SP)
+10$:
+        MOVB    (R2),R0
+        BIC     #177400,R0
+        MOV     R0,R1
+        ASR     R0
+        ASR     R0
+        ASR     R0
+        BIC     #177400,R0
+        MOV     R3,R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        ASL     R4
+        BIS     R4,R0
+        MOV     R1,R3
+        BIC     #177770,R3
+        MOVB    R0,(R2)+
+        DEC     (SP)
+        BNE     10$
+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDGRT -- Compute the root of one height-3 XMSS subtree without
+; generating a signature buffer.
+;
+;   R0 = context
+;   R1 = output root (16 bytes)
+;   R2 = base subtree ADRS (layer/tree set)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDGRT:
+	        PUSH    <R1,R2,R3,R4,R5>
+	        MOV     R1,SXROP(R0)
+	        MOV     R2,SXBAS(R0)
+	        MOV     R0,R5
+
+	        MOV     R5,R0
+	        ADD     #SLLEN,R0
+	        MOV     #36.,R2
+	        JSR     PC,SLDZRO
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        CLR     R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDROT,R1
+	        MOV     #1.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #SDRIN,R2
+	        MOV     R5,R3
+	        ADD     #SDROT,R3
+	        MOV     #1.,R4
+	        MOV     R5,-(SP)
+	        CLR     R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+
+	        MOV     R5,R0
+	        ADD     #SFSTK,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #SLHN,R2
+	        JSR     PC,SLDCPY
+
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #2.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDROT,R1
+	        MOV     #3.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #SDRIN,R2
+	        MOV     R5,R3
+	        ADD     #SDROT,R3
+	        MOV     #1.,R4
+	        MOV     R5,-(SP)
+	        MOV     #1.,R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #SFSTK,R2
+	        MOV     R5,R3
+	        ADD     #SDRIN,R3
+	        MOV     #2.,R4
+	        MOV     R5,-(SP)
+	        CLR     R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+	        MOV     R5,R0
+	        ADD     #SFSTK,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #SLHN,R2
+	        JSR     PC,SLDCPY
+
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #4.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDROT,R1
+	        MOV     #5.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #SDRIN,R2
+	        MOV     R5,R3
+	        ADD     #SDROT,R3
+	        MOV     #1.,R4
+	        MOV     R5,-(SP)
+	        MOV     #2.,R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+	        MOV     R5,R0
+	        ADD     #<SFSTK+SLHN>,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #SLHN,R2
+	        JSR     PC,SLDCPY
+
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     #6.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDROT,R1
+	        MOV     #7.,R3
+	        MOV     SXBAS(R5),R4
+	        JSR     PC,SLXLF0
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #SDRIN,R2
+	        MOV     R5,R3
+	        ADD     #SDROT,R3
+	        MOV     #1.,R4
+	        MOV     R5,-(SP)
+	        MOV     #3.,R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+	        MOV     R5,R0
+	        MOV     R5,R1
+	        ADD     #SDRIN,R1
+	        MOV     R5,R2
+	        ADD     #<SFSTK+SLHN>,R2
+	        MOV     R5,R3
+	        ADD     #SDRIN,R3
+	        MOV     #2.,R4
+	        MOV     R5,-(SP)
+	        MOV     #1.,R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+
+	        MOV     R5,R0
+	        MOV     SXROP(R5),R1
+	        MOV     R5,R2
+	        ADD     #SFSTK,R2
+	        MOV     R5,R3
+	        ADD     #SDRIN,R3
+	        MOV     #3.,R4
+	        MOV     R5,-(SP)
+	        CLR     R5
+	        JSR     PC,SLDTH2
+	        MOV     (SP)+,R5
+
+90$:
+	        POP     <R5,R4,R3,R2,R1>
+	        RETURN
+
+;----------------------------------------------------------------------
+; SLDTH2 -- Hash one fixed pair of XMSS nodes with an explicit tree address.
+;
+;   R0 = context
+;   R1 = output node
+;   R2 = left node
+;   R3 = right node
+;   R4 = tree height
+;   R5 = tree index
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDTH2:
+	        PUSH    <R1,R2,R3,R4,R5>
+	        MOV     R1,SXROP(R0)
+	        MOV     R2,SXMSG(R0)
+	        MOV     R3,SXSIG(R0)
+	        MOV     R4,SXSIX(R0)
+	        MOV     R5,SXREM(R0)
+	        MOV     R0,R5
+
+	        MOV     R5,R0
+	        ADD     #SXCUR,R0
+	        MOV     SXMSG(R5),R1
+	        MOV     #SLHN,R2
+	        JSR     PC,SLDCPY
+	        MOV     R5,R0
+	        ADD     #<SXCUR+SLHN>,R0
+	        MOV     SXSIG(R5),R1
+	        MOV     #SLHN,R2
+	        JSR     PC,SLDCPY
+
+	        MOV     R5,R0
+	        ADD     #SFIAD,R0
+	        JSR     PC,SLAZRO
+	        MOV     R5,R0
+	        ADD     #SFIAD,R0
+	        MOV     SXBAS(R5),R1
+	        JSR     PC,SLACST
+	        MOV     R5,R0
+	        ADD     #SFIAD,R0
+	        MOV     #SLATHT,R1
+	        JSR     PC,SLASTY
+	        MOV     R5,R0
+	        ADD     #SFIAD,R0
+	        MOV     SXSIX(R5),R1
+	        JSR     PC,SLASTH
+	        MOV     R5,R0
+	        ADD     #SFIAD,R0
+	        MOV     SXREM(R5),R1
+	        JSR     PC,SLDSTI
+
+	        MOV     R5,R0
+	        MOV     SXROP(R5),R1
+	        MOV     R5,R2
+	        ADD     #SXCUR,R2
+	        MOV     #2.,R3
+	        MOV     R5,R4
+	        ADD     #SFIAD,R4
+	        JSR     PC,SLHTH1
+
+	        POP     <R5,R4,R3,R2,R1>
+	        RETURN
+
+;----------------------------------------------------------------------
+; SLDCPY -- Internal byte copy helper.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDCPY:
+        PUSH    <R3>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+90$:
+        POP     <R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDZRO -- Internal byte zero helper.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDZRO:
+        PUSH    <R1,R3>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        CLRB    (R0)+
+        SOB     R3,10$
+90$:
+        POP     <R3,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDXBY -- Internal buffer xor helper with a constant byte.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDXBY:
+        PUSH    <R3,R4>
+        MOV     R1,R4
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R0),R1
+        XOR     R4,R1
+        MOVB    R1,(R0)+
+        SOB     R3,10$
+90$:
+        POP     <R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDCMP -- Internal byte comparison helper.
+;
+;   R0 = actual
+;   R1 = expected
+;   R2 = length
+;   Out: R0=0 equal, R0=1 mismatch
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDCMP:
+        PUSH    <R3,R4>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R0)+,R4
+        CMPB    R4,(R1)+
+        BNE     92$
+        SOB     R3,10$
+90$:
+        CLR     R0
+        BR      94$
+92$:
+        MOV     #1.,R0
+94$:
+        POP     <R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLDSTI -- Internal tree-index setter for small top-tree indices.
+;
+;   R0 = ADRS buffer
+;   R1 = tree index (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLDSTI:
+        CLRB    SLAOTI(R0)
+        CLRB    <SLAOTI+1>(R0)
+        CLRB    <SLAOTI+2>(R0)
+        MOVB    R1,<SLAOTI+3>(R0)
+        RETURN
+
+        .END

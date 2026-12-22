@@ -1,0 +1,441 @@
+;======================================================================
+;  TSTAESALL.MAC TSTAES
+;  Direct AES-128/AES-256 correctness and performance tests.
+;======================================================================
+
+        .TITLE  TSTAES - AES-128/AES-256 direct tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP, MOVL, SUBL
+
+CNRSZ   =       16.             ; Canary words on each side
+CNRWD   =       052652
+ARNDOF  =       256.            ; AES round-count byte
+APDOF   =       257.            ; AES format-marker byte (set by the core)
+PERFCT  =       640.            ; Timed block operations
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+KEY128: .BYTE   ^X2B,^X7E,^X15,^X16,^X28,^X0AE,^X0D2,^X0A6
+        .BYTE   ^X0AB,^X0F7,^X15,^X88,^X09,^X0CF,^X4F,^X3C
+RK1281: .BYTE   ^X0A0,^X0FA,^X0FE,^X17,^X88,^X54,^X2C,^X0B1
+        .BYTE   ^X23,^X0A3,^X39,^X39,^X2A,^X6C,^X76,^X05
+RK12F:  .BYTE   ^X0D0,^X14,^X0F9,^X0A8,^X0C9,^X0EE,^X25,^X89
+        .BYTE   ^X0E1,^X3F,^X0C,^X0C8,^X0B6,^X63,^X0C,^X0A6
+
+KEY256: .BYTE   ^X60,^X3D,^X0EB,^X10,^X15,^X0CA,^X71,^X0BE
+        .BYTE   ^X2B,^X73,^X0AE,^X0F0,^X85,^X7D,^X77,^X81
+        .BYTE   ^X1F,^X35,^X2C,^X07,^X3B,^X61,^X08,^X0D7
+        .BYTE   ^X2D,^X98,^X10,^X0A3,^X09,^X14,^X0DF,^X0F4
+RK2561: .BYTE   ^X9B,^X0A3,^X54,^X11,^X8E,^X69,^X25,^X0AF
+        .BYTE   ^X0A5,^X1A,^X8B,^X5F,^X20,^X67,^X0FC,^X0DE
+
+PLAIN:  .BYTE   ^X6B,^X0C1,^X0BE,^X0E2,^X2E,^X40,^X9F,^X96
+        .BYTE   ^X0E9,^X3D,^X7E,^X11,^X73,^X93,^X17,^X2A
+CT128:  .BYTE   ^X3A,^X0D7,^X7B,^X0B4,^X0D,^X7A,^X36,^X60
+        .BYTE   ^X0A8,^X9E,^X0CA,^X0F3,^X24,^X66,^X0EF,^X97
+CT256:  .BYTE   ^X0F3,^X0EE,^X0D1,^X0BD,^X0B5,^X0D2,^X0A0,^X3C
+        .BYTE   ^X06,^X4B,^X5A,^X7E,^X3D,^X0B1,^X81,^X0F8
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+A1LO:   .BLKW   CNRSZ
+A1CTX:  .BLKB   AESCSZ
+A1HI:   .BLKW   CNRSZ
+A6LO:   .BLKW   CNRSZ
+A6CTX:  .BLKB   AESCSZ
+A6HI:   .BLKW   CNRSZ
+AESBLK: .BLKB   16.
+SAVBLK: .BLKB   16.
+RKTMP:  .BLKB   16.             ; unsliced round key (UNSLK output)
+        .EVEN
+VERBLK: .BLKB   AV.ASZ         ; AESVER result block
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+STTIK:  .BLKW   2.
+ENTIK:  .BLKW   2.
+DLTTK:  .BLKW   2.
+NFAIL:  .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #A1LO,R0
+        JSR     PC,CANINI
+        MOV     #A1HI,R0
+        JSR     PC,CANINI
+        MOV     #A6LO,R0
+        JSR     PC,CANINI
+        MOV     #A6HI,R0
+        JSR     PC,CANINI
+
+        ; AES-256 baseline must remain byte-identical.
+        MOV     #KEY256,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESINI
+        BCS     80$
+        MOV     #A6CTX+32.,R0           ; round keys are stored sliced:
+        JSR     PC,UNSLK                ;   unslice to bytes before comparing
+        MOV     #RKTMP,R0
+        MOV     #RK2561,R1
+        JSR     PC,CMP16
+        BNE     80$
+        MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        MOV     #AESBLK,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESENC
+        BCS     80$
+        MOV     #AESBLK,R0
+        MOV     #CT256,R1
+        JSR     PC,CMP16
+        BNE     80$
+        MOV     #AESBLK,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESDEC
+        BCS     80$
+        MOV     #AESBLK,R0
+        MOV     #PLAIN,R1
+        JSR     PC,CMP16
+        BNE     80$
+        .MSG    <"AES-256 regression: PASS">
+        BR      10$
+80$:    .MSG    <"AES-256 regression: FAIL">
+        INC     NFAIL
+
+        ; AES-128 schedule, encrypt, and decrypt.
+10$:    MOV     #KEY128,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        BCS     85$
+        MOV     #A1CTX+16.,R0
+        JSR     PC,UNSLK
+        MOV     #RKTMP,R0
+        MOV     #RK1281,R1
+        JSR     PC,CMP16
+        BNE     85$
+        MOV     #A1CTX+160.,R0
+        JSR     PC,UNSLK
+        MOV     #RKTMP,R0
+        MOV     #RK12F,R1
+        JSR     PC,CMP16
+        BNE     85$
+        MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        MOV     #AESBLK,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESENC
+        BCS     85$
+        MOV     #AESBLK,R0
+        MOV     #CT128,R1
+        JSR     PC,CMP16
+        BNE     85$
+        MOV     #AESBLK,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESDEC
+        BCS     85$
+        MOV     #AESBLK,R0
+        MOV     #PLAIN,R1
+        JSR     PC,CMP16
+        BNE     85$
+        .MSG    <"AES-128 schedule/roundtrip: PASS">
+        BR      20$
+85$:    .MSG    <"AES-128 schedule/roundtrip: FAIL">
+        INC     NFAIL
+
+        ; Invalid context must fail without modifying the block.
+20$:    MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        MOV     #PLAIN,R0
+        MOV     #SAVBLK,R1
+        JSR     PC,CPY16
+        MOVB    #11.,A1CTX+ARNDOF
+        MOV     #AESBLK,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESENC
+        BCC     86$
+        MOV     #AESBLK,R0
+        MOV     #SAVBLK,R1
+        JSR     PC,CMP16
+        BNE     86$
+        .MSG    <"AES invalid context rejection: PASS">
+        BR      35$
+86$:    .MSG    <"AES invalid context rejection: FAIL">
+        INC     NFAIL
+
+        ; A context without the format marker (zeroed, or built by the old
+        ; table core) and a context at an odd address are rejected too: SEC
+        ; from AESENC, AESDEC and AESI12, block untouched, no odd-address trap.
+35$:    MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        MOVB    #10.,A1CTX+ARNDOF       ; round count fine, marker missing
+        CLRB    A1CTX+APDOF
+        MOV     #AESBLK,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESENC
+        BCC     88$
+        MOV     #AESBLK,R0
+        JSR     PC,AESDEC
+        BCC     88$
+        MOV     #KEY128,R0
+        MOV     #A1CTX+1,R4             ; odd context address
+        JSR     PC,AESI12
+        BCC     88$
+        MOV     #KEY256,R0
+        JSR     PC,AESINI
+        BCC     88$
+        MOV     #AESBLK,R0
+        JSR     PC,AESENC
+        BCC     88$
+        MOV     #AESBLK,R0
+        JSR     PC,AESDEC
+        BCC     88$
+        MOV     #AESBLK,R0
+        MOV     #SAVBLK,R1
+        JSR     PC,CMP16
+        BNE     88$
+        .MSG    <"AES marker/alignment rejection: PASS">
+        BR      43$
+88$:    .MSG    <"AES marker/alignment rejection: FAIL">
+        INC     NFAIL
+
+        ; AESVER reports the version and the sizes assembled into the library;
+        ; they must equal this task's own crypto.inc constants.  A null or odd
+        ; result block is refused without writing.
+43$:    MOV     #VERBLK,R1
+        MOV     #AV.ASZ/2,R2
+44$:    CLR     (R1)+
+        SOB     R2,44$
+        MOV     #VERBLK,R0
+        JSR     PC,AESVER
+        BCS     89$
+        CMP     VERBLK+AV.VER,#CRYVER
+        BNE     89$
+        CMP     VERBLK+AV.AES,#AESCSZ
+        BNE     89$
+        CMP     VERBLK+AV.CMC,#CMCSZ
+        BNE     89$
+        CMP     VERBLK+AV.SH1,#SH1CSZ
+        BNE     89$
+        CMP     VERBLK+AV.HS1,#HS1CSZ
+        BNE     89$
+        CMP     VERBLK+AV.PB2,#PB2CSZ
+        BNE     89$
+        CLR     R0
+        JSR     PC,AESVER               ; null block: SEC
+        BCC     89$
+        MOV     #VERBLK+1,R0
+        JSR     PC,AESVER               ; odd block: SEC, no trap
+        BCC     89$
+        .MSG    <"AESVER sizes: PASS">
+        BR      30$
+89$:    .MSG    <"AESVER sizes: FAIL">
+        INC     NFAIL
+
+        ; Restore AES-128 and check both context guards.
+30$:    MOV     #KEY128,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESI12
+        MOV     #A1LO,R0
+        JSR     PC,CANCHK
+        BNE     87$
+        MOV     #A1HI,R0
+        JSR     PC,CANCHK
+        BNE     87$
+        MOV     #A6LO,R0
+        JSR     PC,CANCHK
+        BNE     87$
+        MOV     #A6HI,R0
+        JSR     PC,CANCHK
+        BNE     87$
+        .MSG    <"AES context canaries: PASS">
+        BR      40$
+87$:    .MSG    <"AES context canaries: FAIL">
+        INC     NFAIL
+
+        ; Comparable timing samples for the two round counts.
+40$:    MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        DIR$    #GTIMB
+        MOV     #PERFCT,R3
+45$:    MOV     #AESBLK,R0
+        MOV     #A1CTX,R4
+        JSR     PC,AESENC
+        SOB     R3,45$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: A128x640 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #PLAIN,R0
+        MOV     #AESBLK,R1
+        JSR     PC,CPY16
+        DIR$    #GTIMB
+        MOV     #PERFCT,R3
+50$:    MOV     #AESBLK,R0
+        MOV     #A6CTX,R4
+        JSR     PC,AESENC
+        SOB     R3,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: A256x640 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        TST     NFAIL
+        BNE     90$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+90$:    .MSG    <"Result: FAIL">
+        EXIT$S
+
+        .ENABL  LSB
+CPY16:
+        PUSH    <R0,R1,R2>
+        MOV     #16.,R2
+10$:    MOVB    (R0)+,(R1)+
+        SOB     R2,10$
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; UNSLK - Convert one sliced round key (8 plane words) to 16 bytes
+;
+; Test helper, deliberately simple and NOT constant time.  Plane k holds
+; bit k of every byte; FIPS byte i sits in lane 4*(i mod 4) + i/4.
+;
+; Inputs:
+;   R0 = sliced round key
+; Output:
+;   RKTMP = the 16 key bytes.  All registers preserved.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+UNSLK:
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     #RKTMP,R1
+        CLR     R2                      ; R2 = byte index i
+10$:    MOV     R2,R3
+        BIC     #177774,R3
+        ASH     #2,R3                   ; 4*(i mod 4)
+        MOV     R2,R4
+        ASH     #-2,R4
+        ADD     R4,R3                   ; R3 = lane
+        NEG     R3                      ; right-shift count
+        CLR     R4                      ; byte being rebuilt
+        MOV     #7,R5                   ; plane k, 7 down to 0
+20$:    MOV     R5,-(SP)
+        ASL     R5
+        ADD     R0,R5
+        MOV     (R5),R5                 ; plane word
+        ASH     R3,R5
+        BIC     #177776,R5              ; this lane's bit
+        ASL     R4
+        BIS     R5,R4
+        MOV     (SP)+,R5
+        DEC     R5
+        BGE     20$
+        MOVB    R4,(R1)+
+        INC     R2
+        CMP     R2,#16.
+        BLO     10$
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CMP16:
+        PUSH    <R1,R2>
+        MOV     #16.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R2,R1>
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R0,R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+        POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        PUSH    <R1,R2>
+        MOV     #CNRSZ,R1
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R1,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R2,R1>
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+PRFTIM:
+        MOV     #TMSTA,R0
+        JSR     PC,CVTTK
+        MOVL    R0,STTIK
+        MOV     #TMEND,R0
+        JSR     PC,CVTTK
+        MOVL    R0,ENTIK
+        MOVL    ENTIK,DLTTK
+        SUBL    STTIK,DLTTK
+        MOV     DLTTK,R0
+        MOV     DLTTK+2,R1
+        MOV     #TMEND,R2
+        MOV     G.TICP(R2),R2
+        RETURN
+
+        .ENABL  LSB
+CVTTK:
+        PUSH    <R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     G.TICP(R4),R5
+        MOV     G.TIHR(R4),R2
+        MOV     #3600.,R3
+        MUL     R3,R2
+        MOV     R2,R0
+        MOV     R3,R1
+        MOV     G.TIMI(R4),R2
+        MOV     #60.,R3
+        MUL     R3,R2
+        ADD     R2,R0
+        ADC     R1
+        ADD     R3,R1
+        MOV     G.TISC(R4),R2
+        ADD     R2,R0
+        ADC     R1
+        MOV     R1,R2
+        MOV     R0,R3
+        MOV     R5,R0
+        JSR     PC,$DMUL
+        MOV     R0,R2
+        MOV     R1,R0
+        MOV     R2,R1
+        MOV     G.TICT(R4),R2
+        ADD     R2,R0
+        ADC     R1
+        POP     <R5,R4,R3,R2>
+        RETURN
+
+        .END    START

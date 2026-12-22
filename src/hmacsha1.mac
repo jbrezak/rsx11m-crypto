@@ -1,0 +1,223 @@
+;======================================================================
+;  HMACSHA1.MAC HMSH1
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements HMSH1 cryptographic and helper routines for RSX-11M.
+;  IETF RFC 2104 compliant - https://datatracker.ietf.org/doc/html/rfc2104
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   HMSH1
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  HMSH1 - HMAC SHA1
+	.IDENT	/V01.00/
+
+.INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.LIBRARY /CRYPTO/
+.MCALL  RETURN, PUSH, POP
+
+
+;----------------------------------------------------------------------
+;  Context layout
+;    Inner SHA1 context:   SH1CSZ bytes
+;    Outer SHA1 context:   SH1CSZ bytes
+;    Key block (K):         64 bytes
+;    Inner digest buffer:   20 bytes
+;  Total size:              HS1CSZ bytes
+;----------------------------------------------------------------------
+
+INCTX0            = 0.
+OUTCTX            = SH1CSZ
+KBLKO0            = OUTCTX+SH1CSZ
+INDIG0            = KBLKO0+64.
+HMCSZ0            = INDIG0+20.
+
+; SHA1 buffer offset (BUFOF1 in sha1.mac)
+SHA1BFO           = 30.
+
+        .IF NE, <HMCSZ0-HS1CSZ>
+        .ERROR ; HMAC-SHA1 context size mismatch
+        .ENDC
+
+        .PSECT CODE,I,RO
+;======================================================================
+;  ENTRY: HMSH1I
+;  R0 = CTX (base address of HMAC context; HMCSZ0 bytes)
+;  R1 = KEY (byte pointer to key)
+;  R2 = KLEN (key length in bytes)
+;======================================================================
+
+        .ENABL  LSB
+HMSH1I::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        ; Zero K block
+        MOV     R0,R3
+        ADD     #KBLKO0,R3
+        MOV     #32.,R4
+10$:    CLR     (R3)+
+        SOB     R4,10$
+
+        ; If key length <= 64, copy directly
+        CMP     R2,#64.
+        BGT     30$
+
+        MOV     R0,R3
+        ADD     #KBLKO0,R3
+        MOV     R2,R4
+20$:    TST     R4
+        BEQ     60$
+        MOVB    (R1)+,(R3)+
+        DEC     R4
+        BR      20$
+
+30$:    ; Key > 64: hash it with SHA1 into INDIG0
+        PUSH    R0              ; Save HMCTX
+        ADD     #INCTX0,R0      ; R0 = INCTX
+        JSR     PC,SHA1INI
+        ; R1 and R2 already set by caller
+        JSR     PC,SHA1UPD
+        POP     R0              ; Restore HMCTX
+        PUSH    R0
+        MOV     R0,R1
+        ADD     #INDIG0,R1      ; R1 = destination for digest
+        ADD     #INCTX0,R0      ; R0 = INCTX
+        JSR     PC,SHA1FIN
+        POP     R0
+
+        ; Zero K block
+        MOV     R0,R3
+        ADD     #KBLKO0,R3
+        MOV     #32.,R4
+40$:    CLR     (R3)+
+        SOB     R4,40$
+
+        ; Copy 20-byte digest to K block
+        MOV     R0,R3
+        ADD     #KBLKO0,R3
+        MOV     R0,R4
+        ADD     #INDIG0,R4
+        MOV     #10.,R5
+50$:    MOV     (R4)+,(R3)+
+        SOB     R5,50$
+
+60$:    ; Initialize inner and outer SHA1 contexts
+        PUSH    R0
+        ADD     #INCTX0,R0
+        JSR     PC,SHA1INI
+        POP     R0
+
+        PUSH    R0
+        ADD     #OUTCTX,R0
+        JSR     PC,SHA1INI
+        POP     R0
+
+        ; Build ipad = K ^ 0x36
+        ; Use the buffer area in OUTCTX as temporary storage
+        MOV     R0,R3
+        ADD     #KBLKO0,R3      ; R3 = source K
+        MOV     R0,R4
+        ADD     #OUTCTX,R4
+        ADD     #SHA1BFO,R4     ; R4 = temp buffer
+        MOV     #^X3636,R5      ; ipad mask
+        MOV     #32.,R2
+70$:    MOV     (R3)+,R1
+        XOR     R5,R1
+        MOV     R1,(R4)+
+        SOB     R2,70$
+
+        ; Feed ipad block to inner SHA1
+        PUSH    R0
+        MOV     R0,R1
+        ADD     #OUTCTX,R1
+        ADD     #SHA1BFO,R1     ; R1 = source (XORed key)
+
+        ADD     #INCTX0,R0      ; R0 = destination context
+        MOV     #64.,R2
+        JSR     PC,SHA1UPD
+        POP     R0
+
+        ; Build opad = K ^ 0x5C
+        MOV     R0,R3
+        ADD     #KBLKO0,R3      ; R3 = source K
+        MOV     R0,R4
+        ADD     #OUTCTX,R4
+        ADD     #SHA1BFO,R4     ; R4 = temp buffer
+        MOV     #^X5C5C,R5      ; opad mask
+        MOV     #32.,R2
+80$:    MOV     (R3)+,R1
+        XOR     R5,R1
+        MOV     R1,(R4)+
+        SOB     R2,80$
+
+        ; Feed opad block to outer SHA1
+        PUSH    R0
+        MOV     R0,R1
+        ADD     #OUTCTX,R1
+        ADD     #SHA1BFO,R1     ; R1 = source (XORed key)
+        ADD     #OUTCTX,R0      ; R0 = destination context
+        MOV     #64.,R2
+        JSR     PC,SHA1UPD
+        POP     R0
+
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;======================================================================
+;  ENTRY: HMSH1U
+;  R0 = CTX (base address of HMAC context)
+;  R1 = SRC (message bytes)
+;  R2 = LEN (byte count)
+;======================================================================
+
+        .ENABL  LSB
+HMSH1U::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        ADD     #INCTX0,R0
+        JSR     PC,SHA1UPD
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;======================================================================
+;  ENTRY: HMSH1F
+;  R0 = CTX (base address of HMAC context)
+;  R1 = DEST (20-byte output buffer)
+;======================================================================
+
+        .ENABL  LSB
+HMSH1F::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R5           ; R5 = HMCTX
+        MOV     R1,R4           ; R4 = DEST
+
+        ; Finalize inner SHA1 into INDIG0
+        MOV     R5,R0
+        ADD     #INCTX0,R0      ; R0 = INCTX
+        MOV     R5,R1
+        ADD     #INDIG0,R1      ; R1 = target INDIG0
+        JSR     PC,SHA1FIN
+
+        ; Feed inner digest to outer SHA1
+        MOV     R5,R0
+        ADD     #OUTCTX,R0      ; R0 = OUTCTX
+        MOV     R5,R1
+        ADD     #INDIG0,R1      ; R1 = source INDIG0
+        MOV     #20.,R2
+        JSR     PC,SHA1UPD
+
+        ; Finalize outer SHA1 into caller DEST
+        MOV     R5,R0
+        ADD     #OUTCTX,R0      ; R0 = OUTCTX
+        MOV     R4,R1           ; R1 = original DEST
+        JSR     PC,SHA1FIN
+
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+        .DSABL  LSB
+        .END

@@ -1,0 +1,295 @@
+;======================================================================
+;  SLHADR.MAC SLHADR
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SLH-DSA SHA2 address manipulation helpers.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SLHADR
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SLHADR - SLH-DSA ADRS helpers
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+ALEN9   = 9.
+ALEN8   = 8.
+ALEN4   = 4.
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SLAZRO -- Clear one 32-byte ADRS buffer.
+;
+;   R0 = ADRS buffer
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAZRO::
+        PUSH    <R1,R2>
+        MOV     R0,R1
+        MOV     #SLHADZ,R2
+10$:
+        CLRB    (R1)+
+        SOB     R2,10$
+        POP     <R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASLY -- Set ADRS layer byte.
+;
+;   R0 = ADRS buffer
+;   R1 = layer value (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASLY::
+        MOVB    R1,SLAOLY(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASTR -- Set ADRS tree bytes from a canonical big-endian byte array.
+;
+;   R0 = ADRS buffer
+;   R1 = source tree[8] bytes
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASTR::
+        PUSH    <R0,R1,R2>
+        ADD     #SLAOTR,R0
+        MOV     #ALEN8,R2
+        JSR     PC,SLACPY
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASTY -- Set ADRS type byte.
+;
+;   R0 = ADRS buffer
+;   R1 = ADRS type (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASTY::
+        MOVB    R1,SLAOTY(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLACST -- Copy layer+tree bytes to another ADRS buffer.
+;
+;   R0 = output ADRS buffer
+;   R1 = input ADRS buffer
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLACST::
+        PUSH    <R2>
+        MOV     #ALEN9,R2
+        JSR     PC,SLACPY
+        POP     <R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASKP -- Set ADRS keypair low byte.
+;
+;   R0 = ADRS buffer
+;   R1 = keypair value (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASKP::
+        MOVB    R1,SLAOKL(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLACKP -- Copy layer+tree plus keypair low byte to another ADRS buffer.
+;
+;   R0 = output ADRS buffer
+;   R1 = input ADRS buffer
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLACKP::
+        PUSH    <R0,R1>
+        JSR     PC,SLACST
+        POP     <R1,R0>
+        MOVB    SLAOKL(R1),SLAOKL(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASCH -- Set ADRS chain byte.
+;
+;   R0 = ADRS buffer
+;   R1 = chain value (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASCH::
+        MOVB    R1,SLAOCH(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASHA -- Set ADRS hash byte.
+;
+;   R0 = ADRS buffer
+;   R1 = hash value (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASHA::
+        MOVB    R1,SLAOHA(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASTH -- Set ADRS tree-height byte.
+;
+;   R0 = ADRS buffer
+;   R1 = tree height value (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASTH::
+        MOVB    R1,SLAOTH(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SLASTI -- Set ADRS tree-index bytes from a canonical big-endian byte array.
+;
+;   R0 = ADRS buffer
+;   R1 = source tree_index[4] bytes
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLASTI::
+        PUSH    <R0,R1,R2>
+        ADD     #SLAOTI,R0
+        MOV     #ALEN4,R2
+        JSR     PC,SLACPY
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGLY -- Get ADRS layer byte.
+;
+;   R0 = ADRS buffer
+;   R0 = layer value in low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGLY::
+        MOVB    SLAOLY(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGTR -- Copy ADRS tree bytes to a caller buffer.
+;
+;   R0 = ADRS buffer
+;   R1 = output tree[8] bytes
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGTR::
+        PUSH    <R0,R1,R2>
+        ADD     #SLAOTR,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        MOV     #ALEN8,R2
+        JSR     PC,SLACPY
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGTY -- Get ADRS type byte.
+;
+;   R0 = ADRS buffer
+;   R0 = type value in low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGTY::
+        MOVB    SLAOTY(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGKP -- Get ADRS keypair low byte.
+;
+;   R0 = ADRS buffer
+;   R0 = keypair low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGKP::
+        MOVB    SLAOKL(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGCH -- Get ADRS chain byte.
+;
+;   R0 = ADRS buffer
+;   R0 = chain value in low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGCH::
+        MOVB    SLAOCH(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGHA -- Get ADRS hash byte.
+;
+;   R0 = ADRS buffer
+;   R0 = hash value in low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGHA::
+        MOVB    SLAOHA(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGTH -- Get ADRS tree-height byte.
+;
+;   R0 = ADRS buffer
+;   R0 = tree height value in low byte
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGTH::
+        MOVB    SLAOTH(R0),R0
+        BIC     #177400,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SLAGTI -- Copy ADRS tree-index bytes to a caller buffer.
+;
+;   R0 = ADRS buffer
+;   R1 = output tree_index[4] bytes
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLAGTI::
+        PUSH    <R0,R1,R2>
+        ADD     #SLAOTI,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        MOV     #ALEN4,R2
+        JSR     PC,SLACPY
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLACPY -- Internal byte copy helper.
+;
+;   R0 = destination
+;   R1 = source
+;   R2 = byte count
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLACPY:
+        PUSH    <R3>
+        MOV     R2,R3
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+        POP     <R3>
+        RETURN
+
+        .DSABL  LSB
+
+        .END

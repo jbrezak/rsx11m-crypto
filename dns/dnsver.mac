@@ -1,0 +1,362 @@
+;======================================================================
+; DNSVER -- DNS response and TSIG verification
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSVER
+        .IDENT  /V01.00/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  CALL,RETURN,PUSH,POP
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DGETW -- network-order 16-bit value at R0 -> R0.
+; Contract: R0 network word pointer; returns decoded R0.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DGETW:
+        MOV     R0,R1
+        CLR     R0
+        BISB    (R1)+,R0
+        SWAB    R0
+        BISB    (R1),R0
+        RETURN
+
+;----------------------------------------------------------------------
+; DSKNAM -- skip one DNS wire name at R2, bounds R3.
+; Contract: R2 cursor, R3 end; C clear with R2 advanced.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DSKNAM:
+10$:    CMP     R2,R3
+        BLO     500$
+        JMP     90$
+500$:
+        MOVB    (R2)+,R0
+        BIC     #177400,R0
+        BEQ     80$
+        MOV     R0,R1
+        BIC     #77,R1
+        CMP     R1,#300
+        BEQ     50$
+        TST     R1
+        BEQ     505$
+        JMP     90$
+505$:
+        CMP     R0,#63.
+        BLOS    510$
+        JMP     90$
+510$:
+        ADD     R0,R2
+        CMP     R2,R3
+        BLOS    515$
+        JMP     90$
+515$:
+        BR      10$
+50$:    INC     R2
+        CMP     R2,R3
+        BLOS    520$
+        JMP     90$
+520$:
+80$:    CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DSKRR -- skip one ordinary RR at R2, bounds R3.
+; Contract: R2 cursor, R3 end; C clear with R2 advanced.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DSKRR:
+        CALL    DSKNAM
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     R2,R0
+        ADD     #10.,R0
+        CMP     R0,R3
+        BLOS    505$
+        JMP     90$
+505$:
+        MOV     R2,R0
+        ADD     #8.,R0
+        CALL    DGETW
+        ADD     #10.,R2
+        ADD     R0,R2
+        CMP     R2,R3
+        BLOS    510$
+        JMP     90$
+510$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DLOC -- walk response sections and locate its sole additional TSIG.
+; Contract: Uses RESP/RESLEN; C clear with TSPTR.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DLOC:
+        MOV     #RESP+12.,R2
+        MOV     #RESP,R3
+        ADD     RESLEN,R3
+        MOV     #RESP+4,R0
+        CALL    DGETW
+        MOV     R0,ZCNT
+        MOV     #RESP+6,R0
+        CALL    DGETW
+        MOV     R0,PCNT
+        MOV     #RESP+8.,R0
+        CALL    DGETW
+        MOV     R0,UCNT
+        MOV     #RESP+10.,R0
+        CALL    DGETW
+        CMP     R0,#1
+        BEQ     500$
+        JMP     90$
+500$:
+10$:    TST     ZCNT
+        BEQ     30$
+        CALL    DSKNAM
+        BCC     505$
+        JMP     90$
+505$:
+        ADD     #4,R2
+        CMP     R2,R3
+        BLOS    510$
+        JMP     90$
+510$:
+        DEC     ZCNT
+        BR      10$
+30$:    TST     PCNT
+        BEQ     50$
+        CALL    DSKRR
+        BCC     515$
+        JMP     90$
+515$:
+        DEC     PCNT
+        BR      30$
+50$:    TST     UCNT
+        BEQ     70$
+        CALL    DSKRR
+        BCC     520$
+        JMP     90$
+520$:
+        DEC     UCNT
+        BR      50$
+70$:    MOV     R2,TSPTR
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DVERIFY -- parse TSIG, authenticate response, then inspect RCODE.
+; Contract: Uses response and request MAC; C clear for signed NOERROR.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DVERIFY::
+        CMP     RESLEN,#12.
+        BHIS    500$
+        JMP     90$
+500$:
+        CMPB    RESP,PKT
+        BEQ     505$
+        JMP     90$
+505$:
+        CMPB    RESP+1,PKT+1
+        BEQ     510$
+        JMP     90$
+510$:
+        MOVB    RESP+2,R0
+        BIC     #177407,R0     ; QR + opcode bits only
+        CMP     R0,#250        ; 0xA8
+        BEQ     515$
+        JMP     90$
+515$:
+        CALL    DLOC
+        BCC     520$
+        JMP     90$
+520$:
+        MOV     TSPTR,R2
+        MOV     #RESP,R3
+        ADD     RESLEN,R3
+        MOV     R2,R0
+        ADD     KEYWL,R0
+        ADD     #10.,R0
+        CMP     R0,R3
+        BLOS    525$
+        JMP     90$
+525$:
+        MOV     R2,R1
+        MOV     #KEYW,R2
+        MOV     KEYWL,R3
+        CALL    DCMP
+        BCC     530$
+        JMP     90$
+530$:
+        MOV     TSPTR,R2
+        ADD     KEYWL,R2
+        MOV     R2,R1
+        MOV     #THDR,R2
+        MOV     #8.,R3
+        CALL    DCMP
+        BCC     535$
+        JMP     90$
+535$:
+        MOV     TSPTR,R2
+        ADD     KEYWL,R2
+        ADD     #8.,R2
+        MOV     R2,R0
+        CALL    DGETW
+        MOV     R0,RSPLEN
+        ADD     #2,R2
+        MOV     R2,RSPTR
+        MOV     R2,R0
+        ADD     RSPLEN,R0
+        MOV     #RESP,R1
+        ADD     RESLEN,R1
+        CMP     R0,R1
+        BEQ     540$
+        JMP     90$
+540$:   ; Algorithm plus time, fudge, MAC, ID, error, and other length.
+        CMP     RSPLEN,#ALGWL+48.
+        BHIS    610$
+        JMP     90$
+610$:
+        MOV     R2,R1
+        MOV     #ALGW,R2
+        MOV     #ALGWL,R3
+        CALL    DCMP
+        BCC     545$
+        JMP     90$
+545$:
+        MOV     RSPTR,R2
+        ADD     #ALGWL,R2
+        MOV     R2,RSPTIM
+        ADD     #8.,R2
+        MOV     R2,R0
+        CALL    DGETW
+        CMP     R0,#32.
+        BEQ     550$
+        JMP     90$
+550$:
+        ADD     #2,R2
+        MOV     R2,MACPTR
+        ADD     #32.,R2
+        CMPB    (R2)+,PKT
+        BEQ     555$
+        JMP     90$
+555$:
+        CMPB    (R2)+,PKT+1
+        BEQ     560$
+        JMP     90$
+560$:
+        MOV     R2,R0
+        CALL    DGETW
+        MOV     R0,TSERR
+        ADD     #2,R2
+        MOV     R2,R0
+        CALL    DGETW
+        ADD     #2,R2
+        MOV     R2,R1
+        ADD     R0,R1
+        MOV     #RESP,R3
+        ADD     RESLEN,R3
+        CMP     R1,R3
+        BEQ     565$
+        JMP     90$
+565$:
+        CLR     VARLEN
+        MOV     #KEYW,R0
+        MOV     KEYWL,R1
+        CALL    DVAPP
+        BCC     570$
+        JMP     90$
+570$:
+        MOV     #TVCL,R0
+        MOV     #6,R1
+        CALL    DVAPP
+        BCC     575$
+        JMP     90$
+575$:
+        MOV     #ALGW,R0
+        MOV     #ALGWL,R1
+        CALL    DVAPP
+        BCC     580$
+        JMP     90$
+580$:
+        MOV     RSPTIM,R0
+        MOV     #8.,R1
+        CALL    DVAPP
+        BCC     585$
+        JMP     90$
+585$:
+        MOV     MACPTR,R0
+        ADD     #34.,R0
+        MOV     #RESP,R1
+        ADD     RESLEN,R1
+        SUB     R0,R1
+        CALL    DVAPP
+        BCC     590$
+        JMP     90$
+590$:
+        CLRB    RESP+11.
+        MOV     #HCTX,R0
+        MOV     #KEYBIN,R1
+        MOV     KEYLEN,R2
+        CALL    HMACSI
+        MOV     #HCTX,R0
+        MOV     #MCSZ,R1
+        MOV     #2,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #REQMAC,R1
+        MOV     #32.,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #RESP,R1
+        MOV     TSPTR,R2
+        SUB     #RESP,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #VARB,R1
+        MOV     VARLEN,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #RSPMAC,R1
+        CALL    HMACSF
+        MOV     #RSPMAC,R0
+        MOV     MACPTR,R1
+        MOV     #32.,R2
+        CLR     R4
+80$:    MOVB    (R0)+,R3
+        MOVB    (R1)+,R5
+        XOR     R5,R3
+        BIS     R3,R4
+        SOB     R2,80$
+        TST     R4
+        BEQ     595$
+        JMP     90$
+595$:
+        TST     TSERR
+        BEQ     600$
+        JMP     90$
+600$:
+        MOVB    RESP+3,R0
+        BIC     #177760,R0
+        BEQ     605$
+        JMP     90$
+605$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+        .END

@@ -1,0 +1,153 @@
+;======================================================================
+;  TSTHS256.MAC TSTHS256
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTHS256 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTHS256
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTHS256 - HMAC-SHA256 tests
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S, .MSG
+
+.PSECT  DATA,D,RW
+.EVEN
+
+CTX:    .BLKB   HS256CSZ
+OUT:    .BLKB   32.
+HEXBUF: .BLKB   65.
+        .EVEN
+
+; Test Case 1
+KEYT01:      .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+             .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+             .EVEN
+KLEN01       = 20.
+MSGT01:      .ASCIZ  /Hi There/
+        .EVEN
+LENT01       = 8.
+EXPT01:      .ASCIZ  /B0344C61D8DB38535CA8AFCEAF0BF12B881DC200C9833DA726E9376C2E32CFF7/
+        .EVEN
+; Test Case 2 - https://codebeautify.org/hmac-generator
+KEYT02:      .ASCIZ  /Jefe/
+        .EVEN
+KLEN02       = 4.
+MSGT02:      .ASCIZ  /what do ya want for nothing?/
+        .EVEN
+LENT02       = 28.
+EXPT02:      .ASCIZ  /5BDCC146BF60754E6A042426089575C75A003F089D2739839DEC58B964EC3843/
+        .EVEN
+
+; Test Case 3 - RFC 4231 Case 3 - https://cryptii.com/pipes/hmac 
+KEYT03:      .REPT   20.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN03       = 20.
+MSGT03:      .REPT   50.
+             .BYTE   ^X0DD
+             .ENDR
+             .EVEN
+LENT03       = 50.
+EXPT03:      .ASCIZ  /773EA91E36800E46854DB8EBD09181A72959098B3EF8C122D9635514CED565FE/
+        .EVEN
+
+; Test Case 4 - RFC 4231 Case 4 - verified with https://cryptii.com/pipes/hmac
+KEYT04:      .BYTE   ^X01,^X02,^X03,^X04,^X05,^X06,^X07,^X08,^X09,^X0A
+             .BYTE   ^X0B,^X0C,^X0D,^X0E,^X0F,^X10,^X11,^X12,^X13,^X14
+             .BYTE   ^X15,^X16,^X17,^X18,^X19
+        .EVEN
+KLEN04       = 25.
+MSGT04:      .REPT   50.
+             .BYTE   ^X0CD
+             .ENDR
+             .EVEN
+LENT04       = 50.
+EXPT04:      .ASCIZ  /82558A389A443C0EA4CC819899F2083A85F0FAA3E578F8077A2E3FF46729665B/
+        .EVEN
+
+; Test Case 6 - RFC 4231 Case 6 (Large key) 
+KEYT06:      .REPT   131.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN06       = 131.
+MSGT06:      .ASCIZ  /Test Using Larger Than Block-Size Key - Hash Key First/
+        .EVEN
+LENT06       = 54.
+EXPT06:      .ASCIZ  /60E431591EE0B67F0D8A26AACBF5B77F8E0BC6213728C5140546040F0EE37F54/
+        .EVEN
+
+; Test Case 7 - RFC 4231 Case 7 (Large key and data)
+KEYT07:      .REPT   131.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN07       = 131.
+MSGT07:      .ASCII  /This is a test using a larger than block-size key and a larger /
+             .ASCIZ  /than block-size data. The key needs to be hashed before being used by the HMAC algorithm./
+        .EVEN
+LENT07       = 152.
+EXPT07:      .ASCIZ  /9B09FFA71B942FCB27635FBCD5B0E944BFDC63644F0713938A7F51535C3A35E2/
+        .EVEN
+
+
+LABT01:      .ASCIZ  /TC1: HMAC-SHA256(Hi There)/
+        .EVEN
+LABT02:      .ASCIZ  /TC2: HMAC-SHA256(Jefe)/
+        .EVEN
+LABT03:      .ASCIZ  /TC3: HMAC-SHA256(0xAA*20, 0xDD*50)/
+        .EVEN
+LABT04:      .ASCIZ  /TC4: HMAC-SHA256(0x01..0x19, 0xCD*50)/
+        .EVEN
+LABT06:      .ASCIZ  /TC6: HMAC-SHA256(Large Key)/
+        .EVEN
+LABT07:      .ASCIZ  /TC7: HMAC-SHA256(Large Key&Data)/
+        .EVEN
+
+
+.MACRO THS256 MSG,LEN,KEY,KLEN,EXP,LABEL
+        MOV     #CTX,R0
+        MOV     #KEY,R1
+        MOV     #KLEN,R2
+        JSR     PC,HMACSI
+
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        JSR     PC,HMACSU
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMACSF
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        JSR     PC,VERIFY
+.ENDM
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+MAIN::
+        THS256 MSGT01,LENT01,KEYT01,KLEN01,EXPT01,LABT01
+        THS256 MSGT02,LENT02,KEYT02,KLEN02,EXPT02,LABT02
+        THS256 MSGT03,LENT03,KEYT03,KLEN03,EXPT03,LABT03
+        THS256 MSGT04,LENT04,KEYT04,KLEN04,EXPT04,LABT04
+        THS256 MSGT06,LENT06,KEYT06,KLEN06,EXPT06,LABT06
+        THS256 MSGT07,LENT07,KEYT07,KLEN07,EXPT07,LABT07
+
+        EXIT$S
+        .END MAIN

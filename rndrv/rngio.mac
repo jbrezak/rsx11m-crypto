@@ -1,0 +1,93 @@
+;======================================================================
+;  RNGIO.MAC RNGIO
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Checked RN0: transfers and buffer erasure for the RNGCLI commands.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGIO
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  RNGIO
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  QIOW$S, RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNREAD - Read one 32-byte block from RN0:
+;
+; Inputs:
+;   R0 = buffer address
+;   R5 = context
+;
+; Output:
+;   C clear on success.  RX.IOS and RX.DSW describe the transfer.
+;   R1, R2 clobbered.
+;
+; Errors:
+;   C set if the directive is rejected, the status is not IS.SUC or the
+;   byte count is not 32.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNREAD::
+        CALL    10$
+        QIOW$S  #IO.RVB,#RNLUN,#RNEFN,,R2,,<R0,#SEEDSZ>
+        BCS     80$
+        BR      30$
+;----------------------------------------------------------------------
+; RNWRIT - Write one 32-byte block to RN0:
+;
+; Inputs, output and errors as for RNREAD.
+;----------------------------------------------------------------------
+RNWRIT::
+        CALL    10$
+        QIOW$S  #IO.WVB,#RNLUN,#RNEFN,,R2,,<R0,#SEEDSZ>
+        BCS     80$
+        BR      30$
+10$:    CLR     RX.IOS(R5)
+        CLR     RX.IOS+2(R5)
+        CLR     RX.DSW(R5)
+        MOV     R5,R2
+        ADD     #RX.IOS,R2
+        RETURN
+30$:    CMPB    #IS.SUC,RX.IOS(R5)
+        BNE     90$
+        CMP     #SEEDSZ,RX.IOS+2(R5)
+        BNE     90$
+        CLC
+        RETURN
+80$:    MOV     $DSW,RX.DSW(R5)
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; RNCLR - Erase the seed, output and text buffers in the context
+;
+; Inputs:
+;   R5 = context
+;
+; Output:
+;   RX.SD, RX.RD and RX.LIN zeroed.  C cleared (by CLRB); other
+;   registers preserved.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNCLR::
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R5,R1
+        ADD     #RX.SD,R1
+        MOV     #<RXCSZ-RX.SD>,R2
+10$:    CLRB    (R1)+
+        SOB     R2,10$
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+        .END

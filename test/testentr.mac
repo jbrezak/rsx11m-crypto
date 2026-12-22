@@ -1,0 +1,595 @@
+;======================================================================
+; TESTENTR.MAC - privileged bounded entropy-harvest path gate
+;
+; The first execution of this task is intentionally manual.  User mode owns
+; diagnostics and fixtures.  ENTRUN enters system state once per sample,
+; relocates task buffers, maps context/SAB through KDSAR5/KDSAR6, calls the
+; CODE-only ENTHAR routine, restores both APRs, and returns through the saved
+; user register frame.
+;======================================================================
+
+        .TITLE  TESTENTR
+        .IDENT  /V01.01/
+        .ENABL  LC
+
+        .INCLUDE /LB:[11,10]RSXMC/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .INCLUDE /RNENT.INC/
+
+        .MCALL  .MSG,GIN$,DIR$,EXIT$S,SWSTK$,CALL,RETURN,ACNDF$
+        ACNDF$
+
+KD5REG==172372                  ; kernel D PAR5 hardware register
+KD6REG==172374                  ; kernel D PAR6 hardware register
+CNRSZ==16.                     ; guard words on each side
+CNRWD==052652
+MSABSZ==1000.                  ; mock SAB bytes (matches WRMD fixture)
+HSAMP==EHSIZE-EHTIME            ; bytes printed/compared per harvest
+HXDIG==HSAMP*2                  ; ASCII hex digits per harvest
+ACCSZ==EHSIZE-EHSHF             ; selected accounting bytes
+AXDIG==ACCSZ*2                  ; ASCII hex digits per accounting snapshot
+
+        .PSECT  DATA,D,RW
+        .EVEN
+ELOW:   .BLKW   CNRSZ
+ECTX:   .BLKB   EHSIZE
+        .EVEN
+EHIGH:  .BLKW   CNRSZ
+MSAB:   .BLKB   MSABSZ
+        .EVEN
+
+RSTAT:  .WORD   0
+RAPRS:  .BLKW   4               ; entry KDSAR5, exit KDSAR5, entry/exit KDSAR6
+FIDX:   .WORD   0
+SIDX:   .WORD   0
+ACHG:   .WORD   0
+PRVSMP: .BLKB   HSAMP
+PRVACC: .BLKB   ACCSZ
+HEXBUF: .BLKB   HXDIG+1
+        .EVEN
+
+VECTAB::
+        .WORD   D.VINT
+RELOC:: .WORD   $RELOC
+ABTIME::.WORD   $ABTIM
+FMSK2:: .WORD   $FMSK2
+SABPTR::.WORD   $SABPT
+VECLEN==<<.-VECTAB>/2>
+
+        .PSECT  DPB,D,RW
+TRNVEC: GIN$    GI.VEC,VECTAB,VECLEN
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        .MSG    <"TESTENTR V01.01: privileged harvest build gate">
+        DIR$    #TRNVEC
+        BCC     10$
+        .MSG    <"FAIL: vector translation">
+        JMP     90$
+10$:    TST     RELOC
+        BNE     15$
+        JMP     90$
+15$:
+        TST     ABTIME
+        BNE     20$
+        JMP     90$
+20$:
+        TST     FMSK2
+        BNE     25$
+        JMP     90$
+25$:
+        TST     SABPTR
+        BNE     30$
+        JMP     90$
+30$:
+
+        CALL    SABINI
+        CALL    TBASE
+        BCC     35$
+        .MSG    <"FAIL: context/time/APR base case">
+        JMP     90$
+35$:    CALL    TACCT
+        BCC     40$
+        .MSG    <"FAIL: mock accounting copy">
+        JMP     90$
+40$:    CALL    TLIVE
+        BCC     45$
+        .MSG    <"FAIL: live accounting snapshots">
+        JMP     90$
+45$:    CALL    TNOFEA
+        BCC     50$
+        .MSG    <"FAIL: F2.ACN-disabled fallback">
+        JMP     90$
+50$:    CALL    TNOSAB
+        BCC     55$
+        .MSG    <"FAIL: zero-SAB fallback">
+        JMP     90$
+55$:    CALL    TFAIL
+        BCC     60$
+        .MSG    <"FAIL: injected APR cleanup">
+        JMP     90$
+60$:    CALL    TREPET
+        BCC     65$
+        .MSG    <"FAIL: repeated bounded entries">
+        JMP     90$
+65$:    .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+90$:    .MSG    <"TESTENTR: FAIL">
+        EXIT$S
+
+; Initialize the mock SAB with the ACNDF$ fixture values used by WRMD.
+        .ENABL  LSB
+SABINI:
+        MOV     #MSAB,R0
+        MOV     #MSABSZ/2,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$
+        CLR     MSAB+B.SHF
+        CLR     MSAB+B.SHF+2
+        MOV     #522.,MSAB+B.DIR
+        MOV     #24769.,MSAB+B.DIR+2
+        MOV     #294.,MSAB+B.QIO
+        MOV     #65271.,MSAB+B.QIO+2
+        MOV     #109.,MSAB+B.CPU
+        MOV     #54400.,MSAB+B.CPU+2
+        MOV     #216.,MSAB+B.RND
+        MOV     #35056.,MSAB+B.RND+2
+        RETURN
+
+; Reset the context and both canary regions.  The translated ABTIM pointer is
+; installed while task DATA is directly visible.
+        .ENABL  LSB
+CTXINI:
+        MOV     #ECTX,R0
+        MOV     #EHSIZE/2,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$
+        MOV     ABTIME,ECTX+EHABTP
+        MOV     #ELOW,R0
+        MOV     #CNRSZ,R1
+20$:    MOV     #CNRWD,(R0)+
+        SOB     R1,20$
+        MOV     #EHIGH,R0
+        MOV     #CNRSZ,R1
+30$:    MOV     #CNRWD,(R0)+
+        SOB     R1,30$
+        RETURN
+
+; Save ENTRUN's returned status and APR snapshots in task DATA.
+        .ENABL  LSB
+SAVRES:
+        MOV     R0,RSTAT
+        MOV     R1,RAPRS
+        MOV     R2,RAPRS+2
+        MOV     R3,RAPRS+4
+        MOV     R4,RAPRS+6
+        RETURN
+
+; Verify both APRs equal their entry values and guards remain intact.
+        .ENABL  LSB
+CHKALL:
+        CMP     RAPRS,RAPRS+2
+        BNE     90$
+        CMP     RAPRS+4,RAPRS+6
+        BNE     90$
+        MOV     #ELOW,R0
+        MOV     #CNRSZ,R1
+10$:    CMP     #CNRWD,(R0)+
+        BNE     90$
+        SOB     R1,10$
+        MOV     #EHIGH,R0
+        MOV     #CNRSZ,R1
+20$:    CMP     #CNRWD,(R0)+
+        BNE     90$
+        SOB     R1,20$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Verify that every selected accounting output remains zero on fallback.
+        .ENABL  LSB
+CHKZER:
+        MOV     #ECTX+EHSHF,R0
+        MOV     #<EHSIZE-EHSHF>/2,R1
+10$:    TST     (R0)+
+        BNE     90$
+        SOB     R1,10$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Base relocation/time/counter case without accounting.
+        .ENABL  LSB
+TBASE:
+        CALL    CTXINI
+        CLR     ECTX+EHFEAT
+        CLR     ECTX+EHSABV
+        MOV     #ECTX,R0
+        CLR     R1
+        CLR     R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        BIT     #ES.TIM,ECTX+EHSTAT
+        BEQ     90$
+        BIT     #ES.ACN,ECTX+EHSTAT
+        BNE     90$
+        CMP     ECTX+EHCNTR,#1
+        BNE     90$
+        TST     ECTX+EHCNTR+2
+        BNE     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Accounting-present case using the deterministic task-owned SAB fixture.
+        .ENABL  LSB
+TACCT:
+        CALL    CTXINI
+        MOV     #EF.ACN,ECTX+EHFEAT
+        MOV     #MSAB,ECTX+EHSABV
+        MOV     #CNRWD,ECTX+EHSHF      ; prove zero B.SHF words are copied
+        MOV     #CNRWD,ECTX+EHSHF+2
+        MOV     #ECTX,R0
+        CLR     R1
+        MOV     #MSAB,R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        CMP     ECTX+EHSTAT,#ES.TIM!ES.ACN
+        BNE     90$
+        CMP     ECTX+EHSHF,#0
+        BNE     90$
+        CMP     ECTX+EHSHF+2,#0
+        BNE     90$
+        CMP     ECTX+EHDIR,#522.
+        BNE     90$
+        CMP     ECTX+EHDIR+2,#24769.
+        BNE     90$
+        CMP     ECTX+EHQIO,#294.
+        BNE     90$
+        CMP     ECTX+EHQIO+2,#65271.
+        BNE     90$
+        CMP     ECTX+EHCPU,#109.
+        BNE     90$
+        CMP     ECTX+EHCPU+2,#54400.
+        BNE     90$
+        CMP     ECTX+EHRND,#216.
+        BNE     90$
+        CMP     ECTX+EHRND+2,#35056.
+        BNE     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Observe the activated Executive accounting block through the live $SABPT
+; APR bias.  Exact values are deliberately not asserted, but at least one of
+; the five selected doublewords must move across eight user-separated samples.
+; An Executive without active accounting reports a skip rather than failure.
+        .ENABL  LSB
+TLIVE:
+        MOV     @FMSK2,R0
+        BIT     #EF.ACN,R0
+        BNE     10$
+        .MSG    <"TESTENTR live accounting: inactive">
+        CLC
+        RETURN
+10$:    MOV     @SABPTR,R2
+        BNE     20$
+        .MSG    <"TESTENTR live accounting: SAB unavailable">
+        CLC
+        RETURN
+
+20$:    CALL    CTXINI
+        MOV     @FMSK2,ECTX+EHFEAT
+        MOV     @SABPTR,ECTX+EHSABV
+        CLR     SIDX
+        CLR     ACHG
+        MOV     #8.,FIDX
+30$:    MOV     #ECTX,R0
+        CLR     R1
+        MOV     @SABPTR,R2             ; raw APR-loadable SAB bias
+        MOV     #1,R3                  ; descriptor is already a PAR bias
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        CMP     ECTX+EHSTAT,#ES.TIM!ES.ACN
+        BNE     90$
+
+        INC     SIDX
+        CMP     SIDX,#1
+        BEQ     60$
+        MOV     #ECTX+EHSHF,R0
+        MOV     #PRVACC,R1
+        MOV     #ACCSZ,R2
+40$:    CMPB    (R0)+,(R1)+
+        BNE     50$
+        SOB     R2,40$
+        BR      60$                    ; one stationary sample is permitted
+50$:    INC     ACHG
+
+60$:    MOV     #ECTX+EHSHF,R0
+        MOV     #PRVACC,R1
+        MOV     #ACCSZ,R2
+70$:    MOVB    (R0)+,(R1)+
+        SOB     R2,70$
+        MOV     #ECTX+EHSHF,R0
+        MOV     #HEXBUF,R1
+        MOV     #AXDIG,R2
+        CALL    HEXENC
+        MOV     #HEXBUF,R0
+        .MSG    <"TESTENTR live accounting %D: %I">,<SIDX,R0>
+
+        DEC     FIDX
+        BNE     30$
+        TST     ACHG
+        BEQ     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Feature-disabled and pointer-zero fallbacks are independent cases.
+        .ENABL  LSB
+TNOFEA:
+        CALL    CTXINI
+        CLR     ECTX+EHFEAT
+        MOV     #MSAB,ECTX+EHSABV
+        MOV     #ECTX,R0
+        CLR     R1
+        MOV     #MSAB,R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        CMP     ECTX+EHSTAT,#ES.TIM
+        BNE     90$
+        CALL    CHKZER
+        BCS     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+        .ENABL  LSB
+TNOSAB:
+        CALL    CTXINI
+        MOV     #EF.ACN,ECTX+EHFEAT
+        CLR     ECTX+EHSABV
+        MOV     #ECTX,R0
+        CLR     R1
+        CLR     R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        CMP     ECTX+EHSTAT,#ES.TIM
+        BNE     90$
+        CALL    CHKZER
+        BCS     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Inject failures before/after KDSAR5 and before/after KDSAR6 installation.
+        .ENABL  LSB
+TFAIL:
+        MOV     #1,FIDX
+10$:    CALL    CTXINI
+        MOV     #EF.ACN,ECTX+EHFEAT
+        MOV     #MSAB,ECTX+EHSABV
+        MOV     FIDX,ECTX+EHFAIL
+        MOV     #ECTX,R0
+        MOV     FIDX,R1
+        MOV     #MSAB,R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        CMP     RSTAT,FIDX
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        INC     FIDX
+        CMP     FIDX,#5
+        BLO     10$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; Re-enter system state eight times with the mock SAB mapped.  Each entry is
+; fully bounded and returns to task state before comparison, HEXENC, or .MSG.
+; Consecutive snapshots must differ; this proves source movement, not entropy
+; quality, and no accounting value receives entropy credit.
+        .ENABL  LSB
+TREPET:
+        CALL    CTXINI
+        MOV     #EF.ACN,ECTX+EHFEAT
+        MOV     #MSAB,ECTX+EHSABV
+        CLR     SIDX
+        MOV     #8.,FIDX
+10$:    MOV     #ECTX,R0
+        CLR     R1
+        MOV     #MSAB,R2
+        CLR     R3
+        CALL    ENTRUN
+        CALL    SAVRES
+        TST     RSTAT
+        BNE     90$
+        CALL    CHKALL
+        BCS     90$
+        CMP     ECTX+EHSTAT,#ES.TIM!ES.ACN
+        BNE     90$
+
+        INC     SIDX
+        CMP     SIDX,#1
+        BEQ     30$
+        MOV     #ECTX+EHTIME,R0
+        MOV     #PRVSMP,R1
+        MOV     #HSAMP,R2
+20$:    CMPB    (R0)+,(R1)+
+        BNE     30$
+        SOB     R2,20$
+        BR      90$                    ; identical consecutive harvests
+
+30$:    MOV     #ECTX+EHTIME,R0
+        MOV     #PRVSMP,R1
+        MOV     #HSAMP,R2
+40$:    MOVB    (R0)+,(R1)+
+        SOB     R2,40$
+
+        MOV     #ECTX+EHTIME,R0
+        MOV     #HEXBUF,R1
+        MOV     #HXDIG,R2
+        CALL    HEXENC
+        MOV     #HEXBUF,R0
+        .MSG    <"TESTENTR harvest %D: %I">,<SIDX,R0>
+
+        DEC     FIDX
+        BNE     10$
+        CMP     ECTX+EHCNTR,#8.
+        BNE     90$
+        TST     ECTX+EHCNTR+2
+        BNE     90$
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; ENTRUN - one privileged, bounded mapping/harvest entry.
+;
+; User input: R0=context VA, R1=failure phase, R2=SAB descriptor or zero,
+;             R3=0 to relocate an SAB task VA, R3=1 for a raw SAB PAR bias.
+; User output through the saved frame:
+;   R0=status, R1/R2=entry/exit KDSAR5, R3/R4=entry/exit KDSAR6.
+;
+; Final kernel-stack layout (offsets are octal):
+;   00 SAB normalized address, 02 SAB bias, 04 context normalized address,
+;   06 context bias, 10 descriptor mode, 12 SAB descriptor, 14 failure phase,
+;   16 old KDSAR6, 20 old KDSAR5; saved user frame begins at 22.
+        .ENABL  LSB
+ENTRUN:
+        SWSTK$  80$
+10$:    MOV     @#KD5REG,-(SP)         ;; preserve KDSAR5
+        MOV     @#KD6REG,-(SP)         ;; preserve KDSAR6
+        MOV     R1,-(SP)               ;; preserve injected phase
+        MOV     R2,-(SP)               ;; preserve SAB descriptor
+        MOV     R3,-(SP)               ;; preserve descriptor mode
+        CALL    @RELOC                 ;; R1=bias, R2=APR6-normalized context
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        TST     4(SP)                  ;; raw SAB PAR bias supplied?
+        BEQ     15$
+        MOV     6(SP),R1
+        MOV     #140000,R2
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        BR      30$
+15$:    TST     6(SP)                  ;; relocate task SAB before KDSAR5
+        BEQ     20$
+        MOV     6(SP),R0
+        CALL    @RELOC
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        BR      30$
+20$:    CLR     -(SP)
+        CLR     -(SP)
+
+30$:    MOV     4(SP),R0              ;; validate complete context extent
+        CMP     R0,#140000
+        BLO     70$
+        ADD     #EHSIZE,R0
+        BCS     70$
+        CMP     R0,#160000
+        BHI     70$
+        CMP     14(SP),#1             ;; injected before KDSAR5 install
+        BEQ     50$
+
+        MOV     6(SP),@#KD5REG
+        MOV     4(SP),R5
+        SUB     #20000,R5             ;; APR6-normalized to D-APR5 pointer
+        CMP     EHFAIL(R5),#2          ;; injected after KDSAR5 install
+        BEQ     55$
+
+        BIT     #EF.ACN,EHFEAT(R5)
+        BEQ     35$
+        TST     EHSABV(R5)
+        BEQ     35$
+        CMP     EHFAIL(R5),#3          ;; injected before KDSAR6 install
+        BEQ     60$
+        MOV     (SP),R0               ;; validate selected SAB extent
+        CMP     R0,#140000
+        BLO     75$
+        ADD     #B.RND+4,R0
+        BCS     75$
+        CMP     R0,#160000
+        BHI     75$
+        MOV     2(SP),@#KD6REG
+        CMP     EHFAIL(R5),#4          ;; injected after KDSAR6 install
+        BEQ     65$
+        MOV     (SP),R4
+        CALL    ENTHAR                 ;; CODE-only, directive-free leaf
+        CLR     R0
+        BR      40$
+
+35$:    CLR     R4
+        CALL    ENTHAR
+        CLR     R0
+        BR      45$
+
+40$:    MOV     16(SP),@#KD6REG       ;; KDSAR6 was installed
+45$:    MOV     20(SP),@#KD5REG       ;; always restore KDSAR5
+        BR      90$
+50$:    MOV     #1,R0
+        BR      85$
+55$:    MOV     #2,R0
+        BR      45$
+60$:    MOV     #3,R0
+        BR      45$
+65$:    MOV     #4,R0
+        BR      40$
+70$:    MOV     #5,R0                 ;; invalid context descriptor
+        BR      85$
+75$:    MOV     #6,R0                 ;; invalid SAB descriptor
+        BR      45$
+
+80$:    RETURN                        ; task-state continuation
+
+85$:    MOV     16(SP),@#KD6REG       ;; safe even when never replaced
+        MOV     20(SP),@#KD5REG
+90$:    MOV     SP,R3
+        ADD     #22,R3                ;; address saved user register frame
+        MOV     20(SP),4(R3)          ;; user R1 = entry KDSAR5
+        MOV     @#KD5REG,6(R3)        ;; user R2 = exit KDSAR5
+        MOV     16(SP),10(R3)         ;; user R3 = entry KDSAR6
+        MOV     @#KD6REG,12(R3)       ;; user R4 = exit KDSAR6
+        MOV     R0,2(R3)              ;; user R0 = status
+        ADD     #22,SP
+        RETURN
+
+        .DSABL  LSB
+        .END   START

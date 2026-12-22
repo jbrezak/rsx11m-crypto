@@ -1,0 +1,293 @@
+;======================================================================
+; TSTPPERF - Poly1305 baseline and per-phase timing, direct linked
+;
+; Keep this test source, workload counts, and INFO labels unchanged across
+; phases. The known tags come from spec/chacha20poly1305.py, which uses
+; independent Python big-integer arithmetic. Timing follows tstaperf.mac.
+;======================================================================
+
+        .TITLE  TSTPPF - Poly1305 performance
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN, PUSH, POP
+
+CNRSZ   = 16.
+CNRWD   = 052652
+HOTCNT  = 2400.
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+KEYRFC: .BYTE   ^X85,^X0D6,^X0BE,^X78,^X57,^X55,^X6D,^X33
+        .BYTE   ^X7F,^X44,^X52,^X0FE,^X42,^X0D5,^X06,^X0A8
+        .BYTE   ^X01,^X03,^X80,^X8A,^X0FB,^X0D,^X0B2,^X0FD
+        .BYTE   ^X4A,^X0BF,^X0F6,^X0AF,^X41,^X49,^X0F5,^X1B
+KEYZER: .REPT   32.
+        .BYTE   0.
+        .ENDR
+KEYONE: .REPT   32.
+        .BYTE   255.
+        .ENDR
+KEYSEQ: .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+        .BYTE   16.,17.,18.,19.,20.,21.,22.,23.
+        .BYTE   24.,25.,26.,27.,28.,29.,30.,31.
+
+MSG48:  .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+        .BYTE   16.,17.,18.,19.,20.,21.,22.,23.
+        .BYTE   24.,25.,26.,27.,28.,29.,30.,31.
+        .BYTE   32.,33.,34.,35.,36.,37.,38.,39.
+        .BYTE   40.,41.,42.,43.,44.,45.,46.,47.
+
+; Expected tags: HOTCNT repetitions of MSG48[0:16], then one-shot
+; MSG48[0:16], [0:32], and [0:48].
+EXHRFC: .BYTE   ^X021,^X045,^X0DA,^X0B4,^X0E5,^X099,^X0E0,^X075
+        .BYTE   ^X0E8,^X07C,^X090,^X060,^X05D,^X073,^X0AB,^X07A
+EXHZER: .REPT   16.
+        .BYTE   0.
+        .ENDR
+EXHONE: .BYTE   ^X0E1,^X0EF,^X0A6,^X081,^X056,^X039,^X028,^X04B
+        .BYTE   ^X0FD,^X0BE,^X014,^X04F,^X062,^X022,^X039,^X0F2
+EXHSEQ: .BYTE   ^X044,^X00A,^X049,^X044,^X057,^X0F6,^X0BC,^X06B
+        .BYTE   ^X0AE,^X06B,^X043,^X099,^X06D,^X0AA,^X05A,^X025
+EXP16:  .BYTE   ^X0A1,^X8A,^X0D,^X0E2,^X0BA,^X29,^X91,^X28
+        .BYTE   ^X30,^X3A,^X39,^X8E,^X28,^X0BD,^X0E4,^X0F0
+EXP32:  .BYTE   ^X0A0,^X0A5,^X0F,^X18,^X0E2,^X7E,^X3B,^X64
+        .BYTE   ^X0B5,^X5C,^X78,^X0B7,^X10,^X0BC,^X53,^X6B
+EXP48:  .BYTE   ^X7D,^X0FD,^X35,^X56,^X0A1,^X85,^X37,^X0C5
+        .BYTE   ^X0F,^X86,^X8E,^X4A,^X3D,^X0D,^X0EE,^X91
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CLO:    .BLKW   CNRSZ
+CTXP:   .BLKB   PLYCSZ
+CHI:    .BLKW   CNRSZ
+TAG:    .BLKB   16.
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TIKLO:  .BLKW
+TIKHI:  .BLKW
+TPS:    .BLKW
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        MOV     #CLO,R0
+        JSR     PC,CANINI
+        MOV     #CHI,R0
+        JSR     PC,CANINI
+
+        MOV     #KEYRFC,R0
+        MOV     #EXHRFC,R1
+        JSR     PC,TIMHOT
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        .MSG    <"INFO: POLYUP 16B RFC x2400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #KEYZER,R0
+        MOV     #EXHZER,R1
+        JSR     PC,TIMHOT
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+        .MSG    <"INFO: POLYUP 16B zeros x2400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #KEYONE,R0
+        MOV     #EXHONE,R1
+        JSR     PC,TIMHOT
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        .MSG    <"INFO: POLYUP 16B ones x2400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #KEYSEQ,R0
+        MOV     #EXHSEQ,R1
+        JSR     PC,TIMHOT
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:
+        .MSG    <"INFO: POLYUP 16B seq x2400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #16.,R2
+        MOV     #EXP16,R3
+        MOV     #2400.,R4
+        JSR     PC,TIMPKT
+        TST     R0
+        BEQ     50$
+        JMP     80$
+50$:
+        .MSG    <"INFO: POLY packet 16B x2400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #32.,R2
+        MOV     #EXP32,R3
+        MOV     #1200.,R4
+        JSR     PC,TIMPKT
+        TST     R0
+        BEQ     60$
+        JMP     80$
+60$:
+        .MSG    <"INFO: POLY packet 32B x1200 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #48.,R2
+        MOV     #EXP48,R3
+        MOV     #750.,R4
+        JSR     PC,TIMPKT
+        TST     R0
+        BEQ     70$
+        JMP     80$
+70$:
+        .MSG    <"INFO: POLY packet 48B x750 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #CLO,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BEQ     75$
+        JMP     80$
+75$:
+        MOV     #CHI,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: SOME TESTS FAILED">
+90$:    EXIT$S
+
+; Time HOTCNT full blocks without setup/final in the clock interval.
+; R0=key, R1=expected tag. Return R0=0 for a matching final tag.
+        .ENABL  LSB
+TIMHOT:
+        PUSH    <R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R3
+        MOV     R4,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+        DIR$    #GTIMB
+        MOV     #HOTCNT,R5
+10$:    MOV     #CTXP,R0
+        MOV     #MSG48,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+        SOB     R5,10$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     R2,TPS
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+        MOV     #TAG,R0
+        MOV     R3,R1
+        JSR     PC,CHK16
+90$:    POP     <R5,R4,R3>
+        RETURN
+
+; Time one fresh message per iteration, split after its first four bytes.
+; R2=total message length, R3=expected tag, R4=iteration count.
+        .ENABL  LSB
+TIMPKT:
+        PUSH    <R3,R4,R5>
+        MOV     R4,R5
+        MOV     R2,R4
+        DIR$    #GTIMB
+10$:    MOV     #KEYRFC,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+        MOV     #CTXP,R0
+        MOV     #MSG48,R1
+        MOV     #4.,R2
+        JSR     PC,POLYUP
+        MOV     #CTXP,R0
+        MOV     #MSG48+4.,R1
+        MOV     R4,R2
+        SUB     #4.,R2
+        JSR     PC,POLYUP
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+        SOB     R5,10$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     R2,TPS
+        MOV     #TAG,R0
+        MOV     R3,R1
+        JSR     PC,CHK16
+90$:    POP     <R5,R4,R3>
+        RETURN
+
+; Compare an oracle tag outside the timed interval.
+        .ENABL  LSB
+CHK16:
+        MOV     #16.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+90$:    POP     <R1>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        MOV     #CNRSZ,R2
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+
+; Ticks between two GTIM$ snapshots. Copied from tstaperf.mac.
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+90$:    POP     <R4,R3>
+        RETURN
+
+        .END    START

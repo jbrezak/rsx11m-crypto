@@ -1,0 +1,327 @@
+;======================================================================
+;  TSTNTPG.MAC TSTNTPG
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  sntrup761 guard-fill context high-water measurement.
+;======================================================================
+
+        .TITLE  TSTNTPG - sntrup761 guard measurement
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+GDSZ    = 1024.
+FPBSZ   = 15880.                ; full-context probe at current NMIN
+EPBSZ   = 3044.                 ; encap-context probe at current NEMIN
+GDBYT   = 132.
+
+        .PSECT  NTPGVD,RO,D
+
+SEED0:  .BYTE   0.,1.,2.,3.,4.,5.,6.,7.
+        .BYTE   8.,9.,10.,11.,12.,13.,14.,15.
+        .BYTE   16.,17.,18.,19.,20.,21.,22.,23.
+        .BYTE   24.,25.,26.,27.,28.,29.,30.,31.
+COIN0:  .BYTE   32.,33.,34.,35.,36.,37.,38.,39.
+        .BYTE   40.,41.,42.,43.,44.,45.,46.,47.
+        .BYTE   48.,49.,50.,51.,52.,53.,54.,55.
+        .BYTE   56.,57.,58.,59.,60.,61.,62.,63.
+
+MFKG:   .ASCIZ  /NTRKG full probe/
+MFDC:   .ASCIZ  /NTRDC full probe/
+MKGX:   .ASCIZ  /NTRKG export guard/
+MDCX:   .ASCIZ  /NTRDC export guard/
+MENC:   .ASCIZ  /NTRECE encap probe/
+OKKG:   .ASCIZ  /NTRKG parity: PASS/
+FLKG:   .ASCIZ  /NTRKG parity: FAIL/
+OKDC:   .ASCIZ  /NTRDC parity: PASS/
+FLDC:   .ASCIZ  /NTRDC parity: FAIL/
+OKEC:   .ASCIZ  /NTRECE parity: PASS/
+FLEC:   .ASCIZ  /NTRECE parity: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+        .PSECT  NTPGWK,D,RW
+NFAIL:  .WORD   0
+GDCNT:  .WORD   0
+GDFST:  .WORD   0
+GDLST:  .WORD   0
+GDVAL:  .WORD   0
+GDSIZ:  .WORD   0
+PBASE:  .WORD   0
+PLABL:  .WORD   0
+CTXREF: .BLKB   NTRCSZ
+CTXPRB: .BLKB   NTRCSZ+GDSZ
+PKREF:  .BLKB   NTRPKZ
+SKREF:  .BLKB   NTRSKZ
+PKPRB:  .BLKB   NTRPKZ
+SKPRB:  .BLKB   NTRSKZ
+CTREF:  .BLKB   NTRCTZ
+CTPRB:  .BLKB   NTRCTZ
+SSREF:  .BLKB   NTRSSZ
+SSPRB:  .BLKB   NTRSSZ
+        .EVEN
+
+        .PSECT  NTPGTS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        MOV     #CTXREF,R0
+        MOV     #SEED0,R1
+        MOV     #PKREF,R2
+        MOV     #SKREF,R3
+        JSR     PC,NTRKG
+
+        MOV     #CTXREF,R0
+        MOV     #PKREF,R1
+        MOV     #COIN0,R2
+        MOV     #CTREF,R3
+        MOV     #SSREF,R4
+        JSR     PC,NTREC
+
+        MOV     #CTXPRB+FPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDFILL
+        MOV     #CTXPRB,R0
+        MOV     #SEED0,R1
+        MOV     #PKPRB,R2
+        MOV     #SKPRB,R3
+        JSR     PC,NTRKG
+        MOV     #CTXPRB+FPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #MFKG,R0
+        MOV     #FPBSZ,R1
+        JSR     PC,GDOUT
+        MOV     #PKPRB,R0
+        MOV     #PKREF,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BNE     10$
+        MOV     #SKPRB,R0
+        MOV     #SKREF,R1
+        MOV     #NTRSKZ,R2
+        JSR     PC,VFYCHK
+10$:    BEQ     15$
+        MOV     #FLKG,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      20$
+15$:    MOV     #OKKG,R0
+        JSR     PC,MSGOUT
+20$:
+
+        MOV     #CTXPRB+FPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDFILL
+        MOV     #CTXPRB,R0
+        MOV     #CTREF,R1
+        MOV     #SKREF,R2
+        MOV     #SSPRB,R3
+        JSR     PC,NTRDC
+        MOV     #CTXPRB+FPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #MFDC,R0
+        MOV     #FPBSZ,R1
+        JSR     PC,GDOUT
+        MOV     #SSPRB,R0
+        MOV     #SSREF,R1
+        MOV     #NTRSSZ,R2
+        JSR     PC,VFYCHK
+        BEQ     25$
+        MOV     #FLDC,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      30$
+25$:    MOV     #OKDC,R0
+        JSR     PC,MSGOUT
+30$:
+
+        MOV     #CTXPRB+NTRCSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDFILL
+        MOV     #CTXPRB,R0
+        MOV     #SEED0,R1
+        MOV     #PKPRB,R2
+        MOV     #SKPRB,R3
+        JSR     PC,NTRKG
+        MOV     #CTXPRB+NTRCSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #MKGX,R0
+        MOV     #NTRCSZ,R1
+        JSR     PC,GDOUT
+        TST     GDCNT
+        BEQ     35$
+        INC     NFAIL
+35$:    MOV     #PKPRB,R0
+        MOV     #PKREF,R1
+        MOV     #NTRPKZ,R2
+        JSR     PC,VFYCHK
+        BNE     40$
+        MOV     #SKPRB,R0
+        MOV     #SKREF,R1
+        MOV     #NTRSKZ,R2
+        JSR     PC,VFYCHK
+40$:    BEQ     45$
+        MOV     #FLKG,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      50$
+45$:    MOV     #OKKG,R0
+        JSR     PC,MSGOUT
+50$:
+
+        MOV     #CTXPRB+NTRCSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDFILL
+        MOV     #CTXPRB,R0
+        MOV     #CTREF,R1
+        MOV     #SKREF,R2
+        MOV     #SSPRB,R3
+        JSR     PC,NTRDC
+        MOV     #CTXPRB+NTRCSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #MDCX,R0
+        MOV     #NTRCSZ,R1
+        JSR     PC,GDOUT
+        TST     GDCNT
+        BEQ     55$
+        INC     NFAIL
+55$:    MOV     #SSPRB,R0
+        MOV     #SSREF,R1
+        MOV     #NTRSSZ,R2
+        JSR     PC,VFYCHK
+        BEQ     60$
+        MOV     #FLDC,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      65$
+60$:    MOV     #OKDC,R0
+        JSR     PC,MSGOUT
+65$:
+
+        MOV     #CTXPRB+EPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDFILL
+        MOV     #CTXPRB,R0
+        MOV     #PKREF,R1
+        MOV     #COIN0,R2
+        MOV     #CTPRB,R3
+        MOV     #SSPRB,R4
+        JSR     PC,NTRECE
+        MOV     #CTXPRB+EPBSZ,R0
+        MOV     #GDSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #MENC,R0
+        MOV     #EPBSZ,R1
+        JSR     PC,GDOUT
+        MOV     #CTPRB,R0
+        MOV     #CTREF,R1
+        MOV     #NTRCTZ,R2
+        JSR     PC,VFYCHK
+        BNE     70$
+        MOV     #SSPRB,R0
+        MOV     #SSREF,R1
+        MOV     #NTRSSZ,R2
+        JSR     PC,VFYCHK
+70$:    BEQ     75$
+        MOV     #FLEC,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      80$
+75$:    MOV     #OKEC,R0
+        JSR     PC,MSGOUT
+80$:
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        BR      95$
+90$:    MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+95$:    EXIT$S
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+        .ENABL  LSB
+GDFILL:
+        MOVB    #GDBYT,(R0)+
+        SOB     R1,GDFILL
+        RETURN
+
+        .ENABL  LSB
+GDSCAN:
+        CLR     GDCNT
+        CLR     GDFST
+        CLR     GDLST
+        CLR     GDVAL
+        CLR     R2
+10$:    MOVB    (R0)+,R3
+        CMPB    R3,#GDBYT
+        BEQ     30$
+        TST     GDCNT
+        BNE     20$
+        MOV     R2,GDFST
+        BIC     #177400,R3
+        MOV     R3,GDVAL
+20$:    MOV     R2,GDLST
+        INC     GDCNT
+30$:    INC     R2
+        SOB     R1,10$
+        RETURN
+
+        .ENABL  LSB
+GDOUT:
+        MOV     R0,PLABL
+        MOV     R1,PBASE
+        MOV     R1,GDSIZ
+        TST     GDCNT
+        BEQ     10$
+        MOV     GDLST,R0
+        ADD     PBASE,R0
+        INC     R0
+        MOV     R0,GDSIZ
+10$:    MOV     PLABL,R0
+        JSR     PC,MSGOUT
+        MOV     GDCNT,R0
+        .MSG    <"changed=%D">,R0
+        MOV     GDFST,R0
+        .MSG    <"first=%D">,R0
+        MOV     GDLST,R0
+        .MSG    <"last=%D">,R0
+        MOV     GDSIZ,R0
+        .MSG    <"size=%D">,R0
+        RETURN
+
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:    TST     R3
+        BEQ     90$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     92$
+        DEC     R3
+        BR      10$
+90$:    CLR     R0
+        BR      94$
+92$:    MOV     #1.,R0
+94$:    MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .DSABL  LSB
+        .END    START

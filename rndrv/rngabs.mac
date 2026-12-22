@@ -1,0 +1,65 @@
+;======================================================================
+;  RNGABS.MAC RNGABS
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Absorb a seed into RN0:; the step shared by RESTORE and IMPORT.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGABS
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  RNGABS
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNABS - Absorb the context seed into RN0: and check the next output
+;
+; Writes RX.SD to RN0:, reads one block into RX.RD and rejects a block
+; equal to the seed.  This is a smoke test, not an entropy test.
+;
+; Inputs:
+;   R5 = context with the seed in RX.SD
+;
+; Output:
+;   C clear on success; else C set and R0 = RXE.xx.  R1, R2 clobbered.
+;
+; Errors:
+;   RXE.QI  write or read failed
+;   RXE.CM  output equals the seed
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNABS::
+        MOV     R5,R0
+        ADD     #RX.SD,R0
+        CALL    RNWRIT
+        BCS     80$
+        MOV     R5,R0
+        ADD     #RX.RD,R0
+        CALL    RNREAD
+        BCS     80$
+        MOV     R5,R1
+        ADD     #RX.SD,R1
+        MOV     R5,R2
+        ADD     #RX.RD,R2
+        MOV     #SEEDSZ,R0
+10$:    CMPB    (R1)+,(R2)+
+        BNE     20$
+        SOB     R0,10$
+        MOV     #RXE.CM,R0
+        BR      90$
+20$:    CLC
+        RETURN
+80$:    MOV     #RXE.QI,R0
+90$:    SEC
+        RETURN
+
+        .END

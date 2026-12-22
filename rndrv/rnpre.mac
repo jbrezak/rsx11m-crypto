@@ -1,0 +1,84 @@
+;======================================================================
+;  RNPRE.MAC RNPRE
+;
+;  Common definitions for the RN0 loadable driver and its tests.
+;======================================================================
+
+        .ENABL  LC
+
+        .MCALL  DCBDF$,SCBDF$,UCBDF$
+        DCBDF$
+        SCBDF$  ,,SYSDEF
+        UCBDF$
+
+        .INCLUDE /RNENT.INC/
+
+RN11   == 1                     ; one unit: RN0
+RNBSZ  == 32.                   ; fixed I/O buffer size
+
+; Private per-unit storage begins after the complete standard UCB.  This is
+; the stable Phase 4-7 layout: hidden conditioner state, exported QIO staging,
+; the tested entropy-harvest context, ChaCha scratch, fork/request state,
+; generation/accounting counters, and a final expansion reserve.
+;
+; The hidden state and scratch storage belong to the UCB.  The Executive fork
+; block does not: S.FRK and S.KS5 are part of the SCB in RNDAT.
+
+UXBAS  == U.CNT+2               ; first byte after the standard UCB
+UXPL0  == UXBAS                 ; hidden ChaCha/sponge state, 64 bytes
+UXBUF  == UXPL0+64.             ; separate exported QIO staging, 32 bytes
+UXENT  == UXBUF+RNBSZ           ; shared RNENTR context, EHSIZE bytes
+UXTIM  == UXENT+EHTIME          ; coherent absolute time, low word first
+UXCTR  == UXENT+EHCNTR          ; harvest-entry counter, low word first
+UXSCR  == UXENT+EHSIZE          ; ChaCha quarter-round address scratch, 8 bytes
+UXMIXP == UXSCR+8.              ; absorption byte position
+UXOUTN == UXMIXP+2              ; staged output bytes/position
+UXFLAG == UXOUTN+2              ; initialized/busy/health/accounting flags
+UXPHAS == UXFLAG+2              ; current request/fork phase
+UXBCRD == UXPHAS+2              ; compact breadcrumb bit mask
+UXERR  == UXBCRD+2              ; last internal/completion error
+UXCNT  == UXERR+2               ; saved/capped transfer count
+UXFUNC == UXCNT+2               ; saved I/O function/domain
+UXGEN  == UXFUNC+2              ; generation counter, low word first
+UXNON  == UXGEN+4               ; conditioning nonce, low word first
+UXCRED == UXNON+4               ; conservative entropy credit, low word first
+UXRSV  == UXCRED+4              ; reserved Phase 4-7 bookkeeping, 32 bytes
+UXEND  == UXRSV+32.
+UXSIZ  == UXEND-UXBAS           ; private bytes appended to each UCB
+
+; Phase 4 request ownership uses the first reserved word.  Subdividing UXRSV
+; does not change the installed UCB extent.
+UXPKT  == UXRSV                 ; packet preserved across $FORK
+
+; UXFLAG bits.
+UF.BSY == 1                     ; one packet owns the UCB/fork block
+UF.CAN == 2                     ; cancellation requested before continuation
+UF.ACN == 4                     ; most recent harvest copied accounting data
+UF.INI == 10                    ; ChaCha state constants initialized
+UF.SED == 20                    ; seeded by a privileged 32-byte write
+
+; UXPHAS values.
+UP.IDL == 0
+UP.INI == 1                     ; direct UC.QUE entry
+UP.XFR == 2                     ; caller transfer completed
+UP.WFR == 3                     ; waiting for fork continuation
+UP.HRV == 4                     ; bounded harvest active at fork level
+UP.CHA == 5                     ; ChaCha output/rekey transition active
+UP.DON == 6                     ; completion path entered
+
+; UXBCRD bits.  These persist after completion for post-crash inspection.
+UB.ENT == 1                     ; direct entry
+UB.XFR == 2                     ; program transfer complete
+UB.FRQ == 4                     ; $FORK requested
+UB.FRS == 10                    ; resumed at fork level
+UB.MAP == 20                    ; accounting SAB mapped in KDSAR6
+UB.RST == 40                    ; KDSAR6 restored
+UB.HRV == 100                   ; ENTHAR absorption complete
+UB.CHA == 200                   ; ChaCha output and rekey complete
+UB.CMP == 400                   ; $IOFIN completion entered
+
+; Compatibility names retained without retaining the old overlapping layout.
+UXPIX  == UXMIXP
+UXINI  == UXFLAG
+
+LD$RN  == 0                     ; RN is a loadable driver

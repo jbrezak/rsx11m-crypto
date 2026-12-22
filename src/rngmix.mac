@@ -1,0 +1,98 @@
+;======================================================================
+;  RNGMIX.MAC RNGMIX
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements RNGMIX cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGMIX
+;  VERSION:  2.00
+;======================================================================
+
+        .TITLE  RNGMIX - RN0: entropy acquisition
+	.IDENT	/V02.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]EXEMC/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  ALUN$S, QIOW$S, RETURN, PUSH, POP
+
+RNCXSZ= 78.              ; total context size in words (keep in sync with rngcore)
+RNCXSB= RNCXSZ*2         ; total context size in bytes
+
+        .IF NE, <RNCXSB-RNGCSZ>
+        .ERROR ; RNG context size mismatch
+        .ENDC
+
+;----------------------------------------------------------------------
+; RNMIX - Fill the context entropy block from RN0:
+;
+; Reads 32 bytes (the key) into the entropy block at the end of the
+; context.  The 12 nonce bytes are left as the caller's zeroed context.
+; The read is staged on the stack and copied only after the directive,
+; the IOSB status and the byte count have all been checked.  There is no
+; fallback source.
+;
+; Inputs:
+;   R0 = context address
+;   R1 = LUN to assign to RN0: (0 = none, which fails)
+;   R2 = event flag
+;
+; Output:
+;   C clear on success.  R0-R5 preserved.
+;
+; Errors:
+;   C set if the LUN is 0, RN0: cannot be assigned, the read is rejected
+;   or completes with an error (IE.DNR until seeded), or it is short.
+;   The context is unchanged.
+;----------------------------------------------------------------------
+RXIOSB  =0                      ; stack frame: IOSB, then staged bytes
+RXDATA  =4
+RXFRM   =36.
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+RNMIX::
+        PUSH    <R0,R1,R2,R3,R4>
+        SUB     #RXFRM,SP
+        MOV     R0,R4                   ; context
+        TST     R1
+        BEQ     70$
+        ALUN$S  R1,#"RN,#0
+        BCS     70$
+        MOV     SP,R3                   ; IOSB
+        CLR     (R3)
+        CLR     2(R3)
+        MOV     SP,R0
+        ADD     #RXDATA,R0
+        QIOW$S  #IO.RVB,R1,R2,,R3,,<R0,#32.>
+        BCS     70$
+        CMPB    #IS.SUC,RXIOSB(SP)
+        BNE     70$
+        CMP     #32.,RXIOSB+2(SP)
+        BNE     70$
+        MOV     SP,R3
+        ADD     #RXDATA,R3
+        ADD     #RNCXSB-44.,R4
+        MOV     #16.,R2
+10$:    MOV     (R3)+,(R4)+
+        SOB     R2,10$
+        CLR     R1                      ; R1 = 0: success
+        BR      80$
+70$:    MOV     #1,R1                   ; failure
+80$:    MOV     SP,R3                   ; erase the staged bytes
+        MOV     #RXFRM/2,R2
+85$:    CLR     (R3)+
+        SOB     R2,85$
+        ADD     #RXFRM,SP
+        ROR     R1                      ; C = failure flag
+        POP     <R4,R3,R2,R1,R0>        ; MOV leaves C alone
+        RETURN
+
+        .DSABL  LSB
+
+        .END

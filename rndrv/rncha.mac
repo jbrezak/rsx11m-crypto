@@ -1,0 +1,245 @@
+;======================================================================
+;  RNCHA.MAC RNCHA
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  ChaCha20 permutation core for the RN0 entropy driver.
+;  20-round in-place pool mixing: permutation only, no keystream
+;  add-back, no counter increment.  Not for stream cipher use.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNCHA
+;  VERSION:  1.01
+;----------------------------------------------------------------------
+;  Pool word format (lo:hi, RFC 8439 little-endian 32-bit):
+;    (addr+0) = lo 16-bit half; (addr+2) = hi 16-bit half.
+;    ASHC: R0=hi (even reg), R1=lo (odd reg).
+;
+;  Scratch area UXSCR (8 bytes in UCB extension, set by CHADR):
+;    UXSCR+0(R5)=&A  UXSCR+2(R5)=&B  UXSCR+4(R5)=&C  UXSCR+6(R5)=&D
+;
+;  Rotation implementation:
+;    <<<16: half-word swap (3 MOVs; no shift needed).
+;    <<<12: ASHC #12 fwd + ASHC #-20 wrap; CLR R2; BIC #170000,R3.
+;    <<<7:  ASHC #7  fwd + ASHC #-25 wrap; CLR R2; BIC #177600,R3.
+;    <<<8:  SWAB byte-rotation (~3x faster than ASHC on all PDP-11s).
+;           R0={H1,H0} R1={L1,L0}; SWAB->{H0,H1}{L0,L1};
+;           new D.hi={H0,L1}  new D.lo={L0,H1}.
+;           CLRB Rdst before BISB to avoid stale high-byte residue.
+;======================================================================
+
+        .TITLE  RNCHA
+        .IDENT  /V01.01/
+        .ENABL  LC
+        .INCLUDE /rnpre.mac/
+
+        .PSECT  CODE,I,RO
+
+; Materialize one quarter-round's four pool addresses directly in UXSCR.
+; The eight invocations in CHADR replace the former C20IDX memory table.
+; A, B, C, and D are byte offsets within the 64-byte pool.
+
+        .MACRO  QRSET A,B,C,D
+        MOV     R5,R0
+        ADD     #UXPL0+A,R0
+        MOV     R0,UXSCR+0(R5)
+        MOV     R5,R0
+        ADD     #UXPL0+B,R0
+        MOV     R0,UXSCR+2(R5)
+        MOV     R5,R0
+        ADD     #UXPL0+C,R0
+        MOV     R0,UXSCR+4(R5)
+        MOV     R5,R0
+        ADD     #UXPL0+D,R0
+        MOV     R0,UXSCR+6(R5)
+        CALL    CHAQR
+        .ENDM
+
+;----------------------------------------------------------------------
+; CHA20 - Full ChaCha20 Permutation (20 rounds = 10 double-rounds)
+;
+; Applies 10 double-rounds to the pool state at UXPL0(R5) in place.
+;
+; Inputs:
+;   R5 = UCB base address
+;   UXPL0(R5) = 64-byte pool state (modified in place)
+;
+; Output:
+;   Pool updated; R5 preserved; R3-R4 saved/restored; R0-R2 clobbered.
+;----------------------------------------------------------------------
+
+	.ENABL	LSB
+CHA20::
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     #10.,R4                 ; 10 double-rounds
+10$:    CALL    CHADR
+        SOB     R4,10$
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; CHADR - One ChaCha20 Double-Round (8 Quarter-Rounds)
+;
+; Expands the four column and four diagonal quarter-round address sets
+; directly into instructions.  There is no run-time constant/index table.
+;
+; Inputs:
+;   R5 = UCB base address
+; Output:
+;   Pool slots updated; R5 preserved; R0-R4 clobbered.
+;----------------------------------------------------------------------
+
+        .ENABL  LSB
+CHADR::
+        QRSET   0.,16.,32.,48.          ; column (0,4,8,12)
+        QRSET   4.,20.,36.,52.          ; column (1,5,9,13)
+        QRSET   8.,24.,40.,56.          ; column (2,6,10,14)
+        QRSET   12.,28.,44.,60.         ; column (3,7,11,15)
+        QRSET   0.,20.,40.,60.          ; diagonal (0,5,10,15)
+        QRSET   4.,24.,44.,48.          ; diagonal (1,6,11,12)
+        QRSET   8.,28.,32.,52.          ; diagonal (2,7,8,13)
+        QRSET   12.,16.,36.,56.         ; diagonal (3,4,9,14)
+        RETURN
+
+;----------------------------------------------------------------------
+; CHAQR - ChaCha20 Quarter-Round
+;
+; Performs one full quarter-round on pool words A, B, C, D using
+; addresses set in UXSCR(R5) by CHADR:
+;   A+=B; D^=A; D<<<=16   C+=D; B^=C; B<<<=12
+;   A+=B; D^=A; D<<<=8    C+=D; B^=C; B<<<=7
+;
+; Inputs:
+;   R5 = UCB address
+;   UXSCR+0(R5) = address of pool word A
+;   UXSCR+2(R5) = address of pool word B
+;   UXSCR+4(R5) = address of pool word C
+;   UXSCR+6(R5) = address of pool word D
+;
+; Output:
+;   A, B, C, D updated in pool; R5 preserved; R4 saved/restored;
+;   R0-R3 clobbered.
+;----------------------------------------------------------------------
+
+	.ENABL	LSB
+CHAQR::
+        MOV     R4,-(SP)
+
+; --- A += B ---
+        MOV     UXSCR+0(R5),R0          ; R0 = &A
+        MOV     UXSCR+2(R5),R1          ; R1 = &B
+        ADD     (R1),(R0)               ; A.lo += B.lo
+        ADC     2(R0)                   ; carry into A.hi
+        ADD     2(R1),2(R0)             ; A.hi += B.hi
+
+; --- D ^= A ---
+        MOV     UXSCR+6(R5),R1          ; R1 = &D
+        MOV     (R0),R4
+        XOR     R4,(R1)                 ; D.lo ^= A.lo
+        MOV     2(R0),R4
+        XOR     R4,2(R1)                ; D.hi ^= A.hi
+
+; --- D <<<= 16  [swap halves] ---
+        MOV     (R1),R0
+        MOV     2(R1),(R1)
+        MOV     R0,2(R1)
+
+; --- C += D ---
+        MOV     UXSCR+4(R5),R0          ; R0 = &C
+        MOV     UXSCR+6(R5),R1          ; R1 = &D
+        ADD     (R1),(R0)               ; C.lo += D.lo
+        ADC     2(R0)                   ; carry into C.hi
+        ADD     2(R1),2(R0)             ; C.hi += D.hi
+
+; --- B ^= C ---
+        MOV     UXSCR+2(R5),R1          ; R1 = &B
+        MOV     (R0),R4
+        XOR     R4,(R1)
+        MOV     2(R0),R4
+        XOR     R4,2(R1)
+
+; --- B <<<= 12 ---
+        MOV     2(R1),R0                ; R0 = B.hi (at +2 in lo:hi layout)
+        MOV     (R1),R1                 ; R1 = B.lo (at +0)
+        MOV     R0,R2                   ; R2:R3 = copy for wrap
+        MOV     R1,R3
+        ASHC    #12.,R0                 ; forward shift  (R0=hi, R1=lo)
+        ASHC    #-20.,R2                ; wrap: top 12 bits -> positions [11:0]
+        CLR     R2                      ; zero sign-extended high word
+        BIC     #170000,R3              ; zero sign-extended bits [15:12]
+        BIS     R2,R0
+        BIS     R3,R1
+        MOV     UXSCR+2(R5),R2          ; R2 = &B
+        MOV     R1,(R2)                 ; store B.lo at (R2)+0
+        MOV     R0,2(R2)                ; store B.hi at (R2)+2
+
+; --- A += B ---
+        MOV     UXSCR+0(R5),R0
+        MOV     UXSCR+2(R5),R1
+        ADD     (R1),(R0)               ; A.lo += B.lo
+        ADC     2(R0)                   ; carry into A.hi
+        ADD     2(R1),2(R0)             ; A.hi += B.hi
+
+; --- D ^= A ---
+        MOV     UXSCR+6(R5),R1
+        MOV     (R0),R4
+        XOR     R4,(R1)
+        MOV     2(R0),R4
+        XOR     R4,2(R1)
+
+; --- D <<<= 8 (SWAB byte-rotation; ~3x faster than ASHC on all PDP-11s) ---
+;   Entry: R1 = &D (address of D's lo half in pool)
+;   R0={H1,H0} R1={L1,L0};  SWAB -> {H0,H1} {L0,L1}
+;   new D.hi={H0,L1}  new D.lo={L0,H1}
+        MOV     2(R1),R0                ; R0 = D.hi  {H1,H0}
+        MOV     (R1),R1                 ; R1 = D.lo  {L1,L0}
+        SWAB    R0                      ; R0 = {H0,H1}
+        SWAB    R1                      ; R1 = {L0,L1}
+        MOV     R0,R2
+        CLRB    R2                      ; R2 = {H0,0}
+        BISB    R1,R2                   ; R2 = {H0,L1} = new D.hi
+        CLRB    R1                      ; R1 = {L0,0}
+        BISB    R0,R1                   ; R1 = {L0,H1} = new D.lo
+        MOV     R2,R0                   ; R0 = new D.hi
+        MOV     UXSCR+6(R5),R2
+        MOV     R1,(R2)                 ; store D.lo at (R2)+0
+        MOV     R0,2(R2)                ; store D.hi at (R2)+2
+
+; --- C += D ---
+        MOV     UXSCR+4(R5),R0
+        MOV     UXSCR+6(R5),R1
+        ADD     (R1),(R0)               ; C.lo += D.lo
+        ADC     2(R0)                   ; carry into C.hi
+        ADD     2(R1),2(R0)             ; C.hi += D.hi
+
+; --- B ^= C ---
+        MOV     UXSCR+2(R5),R1
+        MOV     (R0),R4
+        XOR     R4,(R1)
+        MOV     2(R0),R4
+        XOR     R4,2(R1)
+
+; --- B <<<= 7 ---
+        MOV     2(R1),R0                ; R0 = B.hi
+        MOV     (R1),R1                 ; R1 = B.lo
+        MOV     R0,R2
+        MOV     R1,R3
+        ASHC    #7.,R0
+        ASHC    #-25.,R2                ; wrap: top 7 bits -> positions [6:0]
+        CLR     R2                      ; zero sign-extended high word
+        BIC     #177600,R3              ; zero sign-extended bits [15:7]
+        BIS     R2,R0
+        BIS     R3,R1
+        MOV     UXSCR+2(R5),R2
+        MOV     R1,(R2)                 ; store B.lo at (R2)+0
+        MOV     R0,2(R2)                ; store B.hi at (R2)+2
+
+        MOV     (SP)+,R4
+        RETURN
+
+        .DSABL  LSB
+
+        .END

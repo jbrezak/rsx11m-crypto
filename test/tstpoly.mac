@@ -1,0 +1,287 @@
+;======================================================================
+;  TSTPOLY.MAC TSTPOL
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTPOL test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTPOL
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTPOL - Poly1305 RFC 8439 Test Driver
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S
+
+        .PSECT  CONST,D,RO
+LABP1:  .ASCIZ  /Poly1305 RFC8439 single/
+        .EVEN
+LABP2:  .ASCIZ  /Poly1305 RFC8439 split/
+        .EVEN
+LABP3:  .ASCIZ  /Poly1305 empty message/
+        .EVEN
+LABP4:  .ASCIZ  /Poly1305 len16 boundary/
+        .EVEN
+LABP5:  .ASCIZ  /Poly1305 len17 boundary/
+        .EVEN
+LABP6:  .ASCIZ  /Poly1305 len32 two-block/
+        .EVEN
+LABP7:  .ASCIZ  /Poly1305 len33 split/
+        .EVEN
+LABP8:  .ASCIZ  /Poly1305 ff32 carry/
+        .EVEN
+LABR:   .ASCIZ  /Poly1305 clamped r state/
+        .EVEN
+LABH1:  .ASCIZ  /Poly1305 RFC h after block 1/
+        .EVEN
+LABH2:  .ASCIZ  /Poly1305 RFC h after block 2/
+        .EVEN
+LABF1:  .ASCIZ  /Poly1305 ff h after block 1/
+        .EVEN
+LABF2:  .ASCIZ  /Poly1305 ff h after block 2/
+        .EVEN
+
+EXP1:   .ASCIZ  /A8061DC1305136C6C22B8BAF0C0127A9/
+        .EVEN
+EXP0:   .ASCIZ  /0103808AFB0DB2FD4ABFF6AF4149F51B/
+        .EVEN
+EXP16:  .ASCIZ  /A2291A363DEF0B53845FA4126A6AD364/
+        .EVEN
+EXP17:  .ASCIZ  /F735C97F7308FD79222447FE76A96872/
+        .EVEN
+EXP32:  .ASCIZ  /E4A30DC29ABBA238E086B49B2916F440/
+        .EVEN
+EXP33:  .ASCIZ  /45B320CBEFF5D7B485F3487C4D74DADD/
+        .EVEN
+EXPFF:  .ASCIZ  /8B757D46709A646E57BF458A2CCC0882/
+        .EVEN
+ERCL:   .ASCIZ  /8502B5038B0050015501DB00C00311015202030054011B000800/
+        .EVEN
+EH1:    .ASCIZ  /FC03200369022302EB01F7011401BA026401270178033102C802/
+        .EVEN
+EH2:    .ASCIZ  /DE00CC024403A803B40333037C02FE013300EC00F202B602D802/
+        .EVEN
+EF1:    .ASCIZ  /8001C000480018020701A202C00036008F008400390154021600/
+        .EVEN
+EF2:    .ASCIZ  /7B00D902360370018502D301F50398022B031B00F102AA036203/
+        .EVEN
+
+KEY1:   .BYTE   ^X85,^X0D6,^X0BE,^X78,^X57,^X55,^X6D,^X33
+        .BYTE   ^X7F,^X44,^X52,^X0FE,^X42,^X0D5,^X06,^X0A8
+        .BYTE   ^X01,^X03,^X80,^X8A,^X0FB,^X0D,^X0B2,^X0FD
+        .BYTE   ^X4A,^X0BF,^X0F6,^X0AF,^X41,^X49,^X0F5,^X1B
+        .EVEN
+
+KEY2:   .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .EVEN
+
+MSG1:   .ASCIZ  /Cryptographic Forum Research Group/
+LEN1    = 34.
+SPL1    = 10.
+SPL2    = LEN1-SPL1
+        .EVEN
+
+MSG33:  .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .BYTE   ^X20
+        .EVEN
+
+MSGFF:  .BYTE   ^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF
+        .BYTE   ^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF
+        .BYTE   ^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF
+        .BYTE   ^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF,^X0FF
+        .EVEN
+
+        .PSECT  DATA,D,RW
+CTXP:   .BLKB   PLYCSZ
+TAG:    .BLKB   16.
+HXTAG:  .BLKB   33.
+HXH:    .BLKB   53.
+        .EVEN
+
+        .PSECT  CODE,I,RO
+
+.MACRO TPOLY LAB, KEY, MSG, LEN, EXP
+        MOV     #KEY,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+
+        MOV     #CTXP,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+
+        MOV     #TAG,R0
+        MOV     #HXTAG,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXP,R1
+        MOV     #HXTAG,R2
+        JSR     PC,VERIFY
+.ENDM
+
+.MACRO CHKST LAB, BUF, NDIG, EXP
+        MOV     #BUF,R0
+        MOV     #HXH,R1
+        MOV     #NDIG,R2
+        JSR     PC,HEXENC
+
+        MOV     #LAB,R0
+        MOV     #EXP,R1
+        MOV     #HXH,R2
+        JSR     PC,VERIFY
+.ENDM
+
+        .ENABL  LSB
+START::
+        ; Gate internal representation before checking final tags.
+        MOV     #KEY1,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+        CHKST   LABR,CTXP,52.,ERCL
+
+        MOV     #CTXP,R0
+        MOV     #MSG1,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+        CHKST   LABH1,CTXP+42.,52.,EH1
+
+        MOV     #CTXP,R0
+        MOV     #MSG1+16.,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+        CHKST   LABH2,CTXP+42.,52.,EH2
+
+        MOV     #KEY2,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+
+        MOV     #CTXP,R0
+        MOV     #MSGFF,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+        CHKST   LABF1,CTXP+42.,52.,EF1
+
+        MOV     #CTXP,R0
+        MOV     #MSGFF+16.,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+        CHKST   LABF2,CTXP+42.,52.,EF2
+
+        ; RFC 8439 Section 2.5.2
+        TPOLY   LABP1,KEY1,MSG1,LEN1,EXP1
+
+        ; Same vector using split updates
+        MOV     #KEY1,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+
+        MOV     #CTXP,R0
+        MOV     #MSG1,R1
+        MOV     #SPL1,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #MSG1+SPL1,R1
+        MOV     #SPL2,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+
+        MOV     #TAG,R0
+        MOV     #HXTAG,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABP2,R0
+        MOV     #EXP1,R1
+        MOV     #HXTAG,R2
+        JSR     PC,VERIFY
+
+        ; Empty message => tag == s
+        MOV     #KEY1,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+
+        MOV     #TAG,R0
+        MOV     #HXTAG,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABP3,R0
+        MOV     #EXP0,R1
+        MOV     #HXTAG,R2
+        JSR     PC,VERIFY
+
+        ; Boundary vectors for full-block and reduction coverage
+        TPOLY   LABP4,KEY2,MSG33,16.,EXP16
+        TPOLY   LABP5,KEY2,MSG33,17.,EXP17
+        TPOLY   LABP6,KEY2,MSG33,32.,EXP32
+        TPOLY   LABP8,KEY2,MSGFF,32.,EXPFF
+
+        ; Split across 1, 16, and 32 byte boundaries
+        MOV     #KEY2,R0
+        MOV     #CTXP,R1
+        JSR     PC,POLYIN
+
+        MOV     #CTXP,R0
+        MOV     #MSG33,R1
+        MOV     #1.,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #MSG33+1.,R1
+        MOV     #15.,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #MSG33+16.,R1
+        MOV     #1.,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #MSG33+17.,R1
+        MOV     #16.,R2
+        JSR     PC,POLYUP
+
+        MOV     #CTXP,R0
+        MOV     #TAG,R1
+        JSR     PC,POLYFN
+
+        MOV     #TAG,R0
+        MOV     #HXTAG,R1
+        MOV     #32.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABP7,R0
+        MOV     #EXP33,R1
+        MOV     #HXTAG,R2
+        JSR     PC,VERIFY
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+        .DSABL  LSB
+        .END    START

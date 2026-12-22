@@ -1,0 +1,212 @@
+;======================================================================
+; DNSTIM -- TSIG UTC time
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSTIM
+        .IDENT  /V01.00/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  GTIM$S,CALL,RETURN,PUSH,POP
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DOFF -- parse optional SYS$UTC_OFFSET (minutes local minus UTC).
+; Contract: Reads SYS$UTC_OFFSET; C clear with OFFSET.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DOFF:
+        CLR     OFFSET
+        MOV     #LOFF,R0
+        MOV     #LOFFL,R1
+        MOV     #OFFBF,R2
+        MOV     #30.,R3
+        CALL    DLON
+        BCS     80$             ; absent means UTC
+        MOV     R0,OFFLEN
+        MOV     #OFFBF,R1
+        MOV     OFFLEN,R2
+        MOV     #1,R4
+        CMPB    (R1),#'-
+        BNE     10$
+        MOV     #-1,R4
+        INC     R1
+        DEC     R2
+        BR      20$
+10$:    CMPB    (R1),#'+
+        BNE     20$
+        INC     R1
+        DEC     R2
+20$:    TST     R2
+        BNE     500$
+        JMP     90$
+500$:
+30$:    MOVB    (R1)+,R0
+        BIC     #177400,R0
+        SUB     #'0,R0
+        BPL     505$
+        JMP     90$
+505$:
+        CMP     R0,#9.
+        BLOS    510$
+        JMP     90$
+510$:
+        MOV     OFFSET,R3
+        ASL     R3
+        MOV     R3,R5
+        ASL     R3
+        ASL     R3
+        ADD     R5,R3
+        ADD     R0,R3
+        CMP     R3,#840.
+        BLOS    515$
+        JMP     90$
+515$:
+        MOV     R3,OFFSET
+        SOB     R2,30$
+        TST     R4
+        BPL     80$
+        NEG     OFFSET
+80$:    CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DTIME -- GTIM calendar to unsigned seconds, then to TSIG 48-bit.
+; Contract: Reads GTIM$; C clear with six-byte TIMB.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+; Date range 1970..2099 fits unsigned 32-bit seconds.
+        .ENABL  LSB
+DTIME::
+        CALL    DOFF
+        BCC     500$
+        JMP     90$
+500$:
+        GTIM$S  #TMB
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     TMB,YEAR
+        ADD     #1900.,YEAR
+        CMP     YEAR,#1970.
+        BHIS    510$
+        JMP     90$
+510$:
+        CMP     YEAR,#2099.
+        BLOS    515$
+        JMP     90$
+515$:
+        MOV     TMB+G.TIMO,MONTH
+        CMP     MONTH,#1
+        BHIS    520$
+        JMP     90$
+520$:
+        CMP     MONTH,#12.
+        BLOS    525$
+        JMP     90$
+525$:
+        CMP     TMB+G.TIHR,#23.
+        BLOS    530$
+        JMP     90$
+530$:
+        CMP     TMB+G.TIMI,#59.
+        BLOS    535$
+        JMP     90$
+535$:
+        CMP     TMB+G.TISC,#59.
+        BLOS    540$
+        JMP     90$
+540$:
+        CLR     DAYCNT
+        MOV     #1970.,R4
+10$:    CMP     R4,YEAR
+        BHIS    20$
+        ADD     #365.,DAYCNT
+        BIT     #3,R4           ; leap every fourth year in range
+        BNE     15$
+        INC     DAYCNT
+15$:    INC     R4
+        BR      10$
+20$:    MOV     #1,R4
+25$:    CMP     R4,MONTH
+        BHIS    40$
+        MOV     R4,R0
+        DEC     R0
+        ASL     R0
+        ADD     MDAYS(R0),DAYCNT
+        CMP     R4,#2
+        BNE     30$
+        BIT     #3,YEAR
+        BNE     30$
+        INC     DAYCNT
+30$:    INC     R4
+        BR      25$
+40$:    MOV     R4,R0
+        DEC     R0
+        ASL     R0
+        MOV     MDAYS(R0),R1
+        CMP     R4,#2
+        BNE     45$
+        BIT     #3,YEAR
+        BNE     45$
+        INC     R1
+45$:    MOV     TMB+G.TIDA,R0
+        CMP     R0,#1
+        BHIS    545$
+        JMP     90$
+545$:
+        CMP     R0,R1
+        BLOS    550$
+        JMP     90$
+550$:
+        DEC     R0
+        ADD     R0,DAYCNT
+        CLR     TLO
+        CLR     THI
+        MOV     DAYCNT,R3
+        BEQ     55$
+50$:    ADD     #20864.,TLO     ; 86400 = 65536 + 20864
+        ADC     THI
+        INC     THI
+        SOB     R3,50$
+55$:    MOV     TMB+G.TIHR,R3
+        BEQ     65$
+60$:    ADD     #3600.,TLO
+        ADC     THI
+        SOB     R3,60$
+65$:    MOV     TMB+G.TIMI,R3
+        BEQ     75$
+70$:    ADD     #60.,TLO
+        ADC     THI
+        SOB     R3,70$
+75$:    ADD     TMB+G.TISC,TLO
+        ADC     THI
+        MOV     OFFSET,R3
+        BEQ     80$
+        BPL     77$
+        NEG     R3
+76$:    ADD     #60.,TLO
+        ADC     THI
+        SOB     R3,76$
+        BR      80$
+77$:    SUB     #60.,TLO
+        SBC     THI
+        SOB     R3,77$
+80$:    CLR     R0
+        MOVB    R0,TIMB
+        MOVB    R0,TIMB+1
+        MOV     THI,R0
+        SWAB    R0
+        MOVB    R0,TIMB+2
+        MOVB    THI,TIMB+3
+        MOV     TLO,R0
+        SWAB    R0
+        MOVB    R0,TIMB+4
+        MOVB    TLO,TIMB+5
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+        .END

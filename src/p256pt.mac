@@ -1,0 +1,1191 @@
+;======================================================================
+;  P256PT.MAC P256PT
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  P-256 point arithmetic.  The public Phase 4 entry points keep the
+;  conservative affine formulas behind Jacobian entry points.  Phase 5b
+;  adds inversion-free Jacobian double/add helpers for the scalar ladder.
+;
+;  All constants are initialized into caller-owned workspace with MOV
+;  instructions.  No data psect or static tables are used.
+;
+;  PTONE/PTISZ/PTJAC1/PTCSJ made global (visibility-only, no behavior
+;  change) so O3's production fixed-window P25SCG (src/p256scm.mac)
+;  can call them directly instead of duplicating them or introducing a
+;  new masking primitive -- PTCSJ's existing conditional-swap already
+;  gives P25SCG's constant-time selects everything a new one-way
+;  select would, applied to buffers (a mixed-add's exceptional-case
+;  candidates, a round's rejected candidate sum) that are recomputed
+;  fresh on every use, so the swap's discarded half is never read
+;  again. PTINF's own need is covered by the existing global SCJZER.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   P256PT
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  P256PT - P-256 point arithmetic
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN
+
+        .PSECT  CODE,I,RO
+
+PTFWK   = 0.                    ; FLDWSZ field workspace
+PTA     = 132.                  ; affine point A, 64 bytes
+PTB     = 196.                  ; affine point B, 64 bytes
+PTQJ    = 260.                  ; temporary Jacobian point, 96 bytes
+PTT0    = 356.                  ; 32-byte field temporary slots
+PTT1    = 388.
+PTT2    = 420.
+PTT3    = 452.
+PTT4    = 484.
+PTT5    = 516.
+PTT6    = 548.
+PTT7    = 580.
+PTF0    = 612.                  ; one-word temporary flags
+PTF1    = 614.
+PTDUB   = 616.                  ; temporary Jacobian double, 96 bytes
+
+;----------------------------------------------------------------------
+; PTONE -- set a 256-bit field element to one
+;
+; Input:
+;   R1 = destination
+;----------------------------------------------------------------------
+PTONE::
+        .ENABL  LSB
+        JSR     PC,MPZER
+        MOV     #1.,-32.(R1)
+        RETURN
+
+;----------------------------------------------------------------------
+; PTTHRE -- set a 256-bit field element to three
+;
+; Input:
+;   R1 = destination
+;----------------------------------------------------------------------
+PTTHRE:
+        .ENABL  LSB
+        JSR     PC,MPZER
+        MOV     #3.,-32.(R1)
+        RETURN
+
+;----------------------------------------------------------------------
+; PTINF -- set a Jacobian point to infinity (Z=0)
+;
+; Input:
+;   R1 = destination point (96 bytes)
+;----------------------------------------------------------------------
+PTINF:
+        .ENABL  LSB
+        MOV     #48.,R0
+10$:    CLR     (R1)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; PTISZ -- constant-time field zero test
+;
+; Input:
+;   R1 = field element
+;
+; Output:
+;   R0 = 1 if zero, 0 otherwise
+;----------------------------------------------------------------------
+PTISZ::
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        CLR     R3
+        MOV     #16.,R4
+10$:    BIS     (R1)+,R3
+        SOB     R4,10$
+        MOV     R3,R0
+        NEG     R0
+        BIS     R3,R0
+        ASL     R0
+        MOV     #0,R0
+        ADC     R0
+        MOV     #1.,R3
+        XOR     R3,R0
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; PTCSJ -- constant-time conditional swap of two Jacobian points
+;
+; Inputs:
+;   R1 = point A, R2 = point B, R3 = swap flag
+;----------------------------------------------------------------------
+PTCSJ::
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        JSR     PC,CSWAP
+        MOV     (SP),R3
+        JSR     PC,CSWAP
+        MOV     (SP)+,R3
+        JSR     PC,CSWAP
+        RETURN
+
+;----------------------------------------------------------------------
+; PTCPJ -- copy a Jacobian point
+;
+; Inputs:
+;   R1 = source, R2 = destination
+;----------------------------------------------------------------------
+PTCPJ:
+        .ENABL  LSB
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        RETURN
+
+;----------------------------------------------------------------------
+; PTJAC1 -- write affine X/Y plus Z=1 as Jacobian output
+;
+; Inputs:
+;   R1 = affine X
+;   R2 = affine Y
+;   R3 = Jacobian destination
+;----------------------------------------------------------------------
+PTJAC1::
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     (SP),R2
+        JSR     PC,MPCPY
+        MOV     2.(SP),R1
+        MOV     (SP),R2
+        ADD     #32.,R2
+        JSR     PC,MPCPY
+        MOV     (SP),R1
+        ADD     #64.,R1
+        JSR     PC,PTONE
+        ADD     #6.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; P25JDB -- Jacobian point double without field inversion
+;
+; Math:
+;   XX = X1^2
+;   YY = Y1^2
+;   YYYY = YY^2
+;   ZZ = Z1^2
+;   S = 2*((X1+YY)^2-XX-YYYY)
+;   M = 3*(XX-ZZ^2)
+;   X3 = M^2 - 2*S
+;   Y3 = M*(S-X3) - 8*YYYY
+;   Z3 = (Y1+Z1)^2 - YY - ZZ
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point P
+;   R3 = Jacobian output 2P
+;----------------------------------------------------------------------
+P25JDB::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        MOV     8.(SP),R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        JSR     PC,P256SQR             ; t0 = XX
+
+        MOV     8.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t1 = YY
+
+        MOV     R4,R1
+        ADD     #PTT1,R1
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t2 = YYYY
+
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t3 = ZZ
+
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t4 = ZZ^2
+
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256ADD             ; t5 = X1 + YY
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT2,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256ADD             ; t5 = S
+
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     R4,R3
+        ADD     #PTT6,R3
+        JSR     PC,P256SUB             ; t6 = XX - ZZ^2
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT6,R2
+        MOV     R4,R3
+        ADD     #PTT6,R3
+        JSR     PC,P256ADD             ; t6 = M
+
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t7 = M^2
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     4.(SP),R3
+        JSR     PC,P256SUB             ; X3
+
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     4.(SP),R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB             ; S-X3
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256ADD             ; 2*YYYY
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256ADD             ; 4*YYYY
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256ADD             ; 8*YYYY
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT2,R2
+        MOV     4.(SP),R3
+        ADD     #32.,R3
+        JSR     PC,P256SUB             ; Y3
+
+        MOV     8.(SP),R1
+        ADD     #32.,R1
+        MOV     8.(SP),R2
+        ADD     #64.,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256ADD             ; Y1+Z1
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT3,R2
+        MOV     4.(SP),R3
+        ADD     #64.,R3
+        JSR     PC,P256SUB             ; Z3
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P25JAD -- Jacobian point add without field inversion
+;
+; Math:
+;   Standard Jacobian add for non-exceptional P+Q, with constant-time
+;   selection for either input being infinity and for H==0 exceptional
+;   cases:
+;     H == 0 and r == 0  selects 2P
+;     H == 0 and r != 0  selects infinity
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point P
+;   R2 = Jacobian point Q
+;   R3 = Jacobian output P+Q
+;----------------------------------------------------------------------
+P25JAD::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #4.,SP                  ; flags: 2(SP)=Pinf, (SP)=Qinf
+        MOV     14.(SP),R4
+
+        MOV     12.(SP),R1
+        ADD     #64.,R1
+        JSR     PC,PTISZ
+        MOV     R0,2.(SP)
+        MOV     10.(SP),R1
+        ADD     #64.,R1
+        JSR     PC,PTISZ
+        MOV     R0,(SP)
+
+        MOV     12.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t0 = Z1Z1
+
+        MOV     10.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t1 = Z2Z2
+
+        MOV     12.(SP),R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t2 = U1
+
+        MOV     10.(SP),R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t3 = U2
+
+        MOV     10.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     12.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t4 = S1
+
+        MOV     12.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     10.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t5 = S2
+
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTT2,R2
+        MOV     R4,R3
+        ADD     #PTT6,R3
+        JSR     PC,P256SUB             ; t6 = H
+
+        ; Z3 = ((Z1+Z2)^2 - Z1Z1 - Z2Z2) * H
+        MOV     12.(SP),R1
+        ADD     #64.,R1
+        MOV     10.(SP),R2
+        ADD     #64.,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT6,R2
+        MOV     8.(SP),R3
+        ADD     #64.,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; Z3
+
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT7,R3
+        JSR     PC,P256ADD             ; t7 = r
+
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        JSR     PC,PTISZ
+        MOV     R0,PTF0(R4)            ; H == 0
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        JSR     PC,PTISZ
+        MOV     R0,PTF1(R4)            ; r == 0
+
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #PTT5,R1
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t5 = I
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t1 = J
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t0 = V
+
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     8.(SP),R3
+        JSR     PC,P256SUB             ; X3
+
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     8.(SP),R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        JSR     PC,P256SUB             ; V-X3
+        MOV     R4,R1
+        ADD     #PTT7,R1
+        MOV     R4,R2
+        ADD     #PTT3,R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     R4,R1
+        ADD     #PTT4,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     R4,R1
+        ADD     #PTT4,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     8.(SP),R3
+        ADD     #32.,R3
+        JSR     PC,P256SUB             ; Y3
+
+        ; If P was infinity, select Q.  If Q was infinity, select P.
+        MOV     10.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,PTCPJ
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        MOV     2.(SP),R3
+        JSR     PC,PTCSJ
+
+        MOV     12.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,PTCPJ
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        MOV     (SP),R3
+        JSR     PC,PTCSJ
+
+        ; If neither input is infinity, replace the generic-add result
+        ; with the exceptional-case result when H is zero.
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        MOV     12.(SP),R1
+        MOV     R4,R3
+        ADD     #PTDUB,R3
+        JSR     PC,P25JDB
+
+        MOV     PTF0(R4),R3
+        MOV     PTF1(R4),R0
+        NEG     R0
+        COM     R0
+        BIC     R0,R3                  ; Hzero & rzero
+        MOV     2.(SP),R0
+        NEG     R0
+        BIC     R0,R3                  ; neither P infinity
+        MOV     (SP),R0
+        NEG     R0
+        BIC     R0,R3                  ; neither Q infinity
+        MOV     R4,R1
+        ADD     #PTDUB,R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,PTCPJ
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,PTCSJ
+
+        MOV     PTF0(R4),R3
+        MOV     PTF1(R4),R0
+        NEG     R0
+        BIC     R0,R3                  ; Hzero & !rzero
+        MOV     2.(SP),R0
+        NEG     R0
+        BIC     R0,R3                  ; neither P infinity
+        MOV     (SP),R0
+        NEG     R0
+        BIC     R0,R3                  ; neither Q infinity
+        MOV     R4,R1
+        ADD     #PTQJ,R1
+        JSR     PC,PTINF
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,PTCSJ
+
+        ADD     #4.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P256AFF -- convert Jacobian point to affine
+;
+; Math:
+;   x = X / Z^2
+;   y = Y / Z^3
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point (X,Y,Z)
+;   R2 = affine output (X,Y)
+;----------------------------------------------------------------------
+P256AFF::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256INV             ; t0 = z^-1
+
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t1 = z^-2
+
+        MOV     R4,R1
+        ADD     #PTT1,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t2 = z^-3
+
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     6.(SP),R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; out x
+
+        MOV     8.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #PTT2,R2
+        MOV     6.(SP),R3
+        ADD     #32.,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; out y
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P256PDB -- point double
+;
+; Math:
+;   lambda = (3*x^2 - 3) / (2*y)
+;   x3 = lambda^2 - 2*x
+;   y3 = lambda*(x - x3) - y
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point P
+;   R3 = Jacobian output 2P
+;----------------------------------------------------------------------
+P256PDB::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+
+        MOV     10.(SP),R0
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTA,R2
+        JSR     PC,P256AFF
+
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        MOV     R4,R1
+        ADD     #PTA,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        JSR     PC,P256MUL             ; t0 = x^2
+
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        JSR     PC,P256ADD             ; t1 = 2*x^2
+        MOV     R4,R1
+        ADD     #PTT1,R1
+        MOV     R4,R2
+        ADD     #PTT0,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        JSR     PC,P256ADD             ; t0 = 3*x^2
+
+        MOV     R4,R1
+        ADD     #PTT1,R1
+        JSR     PC,PTTHRE              ; t1 = 3
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        JSR     PC,P256SUB             ; t0 = 3*x^2 - 3
+
+        MOV     R4,R1
+        ADD     #PTA+32.,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        JSR     PC,P256ADD             ; t2 = 2*y
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256INV             ; t2 = 1/(2*y)
+
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R4,R2
+        ADD     #PTT2,R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t3 = lambda
+
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t4 = lambda^2
+
+        MOV     R4,R1
+        ADD     #PTA,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256ADD             ; t5 = 2*x
+        MOV     R4,R1
+        ADD     #PTT4,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        JSR     PC,P256SUB             ; t4 = x3
+
+        MOV     R4,R1
+        ADD     #PTA,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     R4,R3
+        ADD     #PTT6,R3
+        JSR     PC,P256SUB             ; t6 = x - x3
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTT6,R2
+        MOV     R4,R3
+        ADD     #PTT6,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t6 = lambda*(x-x3)
+        MOV     R4,R1
+        ADD     #PTT6,R1
+        MOV     R4,R2
+        ADD     #PTA+32.,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB             ; t5 = y3
+
+        MOV     R4,R1
+        ADD     #PTT4,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     4.(SP),R3
+        JSR     PC,PTJAC1
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P256PAD -- point add
+;
+; Math for distinct affine points:
+;   lambda = (y2-y1)/(x2-x1)
+;   x3 = lambda^2 - x1 - x2
+;   y3 = lambda*(x1-x3) - y1
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point P
+;   R2 = Jacobian point Q
+;   R3 = Jacobian output P+Q
+;----------------------------------------------------------------------
+P256PAD::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+
+        MOV     10.(SP),R0
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTA,R2
+        JSR     PC,P256AFF
+        MOV     10.(SP),R0
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #PTB,R2
+        JSR     PC,P256AFF
+
+        MOV     R4,R1
+        ADD     #PTB+32.,R1
+        MOV     R4,R2
+        ADD     #PTA+32.,R2
+        MOV     R4,R3
+        ADD     #PTT0,R3
+        JSR     PC,P256SUB             ; t0 = y2-y1
+        MOV     R4,R1
+        ADD     #PTB,R1
+        MOV     R4,R2
+        ADD     #PTA,R2
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        JSR     PC,P256SUB             ; t1 = x2-x1
+        MOV     R4,R1
+        ADD     #PTT1,R1
+        MOV     R4,R3
+        ADD     #PTT1,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256INV             ; t1 = 1/(x2-x1)
+        MOV     R4,R1
+        ADD     #PTT0,R1
+        MOV     R4,R2
+        ADD     #PTT1,R2
+        MOV     R4,R3
+        ADD     #PTT2,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL             ; t2 = lambda
+
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256SQR             ; t3 = lambda^2
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTA,R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTB,R2
+        MOV     R4,R3
+        ADD     #PTT3,R3
+        JSR     PC,P256SUB             ; t3 = x3
+
+        MOV     R4,R1
+        ADD     #PTA,R1
+        MOV     R4,R2
+        ADD     #PTT3,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        JSR     PC,P256SUB             ; t4 = x1-x3
+        MOV     R4,R1
+        ADD     #PTT2,R1
+        MOV     R4,R2
+        ADD     #PTT4,R2
+        MOV     R4,R3
+        ADD     #PTT4,R3
+        MOV     R4,R0
+        ADD     #PTFWK,R0
+        JSR     PC,P256MUL
+        MOV     R4,R1
+        ADD     #PTT4,R1
+        MOV     R4,R2
+        ADD     #PTA+32.,R2
+        MOV     R4,R3
+        ADD     #PTT5,R3
+        JSR     PC,P256SUB             ; t5 = y3
+
+        MOV     R4,R1
+        ADD     #PTT3,R1
+        MOV     R4,R2
+        ADD     #PTT5,R2
+        MOV     4.(SP),R3
+        JSR     PC,PTJAC1
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P25PAJ -- Jacobian plus affine point
+;
+; Inputs:
+;   R0 = caller workspace
+;   R1 = Jacobian point P
+;   R2 = affine point Q (X,Y)
+;   R3 = Jacobian output
+;----------------------------------------------------------------------
+P25PAJ::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        JSR     PC,MPCPY
+        MOV     6.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #PTQJ+32.,R2
+        JSR     PC,MPCPY
+        MOV     R4,R1
+        ADD     #PTQJ+64.,R1
+        JSR     PC,PTONE
+        MOV     10.(SP),R0
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTQJ,R2
+        MOV     4.(SP),R3
+        JSR     PC,P256PAD
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P256PEQ -- compare two Jacobian points for affine equality
+;
+; Inputs:
+;   R0 = caller workspace
+;   R1 = Jacobian point P
+;   R2 = Jacobian point Q
+;
+; Output:
+;   R0 = 0 if equal, nonzero otherwise
+;----------------------------------------------------------------------
+P256PEQ::
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     R0,R4
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #PTA,R2
+        JSR     PC,P256AFF
+        MOV     R4,R0
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #PTB,R2
+        JSR     PC,P256AFF
+        MOV     R4,R1
+        ADD     #PTA,R1
+        MOV     R4,R2
+        ADD     #PTB,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BNE     10$
+        MOV     R4,R1
+        ADD     #PTA+32.,R1
+        MOV     R4,R2
+        ADD     #PTB+32.,R2
+        JSR     PC,MPCMP
+10$:    MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        RETURN
+
+        .END

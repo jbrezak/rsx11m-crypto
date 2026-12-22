@@ -1,0 +1,481 @@
+;======================================================================
+;  TSTP251.MAC TSTP251
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Phase 1 gate tests for P-256: UMUL sign correction, MPADD, MPSUB,
+;  MPCMP, CSWAP, BREV32, and FLDMUL multiply-kernel smoke test.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTP251
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTP251 - P-256 Phase 1 Gate Tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+
+LBL1:   .ASCIZ  /UMUL 1x1 hi=0 lo=1/
+        .EVEN
+LBL2:   .ASCIZ  /UMUL 7FFF*2 hi=0 lo=FFFE/
+        .EVEN
+LBL3:   .ASCIZ  /UMUL 8000*1 sign fix a/
+        .EVEN
+LBL4:   .ASCIZ  /UMUL 1*8000 sign fix b/
+        .EVEN
+LBL5:   .ASCIZ  /UMUL 8000*8000 hi=4000/
+        .EVEN
+LBL6:   .ASCIZ  /UMUL FFFF*FFFF=FFFE:1/
+        .EVEN
+LBL7:   .ASCIZ  /MPADD 1+2=3 no carry/
+        .EVEN
+LBL8:   .ASCIZ  /MPADD ALLONE+1 carry/
+        .EVEN
+LBL9:   .ASCIZ  /MPADD ALLONE+1 result 0/
+        .EVEN
+LBLA:   .ASCIZ  /MPSUB 5-3=2 no borrow/
+        .EVEN
+LBLB:   .ASCIZ  /MPSUB 1-2 borrow set/
+        .EVEN
+LBLC:   .ASCIZ  /MPSUB 1-2 = 2^256-1/
+        .EVEN
+LBLD:   .ASCIZ  /MPCMP ONE less than TWO/
+        .EVEN
+LBLE:   .ASCIZ  /MPCMP ONE equal ONE/
+        .EVEN
+LBLF:   .ASCIZ  /MPCMP TWO greater ONE/
+        .EVEN
+LBLG:   .ASCIZ  /CSWAP swap=0 A unchanged/
+        .EVEN
+LBLH:   .ASCIZ  /CSWAP swap=0 B unchanged/
+        .EVEN
+LBLI:   .ASCIZ  /CSWAP swap=1 A has old B/
+        .EVEN
+LBLJ:   .ASCIZ  /CSWAP swap=1 B has old A/
+        .EVEN
+LBLK:   .ASCIZ  /BREV32 byte order reversed/
+        .EVEN
+LBLL:   .ASCIZ  /FLDMUL 2p16 * 2p16 = 2p32/
+        .EVEN
+
+; 256-bit test constants (16 words, little-endian, word 0 is least significant)
+
+P2ZRO:  .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+P2ONE:  .WORD   1.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+P2TWO:  .WORD   2.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+P2THR:  .WORD   3.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+P2FIV:  .WORD   5.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+P2ALO:  .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+
+; 2^16: word[1]=1, all others zero
+P2W16:  .WORD   0,1.,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+; 2^32: word[2]=1, all others zero
+P2W32:  .WORD   0,0,1.,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+; CSWAP input A: sequential words 1..16
+CS1IN:  .WORD   1.,2.,3.,4.
+        .WORD   5.,6.,7.,8.
+        .WORD   9.,10.,11.,12.
+        .WORD   13.,14.,15.,16.
+
+; CSWAP input B: sequential words 101..116
+CS2IN:  .WORD   101.,102.,103.,104.
+        .WORD   105.,106.,107.,108.
+        .WORD   109.,110.,111.,112.
+        .WORD   113.,114.,115.,116.
+
+; BREV32 input: ascending bytes 0..31 (octal 0..37)
+BV32IN: .BYTE   0,1,2,3,4,5,6,7
+        .BYTE   10,11,12,13,14,15,16,17
+        .BYTE   20,21,22,23,24,25,26,27
+        .BYTE   30,31,32,33,34,35,36,37
+        .EVEN
+
+; BREV32 expected: descending bytes 31..0 (octal 37..0)
+BV32EX: .BYTE   37,36,35,34,33,32,31,30
+        .BYTE   27,26,25,24,23,22,21,20
+        .BYTE   17,16,15,14,13,12,11,10
+        .BYTE   7,6,5,4,3,2,1,0
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+P2RES:  .BLKW   16.
+P2WAK:  .BLKW   16.
+P2WBK:  .BLKW   16.
+P2FRS:  .BLKW   16.
+P2B32:  .BLKB   32.
+P2FWK:  .BLKB   FLDWSZ
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+
+; ----------------------------------------------------------------
+; UMUL test 1: 1 * 1 = hi=0, lo=1
+; ----------------------------------------------------------------
+        MOV     #1.,R0
+        MOV     #1.,R1
+        JSR     PC,UMUL
+        TST     R0
+        BNE     10$
+        CMP     R1,#1.
+        BEQ     12$
+10$:    MOV     #LBL1,R0
+        JMP     FAIL
+12$:    MOV     #LBL1,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; UMUL test 2: 7FFF * 2 = hi=0, lo=FFFE
+; 077777 (octal) = 0x7FFF = 32767
+; 177776 (octal) = 0xFFFE = 65534
+; ----------------------------------------------------------------
+        MOV     #077777,R0
+        MOV     #2.,R1
+        JSR     PC,UMUL
+        TST     R0
+        BNE     14$
+        CMP     R1,#177776
+        BEQ     16$
+14$:    MOV     #LBL2,R0
+        JMP     FAIL
+16$:    MOV     #LBL2,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; UMUL test 3: 8000 * 1 = hi=0, lo=8000 (sign correction: a MSB set)
+; 0100000 (octal) = 0x8000 = 32768
+; MUL treats 0x8000 as -32768; correction adds b=1 to R0 to fix.
+; ----------------------------------------------------------------
+        MOV     #0100000,R0
+        MOV     #1.,R1
+        JSR     PC,UMUL
+        TST     R0
+        BNE     18$
+        CMP     R1,#0100000
+        BEQ     20$
+18$:    MOV     #LBL3,R0
+        JMP     FAIL
+20$:    MOV     #LBL3,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; UMUL test 4: 1 * 8000 = hi=0, lo=8000 (sign correction: b MSB set)
+; ----------------------------------------------------------------
+        MOV     #1.,R0
+        MOV     #0100000,R1
+        JSR     PC,UMUL
+        TST     R0
+        BNE     22$
+        CMP     R1,#0100000
+        BEQ     24$
+22$:    MOV     #LBL4,R0
+        JMP     FAIL
+24$:    MOV     #LBL4,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; UMUL test 5: 8000 * 8000 = hi=4000, lo=0000
+; 0x8000 * 0x8000 = 0x40000000; 040000 (octal) = 0x4000
+; MUL gives 1 ((-32768)*(-32768)=+1073741824); both corrections add
+; 0x8000 twice to R0: 0x4000+0x8000+0x8000 = 0x4000 (mod 2^16).
+; ----------------------------------------------------------------
+        MOV     #0100000,R0
+        MOV     #0100000,R1
+        JSR     PC,UMUL
+        CMP     R0,#040000
+        BNE     26$
+        TST     R1
+        BEQ     28$
+26$:    MOV     #LBL5,R0
+        JMP     FAIL
+28$:    MOV     #LBL5,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; UMUL test 6: FFFF * FFFF = hi=FFFE, lo=0001
+; 177777 (octal) = 0xFFFF; 177776 (octal) = 0xFFFE
+; ----------------------------------------------------------------
+        MOV     #177777,R0
+        MOV     #177777,R1
+        JSR     PC,UMUL
+        CMP     R0,#177776
+        BNE     30$
+        CMP     R1,#1.
+        BEQ     32$
+30$:    MOV     #LBL6,R0
+        JMP     FAIL
+32$:    MOV     #LBL6,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPADD test 1: ONE + TWO = THREE, no carry out
+; ----------------------------------------------------------------
+        MOV     #P2ONE,R1
+        MOV     #P2TWO,R2
+        MOV     #P2RES,R3
+        JSR     PC,MPADD
+        BCC     34$
+        MOV     #LBL7,R0
+        JMP     FAIL
+34$:    MOV     #P2RES,R1
+        MOV     #P2THR,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     36$
+        MOV     #LBL7,R0
+        JMP     FAIL
+36$:    MOV     #LBL7,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPADD test 2: (2^256-1) + 1 = 0, carry out set
+; ----------------------------------------------------------------
+        MOV     #P2ALO,R1
+        MOV     #P2ONE,R2
+        MOV     #P2RES,R3
+        JSR     PC,MPADD
+        BCS     38$
+        MOV     #LBL8,R0
+        JMP     FAIL
+38$:    MOV     #LBL8,R0
+        .MSG    <"OK: %I">,R0
+        MOV     #P2RES,R1
+        MOV     #P2ZRO,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     40$
+        MOV     #LBL9,R0
+        JMP     FAIL
+40$:    MOV     #LBL9,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPSUB test 1: FIVE - THREE = TWO, no borrow
+; ----------------------------------------------------------------
+        MOV     #P2FIV,R1
+        MOV     #P2THR,R2
+        MOV     #P2RES,R3
+        JSR     PC,MPSUB
+        BCC     42$
+        MOV     #LBLA,R0
+        JMP     FAIL
+42$:    MOV     #P2RES,R1
+        MOV     #P2TWO,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     44$
+        MOV     #LBLA,R0
+        JMP     FAIL
+44$:    MOV     #LBLA,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPSUB test 2: ONE - TWO = 2^256-1, borrow set
+; ----------------------------------------------------------------
+        MOV     #P2ONE,R1
+        MOV     #P2TWO,R2
+        MOV     #P2RES,R3
+        JSR     PC,MPSUB
+        BCS     46$
+        MOV     #LBLB,R0
+        JMP     FAIL
+46$:    MOV     #LBLB,R0
+        .MSG    <"OK: %I">,R0
+        MOV     #P2RES,R1
+        MOV     #P2ALO,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     48$
+        MOV     #LBLC,R0
+        JMP     FAIL
+48$:    MOV     #LBLC,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPCMP test 1: ONE < TWO => R0 = -1 (177777 octal, MSB set)
+; ----------------------------------------------------------------
+        MOV     #P2ONE,R1
+        MOV     #P2TWO,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BMI     50$
+        MOV     #LBLD,R0
+        JMP     FAIL
+50$:    MOV     #LBLD,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPCMP test 2: ONE = ONE => R0 = 0
+; ----------------------------------------------------------------
+        MOV     #P2ONE,R1
+        MOV     #P2ONE,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     52$
+        MOV     #LBLE,R0
+        JMP     FAIL
+52$:    MOV     #LBLE,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; MPCMP test 3: TWO > ONE => R0 = +1
+; ----------------------------------------------------------------
+        MOV     #P2TWO,R1
+        MOV     #P2ONE,R2
+        JSR     PC,MPCMP
+        CMP     R0,#1.
+        BEQ     54$
+        MOV     #LBLF,R0
+        JMP     FAIL
+54$:    MOV     #LBLF,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; CSWAP test 1: swap=0, both arrays must remain unchanged
+; ----------------------------------------------------------------
+        MOV     #CS1IN,R1
+        MOV     #P2WAK,R2
+        JSR     PC,B32CPY
+        MOV     #CS2IN,R1
+        MOV     #P2WBK,R2
+        JSR     PC,B32CPY
+        MOV     #P2WAK,R1
+        MOV     #P2WBK,R2
+        CLR     R3
+        JSR     PC,CSWAP
+        MOV     #P2WAK,R1
+        MOV     #CS1IN,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     56$
+        MOV     #LBLG,R0
+        JMP     FAIL
+56$:    MOV     #LBLG,R0
+        .MSG    <"OK: %I">,R0
+        MOV     #P2WBK,R1
+        MOV     #CS2IN,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     58$
+        MOV     #LBLH,R0
+        JMP     FAIL
+58$:    MOV     #LBLH,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; CSWAP test 2: swap=1, arrays must be exchanged
+; ----------------------------------------------------------------
+        MOV     #CS1IN,R1
+        MOV     #P2WAK,R2
+        JSR     PC,B32CPY
+        MOV     #CS2IN,R1
+        MOV     #P2WBK,R2
+        JSR     PC,B32CPY
+        MOV     #P2WAK,R1
+        MOV     #P2WBK,R2
+        MOV     #1.,R3
+        JSR     PC,CSWAP
+        MOV     #P2WAK,R1
+        MOV     #CS2IN,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     60$
+        MOV     #LBLI,R0
+        JMP     FAIL
+60$:    MOV     #LBLI,R0
+        .MSG    <"OK: %I">,R0
+        MOV     #P2WBK,R1
+        MOV     #CS1IN,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     62$
+        MOV     #LBLJ,R0
+        JMP     FAIL
+62$:    MOV     #LBLJ,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; BREV32 test: bytes 0..31 reversed to 31..0
+; ----------------------------------------------------------------
+        MOV     #BV32IN,R1
+        MOV     #P2B32,R2
+        JSR     PC,B32CPY
+        MOV     #P2B32,R1
+        JSR     PC,BREV32
+        MOV     #P2B32,R1
+        MOV     #BV32EX,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     64$
+        MOV     #LBLK,R0
+        JMP     FAIL
+64$:    MOV     #LBLK,R0
+        .MSG    <"OK: %I">,R0
+
+; ----------------------------------------------------------------
+; FLDMUL smoke: 2^16 * 2^16 = 2^32 (product < p, reduction is nop)
+; ----------------------------------------------------------------
+        MOV     #P2FWK,R0
+        MOV     #P2W16,R1
+        MOV     #P2W16,R2
+        MOV     #P2FRS,R3
+        JSR     PC,FLDMUL
+        MOV     #P2FRS,R1
+        MOV     #P2W32,R2
+        JSR     PC,B32CMP
+        TST     R0
+        BEQ     66$
+        MOV     #LBLL,R0
+        JMP     FAIL
+66$:    MOV     #LBLL,R0
+        .MSG    <"OK: %I">,R0
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"INFO: %I">,R0
+        .MSG    <"FAIL">
+        EXIT$S
+
+        .END    START

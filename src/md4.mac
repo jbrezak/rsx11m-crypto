@@ -1,0 +1,473 @@
+;======================================================================
+;  MD4.MAC MD4
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements MD4 cryptographic and helper routines for RSX-11M.
+;  IETF RFC 1320 compliant - https://datatracker.ietf.org/doc/html/rfc1320
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   MD4
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  MD4 Algorithm
+	.IDENT	/V01.00/
+
+.INCLUDE /crypto.inc/
+.LIBRARY /LB:[1,1]BQTMAC/
+.LIBRARY /CRYPTO/
+
+.MCALL  RETURN
+
+; 32-bit ADD: A += B
+.MACRO  ADD32   AHI, ALO, BHI, BLO
+        ADD     BLO, ALO
+        ADC     AHI
+        ADD     BHI, AHI
+.ENDM
+
+; 32-bit MOV: D = A
+.MACRO  MOV32   DHI, DLO, AHI, ALO
+        MOV     ALO, DLO
+        MOV     AHI, DHI
+.ENDM
+
+; F(x,y,z) = (x AND y) OR (~x AND z)
+.MACRO  F32     DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        COM     R0
+        BIC     R0, DLO         ; DLO = x & y
+        MOV     ZLO, R3
+        BIC     XLO, R3         ; R3 = z & ~x
+        BIS     R3, DLO         ; DLO = (x & y) | (z & ~x)
+
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        COM     R0
+        BIC     R0, DHI
+        MOV     ZHI, R3
+        BIC     XHI, R3
+        BIS     R3, DHI
+.ENDM
+
+; G(x,y,z) = (x & y) | (x & z) | (y & z)
+.MACRO  MD4G    DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        ; G(x,y,z) = (x&y) | (x&z) | (y&z)
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        COM     R0
+        BIC     R0, DLO         ; DLO = x & y
+
+        MOV     XLO, R3
+        MOV     ZLO, R0
+        COM     R0
+        BIC     R0, R3          ; R3 = x & z
+        BIS     R3, DLO
+
+        MOV     YLO, R3
+        MOV     ZLO, R0
+        COM     R0
+        BIC     R0, R3          ; R3 = y & z
+        BIS     R3, DLO
+
+        ; High word
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        COM     R0
+        BIC     R0, DHI
+
+        MOV     XHI, R3
+        MOV     ZHI, R0
+        COM     R0
+        BIC     R0, R3
+        BIS     R3, DHI
+
+        MOV     YHI, R3
+        MOV     ZHI, R0
+        COM     R0
+        BIC     R0, R3
+        BIS     R3, DHI
+.ENDM
+
+; H(x,y,z) = x XOR y XOR z
+.MACRO  H32     DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        XOR     R0, DLO
+        MOV     ZLO, R3
+        XOR     R3, DLO
+
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        XOR     R0, DHI
+        MOV     ZHI, R3
+        XOR     R3, DHI
+.ENDM
+
+.MACRO  PUSH    L
+        .IRP    X, <L>
+        MOV     X, -(SP)
+        .ENDR
+.ENDM
+
+.MACRO  POP     L
+        .IRP    X, <L>
+        MOV     (SP)+, X
+        .ENDR
+.ENDM
+
+;----------------------------------------------------------------------
+; CONSTANTS
+;----------------------------------------------------------------------
+K1LO00  =       ^X7999                  ; 0x5A827999 low
+K1HI00  =       ^X5A82                  ; high
+K2LO00  =       ^X0EBA1                 ; 0x6ED9EBA1 low
+K2HI00  =       ^X6ED9                  ; high
+
+AIVLO0  =       ^X2301                  ; 0x67452301 low
+AIVHI0  =       ^X6745                  ; high
+BIVLO0  =       ^X0AB89                 ; 0xEFCDAB89 low
+BIVHI0  =       ^X0EFCD                 ; high
+CIVLO0  =       ^X0DCFE                 ; 0x98BADCFE low
+CIVHI0  =       ^X098BA                 ; high
+DIVLO0  =       ^X5476                  ; 0x10325476 low
+DIVHI0  =       ^X1032                  ; high
+
+;----------------------------------------------------------------------
+; CONTEXT OFFSETS AND SIZE
+;----------------------------------------------------------------------
+AOFFS0  =       0.
+BOFFS0  =       4.
+COFFS0  =       8.
+DOFFS0  =       12.
+BCLOF0  =       16.
+BCHIF0  =       18.
+IDXOF0  =       20.
+BUFOF0  =       24.
+CTXSZ0  =       BUFOF0+64.              ; bytes: 16 (state) + 8 (counts) + 64 (buf) = 88
+
+.IF NE, <CTXSZ0-MD4CSZ>
+.ERROR                                  ; MD4 context size mismatch
+.ENDC
+
+; Short offset aliases for state in context (SP)
+AAL0    =       AOFFS0
+AAH0    =       AOFFS0+2.
+BBL0    =       BOFFS0
+BBH0    =       BOFFS0+2.
+CCL0    =       COFFS0
+CCH0    =       COFFS0+2.
+DDL0    =       DOFFS0
+DDH0    =       DOFFS0+2.
+
+; Workspace on stack (SP):
+;   SP+0   .. SP+63:   X[] message words  (16 x 32-bit, 64 bytes)
+;   SP+64  .. SP+79:   working A,B,C,D    (4 x 32-bit, 16 bytes)
+X0OFF0  =       0.
+WAOFF0  =       64.                     ; working A
+WBOFF0  =       68.                     ; working B
+WCOFF0  =       72.                     ; working C
+WDOFF0  =       76.                     ; working D
+SWRKSZ  =       WAOFF0+16.              ; workspace total: X[] + working ABCD (= 80.)
+
+WAL0    =       WAOFF0
+WAH0    =       WAOFF0+2.
+WBL0    =       WBOFF0
+WBH0    =       WBOFF0+2.
+WCL0    =       WCOFF0
+WCH0    =       WCOFF0+2.
+WDL0    =       WDOFF0
+WDH0    =       WDOFF0+2.
+
+X0H0    =       X0OFF0+2.
+X0L0    =       X0OFF0
+X1H0    =       X0OFF0+6.
+X1L0    =       X0OFF0+4.
+X2H0    =       X0OFF0+10.
+X2L0    =       X0OFF0+8.
+X3H0    =       X0OFF0+14.
+X3L0    =       X0OFF0+12.
+X4H0    =       X0OFF0+18.
+X4L0    =       X0OFF0+16.
+X5H0    =       X0OFF0+22.
+X5L0    =       X0OFF0+20.
+X6H0    =       X0OFF0+26.
+X6L0    =       X0OFF0+24.
+X7H0    =       X0OFF0+30.
+X7L0    =       X0OFF0+28.
+X8H0    =       X0OFF0+34.
+X8L0    =       X0OFF0+32.
+X9H0    =       X0OFF0+38.
+X9L0    =       X0OFF0+36.
+X10H0   =       X0OFF0+42.
+X10L0   =       X0OFF0+40.
+X11H0   =       X0OFF0+46.
+X11L0   =       X0OFF0+44.
+X12H0   =       X0OFF0+50.
+X12L0   =       X0OFF0+48.
+X13H0   =       X0OFF0+54.
+X13L0   =       X0OFF0+52.
+X14H0   =       X0OFF0+58.
+X14L0   =       X0OFF0+56.
+X15H0   =       X0OFF0+62.
+X15L0   =       X0OFF0+60.
+
+.PSECT  CODE,I,RO
+
+; MD4 step: a = (a + FUNC(b,c,d) + X[k] + T) <<< s
+; Loop is fully unrolled; SP = workspace base throughout (no PUSH R0).
+; XOF = byte offset of X[k] from SP (0..60). SHFT = rotation count.
+.MACRO  STPIN  A1, B1, C1, D1, XOF, SHFT, F1, T1, T2
+        F1      R4, R5, B1+2(SP), B1(SP), C1+2(SP), C1(SP), D1+2.(SP), D1(SP)
+        ADD     A1(SP), R5
+        ADC     R4
+        ADD     A1+2(SP), R4
+        ADD     XOF(SP), R5
+        ADC     R4
+        ADD     XOF+2(SP), R4
+        .IF NB, <T2>
+        ADD     #T2, R5
+        ADC     R4
+        ADD     #T1, R4
+        .ENDC
+        MOV     #SHFT, R3
+        JSR     PC, L32PRT
+        MOV     R4, A1+2(SP)
+        MOV     R5, A1(SP)
+.ENDM
+
+
+;======================================================================
+; ENTRY: MD4INI
+; R0 = CTX
+;======================================================================
+        .ENABL  LSB
+MD4INI::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #AIVLO0, AOFFS0(R0)
+        MOV     #AIVHI0, AOFFS0+2.(R0)
+        MOV     #BIVLO0, BOFFS0(R0)
+        MOV     #BIVHI0, BOFFS0+2.(R0)
+        MOV     #CIVLO0, COFFS0(R0)
+        MOV     #CIVHI0, COFFS0+2.(R0)
+        MOV     #DIVLO0, DOFFS0(R0)
+        MOV     #DIVHI0, DOFFS0+2.(R0)
+        CLR     BCLOF0(R0)
+        CLR     BCHIF0(R0)
+        CLR     IDXOF0(R0)
+        CLR     IDXOF0+2.(R0)
+        MOV     R0,R1
+        ADD     #BUFOF0,R1
+        MOV     #32.,R2
+10$:     CLR     (R1)+
+        SOB     R2,10$
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+; ENTRY: MD4UPD
+; R0 = CTX, R1 = SRC, R2 = LEN
+;======================================================================
+        .ENABL  LSB
+MD4UPD::
+        PUSH    <R1,R2,R3,R4,R5>
+10$:     TST     R2
+        BEQ     90$
+        MOV     BCLOF0(R0),R3
+        ADD     #8.,R3
+        MOV     R3,BCLOF0(R0)
+        ADC     BCHIF0(R0)
+        MOVB    (R1)+,R3
+        MOV     IDXOF0(R0),R4
+        MOV     R0,R5
+        ADD     #BUFOF0,R5
+        ADD     R4,R5
+        MOVB    R3,(R5)
+        INC     R4
+        MOV     R4,IDXOF0(R0)
+        CMP     R4,#64.
+        BLO     30$
+        JSR     PC,MD4TRA
+        MOV     R0,R5
+        ADD     #BUFOF0,R5
+        MOV     #32.,R4
+20$:     CLR     (R5)+
+        SOB     R4,20$
+        CLR     R4
+        MOV     R4,IDXOF0(R0)
+30$:     DEC     R2
+        BR      10$
+90$:     POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+; ENTRY: MD4FIN
+; R0 = CTX, R1 = DEST (16-byte output)
+;======================================================================
+        .ENABL  LSB
+MD4FIN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4                   ; ctx base
+        MOV     IDXOF0(R4),R3           ; idx
+        MOV     R4,R5
+        ADD     #BUFOF0,R5
+        ADD     R3,R5
+        MOVB    #^X80,(R5)
+        INC     R3
+        MOV     R3,IDXOF0(R4)
+10$:     CMP     R3,#56.
+        BLE     50$
+        MOV     R4,R5
+        ADD     #BUFOF0,R5
+        ADD     R3,R5
+        MOV     #64.,R0
+        SUB     R3,R0
+        BEQ     30$
+20$:     MOVB    #0.,(R5)+
+        INC     R3
+        SOB     R0,20$
+30$:     MOV     R4,R0
+        JSR     PC,MD4TRA
+        MOV     R4,R5
+        ADD     #BUFOF0,R5
+        MOV     #32.,R0
+40$:     CLR     (R5)+
+        SOB     R0,40$
+        CLR     R3
+        MOV     R3,IDXOF0(R4)
+50$:     MOV     R4,R5
+        ADD     #BUFOF0,R5
+        ADD     R3,R5
+        MOV     #56.,R0
+        SUB     R3,R0
+        BEQ     70$
+60$:     MOVB    #0.,(R5)+
+        INC     R3
+        SOB     R0,60$
+70$:     MOV     R3,IDXOF0(R4)
+80$:     MOV     BCLOF0(R4),R2
+        MOV     BCHIF0(R4),R5
+        MOV     R4,R0
+        ADD     #BUFOF0,R0
+        ADD     #56.,R0
+        MOV     R2,(R0)+
+        MOV     R5,(R0)+
+        CLR     (R0)+
+        CLR     (R0)+
+        MOV     R4,R0
+        JSR     PC,MD4TRA
+        MOV     R4,R2
+        MOV     R1,R3
+        MOV     AOFFS0(R2),(R3)+
+        MOV     AOFFS0+2.(R2),(R3)+
+        MOV     BOFFS0(R2),(R3)+
+        MOV     BOFFS0+2.(R2),(R3)+
+        MOV     COFFS0(R2),(R3)+
+        MOV     COFFS0+2.(R2),(R3)+
+        MOV     DOFFS0(R2),(R3)+
+        MOV     DOFFS0+2.(R2),(R3)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+; ENTRY: MD4TRA
+; R0 = CTX
+;======================================================================
+        .ENABL  LSB
+MD4TRA::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R2                   ; ctx base
+        SUB     #SWRKSZ, SP             ; allocate workspace on stack
+
+        ; Copy A,B,C,D state to workspace
+        MOV     AOFFS0(R2), WAL0(SP)
+        MOV     AOFFS0+2.(R2), WAH0(SP)
+        MOV     BOFFS0(R2), WBL0(SP)
+        MOV     BOFFS0+2.(R2), WBH0(SP)
+        MOV     COFFS0(R2), WCL0(SP)
+        MOV     COFFS0+2.(R2), WCH0(SP)
+        MOV     DOFFS0(R2), WDL0(SP)
+        MOV     DOFFS0+2.(R2), WDH0(SP)
+        ; Copy buffer to X[] in workspace
+        MOV     R2,R3
+        ADD     #BUFOF0,R3
+        MOV     SP,R4                   ; Point to X array at (SP)
+        MOV     #16.,R5
+10$:     MOV     (R3)+,(R4)+
+        MOV     (R3)+,(R4)+
+        SOB     R5,10$
+        ; Round 1: F(b,c,d), no constant
+        ; X[] sequential k=0..15, shifts cycle 3,7,11,19
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  0., 3., F32
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0,  4., 7., F32
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0,  8.,11., F32
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 12.,19., F32
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0, 16., 3., F32
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 20., 7., F32
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 24.,11., F32
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 28.,19., F32
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0, 32., 3., F32
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 36., 7., F32
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 40.,11., F32
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 44.,19., F32
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0, 48., 3., F32
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 52., 7., F32
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 56.,11., F32
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 60.,19., F32
+
+        ; Round 2: G(b,c,d), K1=5A827999
+        ; X[] column-major k=0,4,8,12,1,5,9,13,2,6,10,14,3,7,11,15, shifts cycle 3,5,9,13
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  0., 3., MD4G, K1HI00, K1LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 16., 5., MD4G, K1HI00, K1LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 32., 9., MD4G, K1HI00, K1LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 48.,13., MD4G, K1HI00, K1LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  4., 3., MD4G, K1HI00, K1LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 20., 5., MD4G, K1HI00, K1LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 36., 9., MD4G, K1HI00, K1LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 52.,13., MD4G, K1HI00, K1LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  8., 3., MD4G, K1HI00, K1LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 24., 5., MD4G, K1HI00, K1LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 40., 9., MD4G, K1HI00, K1LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 56.,13., MD4G, K1HI00, K1LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0, 12., 3., MD4G, K1HI00, K1LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 28., 5., MD4G, K1HI00, K1LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 44., 9., MD4G, K1HI00, K1LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 60.,13., MD4G, K1HI00, K1LO00
+
+        ; Round 3: H(b,c,d), K2=6ED9EBA1
+        ; X[] diagonal k=0,8,4,12,2,10,6,14,1,9,5,13,3,11,7,15, shifts cycle 3,9,11,15
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  0., 3., H32, K2HI00, K2LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 32., 9., H32, K2HI00, K2LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 16.,11., H32, K2HI00, K2LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 48.,15., H32, K2HI00, K2LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  8., 3., H32, K2HI00, K2LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 40., 9., H32, K2HI00, K2LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 24.,11., H32, K2HI00, K2LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 56.,15., H32, K2HI00, K2LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0,  4., 3., H32, K2HI00, K2LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 36., 9., H32, K2HI00, K2LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 20.,11., H32, K2HI00, K2LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 52.,15., H32, K2HI00, K2LO00
+        STPIN   WAOFF0,WBOFF0,WCOFF0,WDOFF0, 12., 3., H32, K2HI00, K2LO00
+        STPIN   WDOFF0,WAOFF0,WBOFF0,WCOFF0, 44., 9., H32, K2HI00, K2LO00
+        STPIN   WCOFF0,WDOFF0,WAOFF0,WBOFF0, 28.,11., H32, K2HI00, K2LO00
+        STPIN   WBOFF0,WCOFF0,WDOFF0,WAOFF0, 60.,15., H32, K2HI00, K2LO00
+
+        MOV     SWRKSZ+10.(SP), R2      ; Restore CTX pointer (saved R0)
+        ADD32   AOFFS0+2.(R2), AOFFS0(R2), WAH0(SP), WAL0(SP)
+        ADD32   BOFFS0+2.(R2), BOFFS0(R2), WBH0(SP), WBL0(SP)
+        ADD32   COFFS0+2.(R2), COFFS0(R2), WCH0(SP), WCL0(SP)
+        ADD32   DOFFS0+2.(R2), DOFFS0(R2), WDH0(SP), WDL0(SP)
+
+        ADD     #SWRKSZ, SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+        .DSABL  LSB
+        .END

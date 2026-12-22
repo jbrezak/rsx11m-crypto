@@ -1,0 +1,2562 @@
+;======================================================================
+;  AES256.MAC AES256
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  AES-128/AES-256 block encryption and decryption for RSX-11M, bitsliced
+;  and constant time.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   AES256
+;  VERSION:  2.00
+;----------------------------------------------------------------------
+;  DESIGN
+;
+;  A table-driven S-box indexes memory with secret data, which leaks
+;  through the cache of the larger PDP-11s, and the earlier version of
+;  this module also branched on state bits.  This version has neither:
+;  there is no table (and so no data psect), no instruction depends on
+;  a key or data value, and every shift count is an immediate.
+;
+;  One 16-byte block is held as EIGHT 16-bit "plane" words.  Plane k
+;  holds bit k of all sixteen state bytes, byte i of the block (FIPS
+;  index 4*col+row) living in lane 4*row+col, so a state ROW is one
+;  nibble of every plane.  The whole round then becomes word logic:
+;
+;    SubBytes      Boyar-Peralta 128-gate circuit on the planes
+;                  (the PDP-11 has no AND: a&b is built from COM/BIC)
+;    ShiftRows     masked shifts of each plane
+;    MixColumns    ASHC/SWAB rotate a plane by whole nibbles; xtime is
+;                  a shuffle of the planes
+;    AddRoundKey   eight XORs against a round key stored already sliced
+;
+;  The leaf routines between the GENERATED markers at the end of this
+;  file are written by tools/aesbs_model.py, which first runs every one
+;  of them on a PDP-11 instruction emulator against a FIPS-197 reference
+;  (S-box circuit exhaustively, key schedules, whole blocks).  Edit the
+;  generator, not that block.  The code in front of it (context setup,
+;  the round loops) is hand written.
+;
+;  CONTEXT (AESCSZ = 258 bytes, unchanged)
+;    0..239   round keys, SLICED (16 bytes each: 11 for AES-128, 15 for
+;             AES-256).  Opaque: do not read them as key bytes.
+;    256      round count, 10 or 14 (public)
+;    257      format marker AMARK; a context built by the old table
+;             version, or a zeroed one, is rejected with SEC
+;    The context must be word aligned (round keys are used as words).
+;    An AES-128 context leaves 176..255 free; CMAC keeps its subkeys there.
+;
+;  STACK FRAME (AFRSZ = 64 bytes), addressed through R5
+;    0..15    the eight state planes
+;    16..61   scratch for the S-box circuit (46 bytes at most)
+;  The frame holds key-derived data, so it is cleared before returning.
+;
+;  REGISTER CONTRACT (unchanged from the table version)
+;    AESI12  R0 = 16-byte key   R4 = context        all registers kept
+;    AESINI  R0 = 32-byte key   R4 = context        all registers kept
+;    AESENC  R0 = 16-byte block R4 = context        R0 = block+16, rest kept
+;    AESDEC  R0 = 16-byte block R4 = context        R0 = block+16, rest kept
+;    AESVER  R0 = AV.ASZ-byte block (crypto.inc)    all registers kept; fills
+;            in CRYVER and the context sizes the library was built with
+;    CLC on success; SEC if the context is odd, not initialized by this
+;    core, or has a bad round count (the block is then not touched).
+;    Keys and blocks may be at any (odd or even) address.
+;======================================================================
+
+        .TITLE  AES256 - AES-128/AES-256 block cipher (bitsliced)
+	.IDENT	/V02.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; CONTEXT OFFSETS AND SIZE (bytes)
+;----------------------------------------------------------------------
+AKYOF   =       0.              ; Sliced round keys (176/240 bytes)
+ADROF   =       256.            ; AES round count (10 or 14)
+APDOF   =       257.            ; Format marker (AMARK)
+ACTSZ   =       258.
+AMARK   =       ^X5A            ; "built by the bitsliced core"
+
+        .IF NE, <ACTSZ-AESCSZ>
+        .ERROR  ; AES context size mismatch
+        .ENDC
+
+;----------------------------------------------------------------------
+; STACK FRAME OFFSETS (bytes), base register R5
+;----------------------------------------------------------------------
+ASTOF   =       0.              ; eight state planes (16 bytes)
+AWKOF   =       16.             ; S-box scratch, 46 bytes at most
+AFRSZ   =       64.
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; AESI12 - Initialize AES-128 context
+;
+; Slices the key into round key 0, then derives round keys 1..10 in the
+; sliced domain (see AKSTP).
+;
+; Inputs:
+;   R0 = key (16 bytes, any address)
+;   R4 = context (AESCSZ bytes, word aligned)
+;
+; Output:
+;   Context ready for AESENC/AESDEC.  All registers preserved.
+;
+; Errors:
+;   SEC  context address is odd
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AESI12::
+        BIT     #1,R4                   ; round keys are accessed as words
+        BNE     95$                     ; CT-OK: context address parity is public
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        ; Phase 1: clear the schedule tail (176..257, 41 words) so that no
+        ; stale bytes remain for CMAC to inherit, then publish the header.
+        MOV     R4,R1
+        ADD     #176.,R1
+        MOV     #41.,R2
+10$:    CLR     (R1)+
+        SOB     R2,10$                  ; CT-OK: fixed loop count
+        MOVB    #10.,ADROF(R4)
+        MOVB    #AMARK,APDOF(R4)
+
+        ; Phase 2: round key 0 is the key itself, sliced.
+        SUB     #AFRSZ,SP
+        MOV     SP,R5                   ; R5 = frame
+        MOV     R0,R3                   ; ASLICE reads the block through R3
+        JSR     PC,ASLICE
+        JSR     PC,ASTRK                ; planes -> round key 0 at (R4)
+
+        ; Phase 3: ten key steps.  The stack carries the loop end (an
+        ; address, public) under the round constant (a public byte).
+        MOV     R4,R3
+        ADD     #160.,R3
+        MOV     R3,-(SP)                ; end: R3 == round key 10
+        MOV     #1,-(SP)                ; rcon, must stay on top for AKSTP
+        MOV     R4,R3                   ; R3 = rk[n-1]
+20$:    JSR     PC,AKROT                ; S := RotWord(rk[n-1])
+        JSR     PC,AKSTP                ; rk[n] at 16(R3)
+        ASL     (SP)                    ; rcon := xtime(rcon); a public value,
+        CMP     (SP),#400               ;   so this branch leaks nothing
+        BNE     30$                     ; CT-OK: rcon is the round number, public
+        MOV     #33,(SP)                ; 0x100 reduces to 0x1B
+30$:    ADD     #16.,R3
+        MOV     R3,R4                   ; AES-128: base key == source key
+        CMP     R3,2(SP)
+        BNE     20$                     ; CT-OK: loop over the public round-key count
+        ADD     #4.,SP                  ; drop rcon and end
+
+        ; Phase 4: wipe the frame (it held key material) and return.
+        JSR     PC,AWIPE
+        ADD     #AFRSZ,SP
+        POP     <R5,R4,R3,R2,R1,R0>     ; restores the caller's R4
+        CLC
+        RETURN
+95$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; AESINI - Initialize AES-256 context
+;
+; Round keys 0 and 1 are the two halves of the key; each following key
+; needs the previous two (n-2 for the prefix XOR, n-1 for SubWord).
+; Even-numbered keys use RotWord and the round constant, odd ones SubWord
+; only (FIPS 197 section 5.2, i mod Nk = 4).
+;
+; Inputs:
+;   R0 = key (32 bytes, any address)
+;   R4 = context (AESCSZ bytes, word aligned)
+;
+; Output:
+;   Context ready for AESENC/AESDEC.  All registers preserved.
+;
+; Errors:
+;   SEC  context address is odd
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AESINI::
+        BIT     #1,R4
+        BNE     95$                     ; CT-OK: context address parity is public
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        ; Phase 1: clear the schedule tail (240..257, 9 words), header.
+        MOV     R4,R1
+        ADD     #240.,R1
+        MOV     #9.,R2
+10$:    CLR     (R1)+
+        SOB     R2,10$                  ; CT-OK: fixed loop count
+        MOVB    #14.,ADROF(R4)
+        MOVB    #AMARK,APDOF(R4)
+
+        ; Phase 2: round keys 0 and 1 are the two key halves.
+        SUB     #AFRSZ,SP
+        MOV     SP,R5
+        MOV     R0,R3
+        JSR     PC,ASLICE
+        JSR     PC,ASTRK                ; rk[0] at (R4)
+        ADD     #16.,R3                 ; ASLICE keeps R3: second half
+        JSR     PC,ASLICE
+        ADD     #16.,R4
+        JSR     PC,ASTRK                ; rk[1] at 16(ctx)
+        SUB     #16.,R4
+
+        ; Phase 3: keys 2..14.  R4 = rk[n-2], R3 = rk[n-1].
+        MOV     R4,R3
+        ADD     #224.,R3
+        MOV     R3,-(SP)                ; end: R3 == rk[14]
+        MOV     #1,-(SP)                ; rcon on top of the stack
+        MOV     R4,R3
+        ADD     #16.,R3
+20$:    JSR     PC,AKROT                ; even key: RotWord + rcon
+        JSR     PC,AKSTP
+        ASL     (SP)                    ; rcon := xtime(rcon) (public)
+        CMP     (SP),#400
+        BNE     30$                     ; CT-OK: rcon is the round number, public
+        MOV     #33,(SP)
+30$:    ADD     #16.,R3                 ; R3 = rk[n]
+        ADD     #16.,R4                 ; R4 = rk[n-1]
+        CMP     R3,2(SP)
+        BEQ     40$                     ; CT-OK: loop over the public round-key count (rk[14] is an even key: done)
+        CLR     -(SP)                   ; odd key: SubWord only, rcon = 0
+        JSR     PC,AKCPY
+        JSR     PC,AKSTP
+        TST     (SP)+
+        ADD     #16.,R3
+        ADD     #16.,R4
+        BR      20$
+40$:    ADD     #4.,SP
+
+        ; Phase 4: wipe the frame and return.
+        JSR     PC,AWIPE
+        ADD     #AFRSZ,SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        CLC
+        RETURN
+95$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; AESENC - Encrypt 16-byte block in place
+;
+; Inputs:
+;   R0 = block (16 bytes, any address)
+;   R4 = context
+;
+; Output:
+;   R0 = block + 16.  R1-R5 preserved.  CLC.
+;
+; Errors:
+;   SEC  context odd, not built by this core, or bad round count; the
+;        block is not modified.  The checks look only at public values.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AESENC::
+        BIT     #1,R4
+        BNE     80$                     ; CT-OK: context address parity is public
+        CMPB    #AMARK,APDOF(R4)
+        BNE     80$                     ; CT-OK: format marker is public
+        CMPB    #10.,ADROF(R4)
+        BEQ     10$                     ; CT-OK: round count is public
+        CMPB    #14.,ADROF(R4)
+        BNE     80$                     ; CT-OK: round count is public
+10$:    PUSH    <R1,R2,R3,R5>
+        MOVB    ADROF(R4),R1            ; R1 = address of the last round key,
+        ASH     #4,R1                   ;   context + 16*Nr (public)
+        ADD     R4,R1
+        PUSH    <R0,R1>                 ; block address, last round key
+        SUB     #AFRSZ,SP
+        MOV     SP,R5                   ; R5 = frame
+
+        ; Phase 1: slice the block, add round key 0.
+        MOV     AFRSZ+2(SP),R3          ; R3 = block
+        JSR     PC,ASLICE
+        MOV     R4,R3                   ; R3 now walks the round keys
+        JSR     PC,AARK
+
+        ; Phase 2: rounds 1..Nr-1 are SubBytes, ShiftRows, MixColumns,
+        ; AddRoundKey; the last round skips MixColumns.  Whether this is
+        ; the last round depends only on the round key address.
+20$:    JSR     PC,ASBOX
+        JSR     PC,ASHRW
+        ADD     #16.,R3                 ; next round key
+        CMP     R3,AFRSZ(SP)
+        BEQ     30$                     ; CT-OK: round number (key address), public
+        JSR     PC,AMIXC
+        JSR     PC,AARK
+        BR      20$
+30$:    JSR     PC,AARK
+
+        ; Phase 3: write the ciphertext back and wipe the frame.
+        MOV     AFRSZ+2(SP),R3
+        JSR     PC,AUNSLC
+        JSR     PC,AWIPE
+        ADD     #AFRSZ,SP
+        POP     <R1,R0>                 ; R1 discarded (caller's is below)
+        ADD     #16.,R0                 ; R0 = block + 16, as before
+        POP     <R5,R3,R2,R1>
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; AESDEC - Decrypt 16-byte block in place
+;
+; The straightforward inverse cipher, so the same (forward) round keys
+; are used; the InvMixColumns correction costs only a few extra XORs.
+;
+; Inputs:
+;   R0 = block (16 bytes, any address)
+;   R4 = context
+;
+; Output:
+;   R0 = block + 16.  R1-R5 preserved.  CLC.
+;
+; Errors:
+;   SEC  as AESENC; the block is not modified.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AESDEC::
+        BIT     #1,R4
+        BNE     80$                     ; CT-OK: context address parity is public
+        CMPB    #AMARK,APDOF(R4)
+        BNE     80$                     ; CT-OK: format marker is public
+        CMPB    #10.,ADROF(R4)
+        BEQ     10$                     ; CT-OK: round count is public
+        CMPB    #14.,ADROF(R4)
+        BNE     80$                     ; CT-OK: round count is public
+10$:    PUSH    <R1,R2,R3,R5>
+        MOVB    ADROF(R4),R1
+        ASH     #4,R1
+        ADD     R4,R1                   ; R1 = last round key
+        PUSH    <R0,R1>
+        SUB     #AFRSZ,SP
+        MOV     SP,R5
+
+        ; Phase 1: slice the block, add the LAST round key.
+        MOV     AFRSZ+2(SP),R3
+        JSR     PC,ASLICE
+        MOV     AFRSZ(SP),R3            ; R3 walks the round keys downward
+        JSR     PC,AARK
+
+        ; Phase 2: InvShiftRows, InvSubBytes, AddRoundKey, InvMixColumns;
+        ; the round that uses round key 0 has no InvMixColumns.
+20$:    JSR     PC,AISHRW
+        JSR     PC,AISBOX
+        SUB     #16.,R3
+        JSR     PC,AARK
+        CMP     R3,R4                   ; round key 0 reached?
+        BEQ     30$                     ; CT-OK: round number (key address), public
+        JSR     PC,AIMIXC
+        BR      20$
+
+        ; Phase 3: write the plaintext back and wipe the frame.
+30$:    MOV     AFRSZ+2(SP),R3
+        JSR     PC,AUNSLC
+        JSR     PC,AWIPE
+        ADD     #AFRSZ,SP
+        POP     <R1,R0>
+        ADD     #16.,R0
+        POP     <R5,R3,R2,R1>
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; AESVER - Report the ABI version and context sizes of this library
+;
+; The sizes are assembled into the library from crypto.inc.  A task built
+; against a different crypto.inc (or a library rebuilt with new sizes) is
+; detected by comparing the block with the task's own constants, instead of
+; silently overrunning a caller-owned context.  Not constant time relevant:
+; nothing here depends on a key.
+;
+; Inputs:
+;   R0 = result block (AV.ASZ bytes, word aligned; see crypto.inc AV.*)
+;
+; Output:
+;   Block filled.  All registers preserved.  CLC.
+;
+; Errors:
+;   SEC  block address is null or odd (nothing is written)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AESVER::
+        TST     R0
+        BEQ     90$                     ; CT-OK: pointer value is public
+        BIT     #1,R0
+        BNE     90$                     ; CT-OK: pointer parity is public
+        MOV     #CRYVER,AV.VER(R0)
+        MOV     #AESCSZ,AV.AES(R0)
+        MOV     #CMCSZ,AV.CMC(R0)
+        MOV     #SH1CSZ,AV.SH1(R0)
+        MOV     #HS1CSZ,AV.HS1(R0)
+        MOV     #PB2CSZ,AV.PB2(R0)
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; AWIPE - Clear the stack frame
+;
+; The frame held state planes and S-box intermediates derived from the
+; key and the data, so it is cleared before the stack is released.
+;
+; Inputs:
+;   R5 = frame (AFRSZ bytes)
+;
+; Output:
+;   Frame zeroed.  R0, R1 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+AWIPE:
+        MOV     R5,R0
+        MOV     #AFRSZ/2,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$                  ; CT-OK: fixed loop count
+        RETURN
+
+;----------------------------------------------------------------------
+; Leaf routines, generated.  JSR PC,xxx only: no data, no tables.
+;----------------------------------------------------------------------
+; ===== BEGIN GENERATED (tools/aesbs_model.py --emit) =====
+; Do not edit by hand: regenerate with  python3 tools/aesbs_model.py --splice
+; Every routine here was executed on the host emulator against a FIPS-197
+; reference before being emitted.
+
+;----------------------------------------------------------------------
+; ASBOX - SubBytes on the state planes
+;
+; Forward S-box on all 16 byte lanes at once: the Boyar-Peralta
+; 128-gate circuit, built from COM/BIC/BIS/XOR, no table and no
+; branch.
+;
+; Inputs:
+;   R5 = frame (state planes)
+;
+; Clobbers: R0  (all other registers preserved)
+;----------------------------------------------------------------------
+ASBOX:
+        MOV     14.(R5),16.(R5)   ; T1 = U0 ^ U3
+        MOV     8.(R5),R0   ; T1 = U0 ^ U3
+        XOR     R0,16.(R5)   ; T1 = U0 ^ U3
+        MOV     14.(R5),18.(R5)   ; T2 = U0 ^ U5
+        MOV     4.(R5),R0   ; T2 = U0 ^ U5
+        XOR     R0,18.(R5)   ; T2 = U0 ^ U5
+        MOV     2.(R5),R0   ; T3 = U0 ^ U6
+        XOR     R0,14.(R5)   ; T3 = U0 ^ U6
+        MOV     8.(R5),20.(R5)   ; T4 = U3 ^ U5
+        MOV     4.(R5),R0   ; T4 = U3 ^ U5
+        XOR     R0,20.(R5)   ; T4 = U3 ^ U5
+        MOV     2.(R5),R0   ; T5 = U4 ^ U6
+        XOR     R0,6.(R5)   ; T5 = U4 ^ U6
+        MOV     16.(R5),22.(R5)   ; T6 = T1 ^ T5
+        MOV     6.(R5),R0   ; T6 = T1 ^ T5
+        XOR     R0,22.(R5)   ; T6 = T1 ^ T5
+        MOV     12.(R5),24.(R5)   ; T7 = U1 ^ U2
+        MOV     10.(R5),R0   ; T7 = U1 ^ U2
+        XOR     R0,24.(R5)   ; T7 = U1 ^ U2
+        MOV     (R5),26.(R5)   ; T8 = U7 ^ T6
+        MOV     22.(R5),R0   ; T8 = U7 ^ T6
+        XOR     R0,26.(R5)   ; T8 = U7 ^ T6
+        MOV     (R5),28.(R5)   ; T9 = U7 ^ T7
+        MOV     24.(R5),R0   ; T9 = U7 ^ T7
+        XOR     R0,28.(R5)   ; T9 = U7 ^ T7
+        MOV     22.(R5),30.(R5)   ; T10 = T6 ^ T7
+        MOV     24.(R5),R0   ; T10 = T6 ^ T7
+        XOR     R0,30.(R5)   ; T10 = T6 ^ T7
+        MOV     4.(R5),R0   ; T11 = U1 ^ U5
+        XOR     R0,12.(R5)   ; T11 = U1 ^ U5
+        MOV     4.(R5),R0   ; T12 = U2 ^ U5
+        XOR     R0,10.(R5)   ; T12 = U2 ^ U5
+        MOV     14.(R5),4.(R5)   ; T13 = T3 ^ T4
+        MOV     20.(R5),R0   ; T13 = T3 ^ T4
+        XOR     R0,4.(R5)   ; T13 = T3 ^ T4
+        MOV     22.(R5),32.(R5)   ; T14 = T6 ^ T11
+        MOV     12.(R5),R0   ; T14 = T6 ^ T11
+        XOR     R0,32.(R5)   ; T14 = T6 ^ T11
+        MOV     6.(R5),R0   ; T15 = T5 ^ T11
+        XOR     R0,12.(R5)   ; T15 = T5 ^ T11
+        MOV     10.(R5),R0   ; T16 = T5 ^ T12
+        XOR     R0,6.(R5)   ; T16 = T5 ^ T12
+        MOV     28.(R5),34.(R5)   ; T17 = T9 ^ T16
+        MOV     6.(R5),R0   ; T17 = T9 ^ T16
+        XOR     R0,34.(R5)   ; T17 = T9 ^ T16
+        MOV     (R5),R0   ; T18 = U3 ^ U7
+        XOR     R0,8.(R5)   ; T18 = U3 ^ U7
+        MOV     24.(R5),R0   ; T19 = T7 ^ T18
+        XOR     R0,8.(R5)   ; T19 = T7 ^ T18
+        MOV     16.(R5),36.(R5)   ; T20 = T1 ^ T19
+        MOV     8.(R5),R0   ; T20 = T1 ^ T19
+        XOR     R0,36.(R5)   ; T20 = T1 ^ T19
+        MOV     (R5),R0   ; T21 = U6 ^ U7
+        XOR     R0,2.(R5)   ; T21 = U6 ^ U7
+        MOV     2.(R5),R0   ; T22 = T7 ^ T21
+        XOR     R0,24.(R5)   ; T22 = T7 ^ T21
+        MOV     18.(R5),2.(R5)   ; T23 = T2 ^ T22
+        MOV     24.(R5),R0   ; T23 = T2 ^ T22
+        XOR     R0,2.(R5)   ; T23 = T2 ^ T22
+        MOV     18.(R5),38.(R5)   ; T24 = T2 ^ T10
+        MOV     30.(R5),R0   ; T24 = T2 ^ T10
+        XOR     R0,38.(R5)   ; T24 = T2 ^ T10
+        MOV     36.(R5),40.(R5)   ; T25 = T20 ^ T17
+        MOV     34.(R5),R0   ; T25 = T20 ^ T17
+        XOR     R0,40.(R5)   ; T25 = T20 ^ T17
+        MOV     14.(R5),42.(R5)   ; T26 = T3 ^ T16
+        MOV     6.(R5),R0   ; T26 = T3 ^ T16
+        XOR     R0,42.(R5)   ; T26 = T3 ^ T16
+        MOV     16.(R5),R0   ; T27 = T1 ^ T12
+        XOR     R0,10.(R5)   ; T27 = T1 ^ T12
+        MOV     4.(R5),44.(R5)   ; M1 = T13 & T6
+        MOV     22.(R5),R0   ; M1 = T13 & T6
+        COM     R0   ; M1 = T13 & T6
+        BIC     R0,44.(R5)   ; M1 = T13 & T6
+        MOV     2.(R5),46.(R5)   ; M2 = T23 & T8
+        MOV     26.(R5),R0   ; M2 = T23 & T8
+        COM     R0   ; M2 = T23 & T8
+        BIC     R0,46.(R5)   ; M2 = T23 & T8
+        MOV     44.(R5),R0   ; M3 = T14 ^ M1
+        XOR     R0,32.(R5)   ; M3 = T14 ^ M1
+        MOV     8.(R5),48.(R5)   ; M4 = T19 & U7
+        MOV     (R5),R0   ; M4 = T19 & U7
+        COM     R0   ; M4 = T19 & U7
+        BIC     R0,48.(R5)   ; M4 = T19 & U7
+        MOV     44.(R5),R0   ; M5 = M4 ^ M1
+        XOR     R0,48.(R5)   ; M5 = M4 ^ M1
+        MOV     14.(R5),44.(R5)   ; M6 = T3 & T16
+        MOV     6.(R5),R0   ; M6 = T3 & T16
+        COM     R0   ; M6 = T3 & T16
+        BIC     R0,44.(R5)   ; M6 = T3 & T16
+        MOV     24.(R5),50.(R5)   ; M7 = T22 & T9
+        MOV     28.(R5),R0   ; M7 = T22 & T9
+        COM     R0   ; M7 = T22 & T9
+        BIC     R0,50.(R5)   ; M7 = T22 & T9
+        MOV     44.(R5),R0   ; M8 = T26 ^ M6
+        XOR     R0,42.(R5)   ; M8 = T26 ^ M6
+        MOV     36.(R5),52.(R5)   ; M9 = T20 & T17
+        MOV     34.(R5),R0   ; M9 = T20 & T17
+        COM     R0   ; M9 = T20 & T17
+        BIC     R0,52.(R5)   ; M9 = T20 & T17
+        MOV     44.(R5),R0   ; M10 = M9 ^ M6
+        XOR     R0,52.(R5)   ; M10 = M9 ^ M6
+        MOV     16.(R5),44.(R5)   ; M11 = T1 & T15
+        MOV     12.(R5),R0   ; M11 = T1 & T15
+        COM     R0   ; M11 = T1 & T15
+        BIC     R0,44.(R5)   ; M11 = T1 & T15
+        MOV     20.(R5),54.(R5)   ; M12 = T4 & T27
+        MOV     10.(R5),R0   ; M12 = T4 & T27
+        COM     R0   ; M12 = T4 & T27
+        BIC     R0,54.(R5)   ; M12 = T4 & T27
+        MOV     44.(R5),R0   ; M13 = M12 ^ M11
+        XOR     R0,54.(R5)   ; M13 = M12 ^ M11
+        MOV     18.(R5),56.(R5)   ; M14 = T2 & T10
+        MOV     30.(R5),R0   ; M14 = T2 & T10
+        COM     R0   ; M14 = T2 & T10
+        BIC     R0,56.(R5)   ; M14 = T2 & T10
+        MOV     44.(R5),R0   ; M15 = M14 ^ M11
+        XOR     R0,56.(R5)   ; M15 = M14 ^ M11
+        MOV     46.(R5),R0   ; M16 = M3 ^ M2
+        XOR     R0,32.(R5)   ; M16 = M3 ^ M2
+        MOV     38.(R5),R0   ; M17 = M5 ^ T24
+        XOR     R0,48.(R5)   ; M17 = M5 ^ T24
+        MOV     50.(R5),R0   ; M18 = M8 ^ M7
+        XOR     R0,42.(R5)   ; M18 = M8 ^ M7
+        MOV     56.(R5),R0   ; M19 = M10 ^ M15
+        XOR     R0,52.(R5)   ; M19 = M10 ^ M15
+        MOV     54.(R5),R0   ; M20 = M16 ^ M13
+        XOR     R0,32.(R5)   ; M20 = M16 ^ M13
+        MOV     56.(R5),R0   ; M21 = M17 ^ M15
+        XOR     R0,48.(R5)   ; M21 = M17 ^ M15
+        MOV     54.(R5),R0   ; M22 = M18 ^ M13
+        XOR     R0,42.(R5)   ; M22 = M18 ^ M13
+        MOV     40.(R5),R0   ; M23 = M19 ^ T25
+        XOR     R0,52.(R5)   ; M23 = M19 ^ T25
+        MOV     42.(R5),38.(R5)   ; M24 = M22 ^ M23
+        MOV     52.(R5),R0   ; M24 = M22 ^ M23
+        XOR     R0,38.(R5)   ; M24 = M22 ^ M23
+        MOV     42.(R5),40.(R5)   ; M25 = M22 & M20
+        MOV     32.(R5),R0   ; M25 = M22 & M20
+        COM     R0   ; M25 = M22 & M20
+        BIC     R0,40.(R5)   ; M25 = M22 & M20
+        MOV     48.(R5),44.(R5)   ; M26 = M21 ^ M25
+        MOV     40.(R5),R0   ; M26 = M21 ^ M25
+        XOR     R0,44.(R5)   ; M26 = M21 ^ M25
+        MOV     32.(R5),46.(R5)   ; M27 = M20 ^ M21
+        MOV     48.(R5),R0   ; M27 = M20 ^ M21
+        XOR     R0,46.(R5)   ; M27 = M20 ^ M21
+        MOV     52.(R5),50.(R5)   ; M28 = M23 ^ M25
+        MOV     40.(R5),R0   ; M28 = M23 ^ M25
+        XOR     R0,50.(R5)   ; M28 = M23 ^ M25
+        MOV     46.(R5),R0   ; M29 = M28 & M27
+        COM     R0   ; M29 = M28 & M27
+        BIC     R0,50.(R5)   ; M29 = M28 & M27
+        MOV     38.(R5),R0   ; M30 = M26 & M24
+        COM     R0   ; M30 = M26 & M24
+        BIC     R0,44.(R5)   ; M30 = M26 & M24
+        MOV     52.(R5),R0   ; M31 = M20 & M23
+        COM     R0   ; M31 = M20 & M23
+        BIC     R0,32.(R5)   ; M31 = M20 & M23
+        MOV     46.(R5),54.(R5)   ; M32 = M27 & M31
+        COM     32.(R5)   ; M32 = M27 & M31
+        BIC     32.(R5),54.(R5)   ; M32 = M27 & M31
+        MOV     40.(R5),R0   ; M33 = M27 ^ M25
+        XOR     R0,46.(R5)   ; M33 = M27 ^ M25
+        MOV     48.(R5),32.(R5)   ; M34 = M21 & M22
+        COM     42.(R5)   ; M34 = M21 & M22
+        BIC     42.(R5),32.(R5)   ; M34 = M21 & M22
+        MOV     38.(R5),42.(R5)   ; M35 = M24 & M34
+        COM     32.(R5)   ; M35 = M24 & M34
+        BIC     32.(R5),42.(R5)   ; M35 = M24 & M34
+        MOV     40.(R5),R0   ; M36 = M24 ^ M25
+        XOR     R0,38.(R5)   ; M36 = M24 ^ M25
+        MOV     50.(R5),R0   ; M37 = M21 ^ M29
+        XOR     R0,48.(R5)   ; M37 = M21 ^ M29
+        MOV     46.(R5),R0   ; M38 = M32 ^ M33
+        XOR     R0,54.(R5)   ; M38 = M32 ^ M33
+        MOV     44.(R5),R0   ; M39 = M23 ^ M30
+        XOR     R0,52.(R5)   ; M39 = M23 ^ M30
+        MOV     38.(R5),R0   ; M40 = M35 ^ M36
+        XOR     R0,42.(R5)   ; M40 = M35 ^ M36
+        MOV     54.(R5),32.(R5)   ; M41 = M38 ^ M40
+        MOV     42.(R5),R0   ; M41 = M38 ^ M40
+        XOR     R0,32.(R5)   ; M41 = M38 ^ M40
+        MOV     48.(R5),38.(R5)   ; M42 = M37 ^ M39
+        MOV     52.(R5),R0   ; M42 = M37 ^ M39
+        XOR     R0,38.(R5)   ; M42 = M37 ^ M39
+        MOV     48.(R5),40.(R5)   ; M43 = M37 ^ M38
+        MOV     54.(R5),R0   ; M43 = M37 ^ M38
+        XOR     R0,40.(R5)   ; M43 = M37 ^ M38
+        MOV     52.(R5),44.(R5)   ; M44 = M39 ^ M40
+        MOV     42.(R5),R0   ; M44 = M39 ^ M40
+        XOR     R0,44.(R5)   ; M44 = M39 ^ M40
+        MOV     38.(R5),46.(R5)   ; M45 = M42 ^ M41
+        MOV     32.(R5),R0   ; M45 = M42 ^ M41
+        XOR     R0,46.(R5)   ; M45 = M42 ^ M41
+        MOV     44.(R5),50.(R5)   ; M46 = M44 & T6
+        COM     22.(R5)   ; M46 = M44 & T6
+        BIC     22.(R5),50.(R5)   ; M46 = M44 & T6
+        MOV     42.(R5),22.(R5)   ; M47 = M40 & T8
+        COM     26.(R5)   ; M47 = M40 & T8
+        BIC     26.(R5),22.(R5)   ; M47 = M40 & T8
+        MOV     52.(R5),26.(R5)   ; M48 = M39 & U7
+        COM     (R5)   ; M48 = M39 & U7
+        BIC     (R5),26.(R5)   ; M48 = M39 & U7
+        MOV     40.(R5),(R5)   ; M49 = M43 & T16
+        COM     6.(R5)   ; M49 = M43 & T16
+        BIC     6.(R5),(R5)   ; M49 = M43 & T16
+        MOV     54.(R5),6.(R5)   ; M50 = M38 & T9
+        COM     28.(R5)   ; M50 = M38 & T9
+        BIC     28.(R5),6.(R5)   ; M50 = M38 & T9
+        MOV     48.(R5),28.(R5)   ; M51 = M37 & T17
+        COM     34.(R5)   ; M51 = M37 & T17
+        BIC     34.(R5),28.(R5)   ; M51 = M37 & T17
+        MOV     38.(R5),34.(R5)   ; M52 = M42 & T15
+        COM     12.(R5)   ; M52 = M42 & T15
+        BIC     12.(R5),34.(R5)   ; M52 = M42 & T15
+        MOV     46.(R5),12.(R5)   ; M53 = M45 & T27
+        COM     10.(R5)   ; M53 = M45 & T27
+        BIC     10.(R5),12.(R5)   ; M53 = M45 & T27
+        MOV     32.(R5),10.(R5)   ; M54 = M41 & T10
+        COM     30.(R5)   ; M54 = M41 & T10
+        BIC     30.(R5),10.(R5)   ; M54 = M41 & T10
+        COM     4.(R5)   ; M55 = M44 & T13
+        BIC     4.(R5),44.(R5)   ; M55 = M44 & T13
+        COM     2.(R5)   ; M56 = M40 & T23
+        BIC     2.(R5),42.(R5)   ; M56 = M40 & T23
+        COM     8.(R5)   ; M57 = M39 & T19
+        BIC     8.(R5),52.(R5)   ; M57 = M39 & T19
+        COM     14.(R5)   ; M58 = M43 & T3
+        BIC     14.(R5),40.(R5)   ; M58 = M43 & T3
+        COM     24.(R5)   ; M59 = M38 & T22
+        BIC     24.(R5),54.(R5)   ; M59 = M38 & T22
+        COM     36.(R5)   ; M60 = M37 & T20
+        BIC     36.(R5),48.(R5)   ; M60 = M37 & T20
+        COM     16.(R5)   ; M61 = M42 & T1
+        BIC     16.(R5),38.(R5)   ; M61 = M42 & T1
+        COM     20.(R5)   ; M62 = M45 & T4
+        BIC     20.(R5),46.(R5)   ; M62 = M45 & T4
+        COM     18.(R5)   ; M63 = M41 & T2
+        BIC     18.(R5),32.(R5)   ; M63 = M41 & T2
+        MOV     38.(R5),2.(R5)   ; L0 = M61 ^ M62
+        MOV     46.(R5),R0   ; L0 = M61 ^ M62
+        XOR     R0,2.(R5)   ; L0 = M61 ^ M62
+        MOV     6.(R5),4.(R5)   ; L1 = M50 ^ M56
+        MOV     42.(R5),R0   ; L1 = M50 ^ M56
+        XOR     R0,4.(R5)   ; L1 = M50 ^ M56
+        MOV     50.(R5),8.(R5)   ; L2 = M46 ^ M48
+        MOV     26.(R5),R0   ; L2 = M46 ^ M48
+        XOR     R0,8.(R5)   ; L2 = M46 ^ M48
+        MOV     44.(R5),R0   ; L3 = M47 ^ M55
+        XOR     R0,22.(R5)   ; L3 = M47 ^ M55
+        MOV     40.(R5),R0   ; L4 = M54 ^ M58
+        XOR     R0,10.(R5)   ; L4 = M54 ^ M58
+        MOV     38.(R5),R0   ; L5 = M49 ^ M61
+        XOR     R0,(R5)   ; L5 = M49 ^ M61
+        MOV     (R5),R0   ; L6 = M62 ^ L5
+        XOR     R0,46.(R5)   ; L6 = M62 ^ L5
+        MOV     22.(R5),R0   ; L7 = M46 ^ L3
+        XOR     R0,50.(R5)   ; L7 = M46 ^ L3
+        MOV     28.(R5),R0   ; L8 = M51 ^ M59
+        XOR     R0,54.(R5)   ; L8 = M51 ^ M59
+        MOV     34.(R5),(R5)   ; L9 = M52 ^ M53
+        MOV     12.(R5),R0   ; L9 = M52 ^ M53
+        XOR     R0,(R5)   ; L9 = M52 ^ M53
+        MOV     10.(R5),R0   ; L10 = M53 ^ L4
+        XOR     R0,12.(R5)   ; L10 = M53 ^ L4
+        MOV     8.(R5),R0   ; L11 = M60 ^ L2
+        XOR     R0,48.(R5)   ; L11 = M60 ^ L2
+        MOV     28.(R5),R0   ; L12 = M48 ^ M51
+        XOR     R0,26.(R5)   ; L12 = M48 ^ M51
+        MOV     2.(R5),R0   ; L13 = M50 ^ L0
+        XOR     R0,6.(R5)   ; L13 = M50 ^ L0
+        MOV     38.(R5),R0   ; L14 = M52 ^ M61
+        XOR     R0,34.(R5)   ; L14 = M52 ^ M61
+        MOV     4.(R5),R0   ; L15 = M55 ^ L1
+        XOR     R0,44.(R5)   ; L15 = M55 ^ L1
+        MOV     2.(R5),R0   ; L16 = M56 ^ L0
+        XOR     R0,42.(R5)   ; L16 = M56 ^ L0
+        MOV     4.(R5),R0   ; L17 = M57 ^ L1
+        XOR     R0,52.(R5)   ; L17 = M57 ^ L1
+        MOV     54.(R5),R0   ; L18 = M58 ^ L8
+        XOR     R0,40.(R5)   ; L18 = M58 ^ L8
+        MOV     10.(R5),R0   ; L19 = M63 ^ L4
+        XOR     R0,32.(R5)   ; L19 = M63 ^ L4
+        MOV     4.(R5),R0   ; L20 = L0 ^ L1
+        XOR     R0,2.(R5)   ; L20 = L0 ^ L1
+        MOV     50.(R5),R0   ; L21 = L1 ^ L7
+        XOR     R0,4.(R5)   ; L21 = L1 ^ L7
+        MOV     26.(R5),R0   ; L22 = L3 ^ L12
+        XOR     R0,22.(R5)   ; L22 = L3 ^ L12
+        MOV     8.(R5),R0   ; L23 = L18 ^ L2
+        XOR     R0,40.(R5)   ; L23 = L18 ^ L2
+        MOV     (R5),R0   ; L24 = L15 ^ L9
+        XOR     R0,44.(R5)   ; L24 = L15 ^ L9
+        MOV     46.(R5),8.(R5)   ; L25 = L6 ^ L10
+        MOV     12.(R5),R0   ; L25 = L6 ^ L10
+        XOR     R0,8.(R5)   ; L25 = L6 ^ L10
+        MOV     (R5),R0   ; L26 = L7 ^ L9
+        XOR     R0,50.(R5)   ; L26 = L7 ^ L9
+        MOV     12.(R5),R0   ; L27 = L8 ^ L10
+        XOR     R0,54.(R5)   ; L27 = L8 ^ L10
+        MOV     48.(R5),R0   ; L28 = L11 ^ L14
+        XOR     R0,34.(R5)   ; L28 = L11 ^ L14
+        MOV     52.(R5),R0   ; L29 = L11 ^ L17
+        XOR     R0,48.(R5)   ; L29 = L11 ^ L17
+        MOV     46.(R5),R0   ; S0 = L6 ^ L24
+        XOR     R0,44.(R5)   ; S0 = L6 ^ L24
+        MOV     50.(R5),R0   ; S1 = L16 # L26
+        XOR     R0,42.(R5)   ; S1 = L16 # L26
+        COM     42.(R5)   ; S1 = L16 # L26 (xnor)
+        MOV     34.(R5),R0   ; S2 = L19 # L28
+        XOR     R0,32.(R5)   ; S2 = L19 # L28
+        COM     32.(R5)   ; S2 = L19 # L28 (xnor)
+        MOV     46.(R5),R0   ; S3 = L6 ^ L21
+        XOR     R0,4.(R5)   ; S3 = L6 ^ L21
+        MOV     22.(R5),R0   ; S4 = L20 ^ L22
+        XOR     R0,2.(R5)   ; S4 = L20 ^ L22
+        MOV     48.(R5),R0   ; S5 = L25 ^ L29
+        XOR     R0,8.(R5)   ; S5 = L25 ^ L29
+        MOV     54.(R5),R0   ; S6 = L13 # L27
+        XOR     R0,6.(R5)   ; S6 = L13 # L27
+        COM     6.(R5)   ; S6 = L13 # L27 (xnor)
+        MOV     40.(R5),R0   ; S7 = L6 # L23
+        XOR     R0,46.(R5)   ; S7 = L6 # L23
+        COM     46.(R5)   ; S7 = L6 # L23 (xnor)
+        MOV     44.(R5),14.(R5)   ; place output
+        MOV     42.(R5),12.(R5)   ; place output
+        MOV     32.(R5),10.(R5)   ; place output
+        MOV     46.(R5),(R5)   ; place output
+        MOV     4.(R5),R0   ; break cycle
+        MOV     8.(R5),4.(R5)   ; place output
+        MOV     R0,8.(R5)   ; finish cycle
+        MOV     2.(R5),R0   ; break cycle
+        MOV     6.(R5),2.(R5)   ; place output
+        MOV     R0,6.(R5)   ; finish cycle
+        RETURN
+
+;----------------------------------------------------------------------
+; AISBOX - InvSubBytes on the state planes
+;
+; Inverse S-box = affine^-1, the forward circuit, affine^-1 again.
+;
+; Inputs:
+;   R5 = frame (state planes)
+;
+; Clobbers: R0  (all other registers preserved)
+;----------------------------------------------------------------------
+AISBOX:
+        MOV     4.(R5),16.(R5)   ; A0 = P2 ^ P5
+        MOV     10.(R5),R0   ; A0 = P2 ^ P5
+        XOR     R0,16.(R5)   ; A0 = P2 ^ P5
+        MOV     6.(R5),18.(R5)   ; A1 = P3 ^ P6
+        MOV     12.(R5),R0   ; A1 = P3 ^ P6
+        XOR     R0,18.(R5)   ; A1 = P3 ^ P6
+        MOV     8.(R5),20.(R5)   ; A2 = P4 ^ P7
+        MOV     14.(R5),R0   ; A2 = P4 ^ P7
+        XOR     R0,20.(R5)   ; A2 = P4 ^ P7
+        MOV     10.(R5),22.(R5)   ; A3 = P5 ^ P0
+        MOV     (R5),R0   ; A3 = P5 ^ P0
+        XOR     R0,22.(R5)   ; A3 = P5 ^ P0
+        MOV     12.(R5),24.(R5)   ; A4 = P6 ^ P1
+        MOV     2.(R5),R0   ; A4 = P6 ^ P1
+        XOR     R0,24.(R5)   ; A4 = P6 ^ P1
+        MOV     14.(R5),26.(R5)   ; A5 = P7 ^ P2
+        MOV     4.(R5),R0   ; A5 = P7 ^ P2
+        XOR     R0,26.(R5)   ; A5 = P7 ^ P2
+        MOV     (R5),28.(R5)   ; A6 = P0 ^ P3
+        MOV     6.(R5),R0   ; A6 = P0 ^ P3
+        XOR     R0,28.(R5)   ; A6 = P0 ^ P3
+        MOV     2.(R5),30.(R5)   ; A7 = P1 ^ P4
+        MOV     8.(R5),R0   ; A7 = P1 ^ P4
+        XOR     R0,30.(R5)   ; A7 = P1 ^ P4
+        MOV     14.(R5),R0   ; X0 = A0 ^ P7
+        XOR     R0,16.(R5)   ; X0 = A0 ^ P7
+        MOV     (R5),R0   ; X1 = A1 ^ P0
+        XOR     R0,18.(R5)   ; X1 = A1 ^ P0
+        MOV     2.(R5),R0   ; X2 = A2 ^ P1
+        XOR     R0,20.(R5)   ; X2 = A2 ^ P1
+        MOV     4.(R5),R0   ; X3 = A3 ^ P2
+        XOR     R0,22.(R5)   ; X3 = A3 ^ P2
+        MOV     6.(R5),R0   ; X4 = A4 ^ P3
+        XOR     R0,24.(R5)   ; X4 = A4 ^ P3
+        MOV     8.(R5),R0   ; X5 = A5 ^ P4
+        XOR     R0,26.(R5)   ; X5 = A5 ^ P4
+        MOV     10.(R5),R0   ; X6 = A6 ^ P5
+        XOR     R0,28.(R5)   ; X6 = A6 ^ P5
+        MOV     12.(R5),R0   ; X7 = A7 ^ P6
+        XOR     R0,30.(R5)   ; X7 = A7 ^ P6
+        MOV     16.(R5),(R5)   ; X0 = ~X0
+        COM     (R5)   ; X0 = ~X0
+        MOV     20.(R5),2.(R5)   ; X2 = ~X2
+        COM     2.(R5)   ; X2 = ~X2
+        MOV     30.(R5),4.(R5)   ; T1 = X7 ^ X4
+        MOV     24.(R5),R0   ; T1 = X7 ^ X4
+        XOR     R0,4.(R5)   ; T1 = X7 ^ X4
+        MOV     30.(R5),6.(R5)   ; T2 = X7 ^ X2
+        MOV     2.(R5),R0   ; T2 = X7 ^ X2
+        XOR     R0,6.(R5)   ; T2 = X7 ^ X2
+        MOV     18.(R5),R0   ; T3 = X7 ^ X1
+        XOR     R0,30.(R5)   ; T3 = X7 ^ X1
+        MOV     24.(R5),8.(R5)   ; T4 = X4 ^ X2
+        MOV     2.(R5),R0   ; T4 = X4 ^ X2
+        XOR     R0,8.(R5)   ; T4 = X4 ^ X2
+        MOV     18.(R5),R0   ; T5 = X3 ^ X1
+        XOR     R0,22.(R5)   ; T5 = X3 ^ X1
+        MOV     4.(R5),10.(R5)   ; T6 = T1 ^ T5
+        MOV     22.(R5),R0   ; T6 = T1 ^ T5
+        XOR     R0,10.(R5)   ; T6 = T1 ^ T5
+        MOV     28.(R5),12.(R5)   ; T7 = X6 ^ X5
+        MOV     26.(R5),R0   ; T7 = X6 ^ X5
+        XOR     R0,12.(R5)   ; T7 = X6 ^ X5
+        MOV     (R5),14.(R5)   ; T8 = X0 ^ T6
+        MOV     10.(R5),R0   ; T8 = X0 ^ T6
+        XOR     R0,14.(R5)   ; T8 = X0 ^ T6
+        MOV     (R5),32.(R5)   ; T9 = X0 ^ T7
+        MOV     12.(R5),R0   ; T9 = X0 ^ T7
+        XOR     R0,32.(R5)   ; T9 = X0 ^ T7
+        MOV     10.(R5),34.(R5)   ; T10 = T6 ^ T7
+        MOV     12.(R5),R0   ; T10 = T6 ^ T7
+        XOR     R0,34.(R5)   ; T10 = T6 ^ T7
+        MOV     2.(R5),R0   ; T11 = X6 ^ X2
+        XOR     R0,28.(R5)   ; T11 = X6 ^ X2
+        MOV     2.(R5),R0   ; T12 = X5 ^ X2
+        XOR     R0,26.(R5)   ; T12 = X5 ^ X2
+        MOV     30.(R5),2.(R5)   ; T13 = T3 ^ T4
+        MOV     8.(R5),R0   ; T13 = T3 ^ T4
+        XOR     R0,2.(R5)   ; T13 = T3 ^ T4
+        MOV     10.(R5),36.(R5)   ; T14 = T6 ^ T11
+        MOV     28.(R5),R0   ; T14 = T6 ^ T11
+        XOR     R0,36.(R5)   ; T14 = T6 ^ T11
+        MOV     22.(R5),R0   ; T15 = T5 ^ T11
+        XOR     R0,28.(R5)   ; T15 = T5 ^ T11
+        MOV     26.(R5),R0   ; T16 = T5 ^ T12
+        XOR     R0,22.(R5)   ; T16 = T5 ^ T12
+        MOV     32.(R5),38.(R5)   ; T17 = T9 ^ T16
+        MOV     22.(R5),R0   ; T17 = T9 ^ T16
+        XOR     R0,38.(R5)   ; T17 = T9 ^ T16
+        MOV     (R5),R0   ; T18 = X4 ^ X0
+        XOR     R0,24.(R5)   ; T18 = X4 ^ X0
+        MOV     12.(R5),R0   ; T19 = T7 ^ T18
+        XOR     R0,24.(R5)   ; T19 = T7 ^ T18
+        MOV     4.(R5),40.(R5)   ; T20 = T1 ^ T19
+        MOV     24.(R5),R0   ; T20 = T1 ^ T19
+        XOR     R0,40.(R5)   ; T20 = T1 ^ T19
+        MOV     (R5),R0   ; T21 = X1 ^ X0
+        XOR     R0,18.(R5)   ; T21 = X1 ^ X0
+        MOV     18.(R5),R0   ; T22 = T7 ^ T21
+        XOR     R0,12.(R5)   ; T22 = T7 ^ T21
+        MOV     6.(R5),18.(R5)   ; T23 = T2 ^ T22
+        MOV     12.(R5),R0   ; T23 = T2 ^ T22
+        XOR     R0,18.(R5)   ; T23 = T2 ^ T22
+        MOV     6.(R5),42.(R5)   ; T24 = T2 ^ T10
+        MOV     34.(R5),R0   ; T24 = T2 ^ T10
+        XOR     R0,42.(R5)   ; T24 = T2 ^ T10
+        MOV     40.(R5),44.(R5)   ; T25 = T20 ^ T17
+        MOV     38.(R5),R0   ; T25 = T20 ^ T17
+        XOR     R0,44.(R5)   ; T25 = T20 ^ T17
+        MOV     30.(R5),46.(R5)   ; T26 = T3 ^ T16
+        MOV     22.(R5),R0   ; T26 = T3 ^ T16
+        XOR     R0,46.(R5)   ; T26 = T3 ^ T16
+        MOV     4.(R5),R0   ; T27 = T1 ^ T12
+        XOR     R0,26.(R5)   ; T27 = T1 ^ T12
+        MOV     2.(R5),48.(R5)   ; M1 = T13 & T6
+        MOV     10.(R5),R0   ; M1 = T13 & T6
+        COM     R0   ; M1 = T13 & T6
+        BIC     R0,48.(R5)   ; M1 = T13 & T6
+        MOV     18.(R5),50.(R5)   ; M2 = T23 & T8
+        MOV     14.(R5),R0   ; M2 = T23 & T8
+        COM     R0   ; M2 = T23 & T8
+        BIC     R0,50.(R5)   ; M2 = T23 & T8
+        MOV     48.(R5),R0   ; M3 = T14 ^ M1
+        XOR     R0,36.(R5)   ; M3 = T14 ^ M1
+        MOV     24.(R5),52.(R5)   ; M4 = T19 & X0
+        MOV     (R5),R0   ; M4 = T19 & X0
+        COM     R0   ; M4 = T19 & X0
+        BIC     R0,52.(R5)   ; M4 = T19 & X0
+        MOV     48.(R5),R0   ; M5 = M4 ^ M1
+        XOR     R0,52.(R5)   ; M5 = M4 ^ M1
+        MOV     30.(R5),48.(R5)   ; M6 = T3 & T16
+        MOV     22.(R5),R0   ; M6 = T3 & T16
+        COM     R0   ; M6 = T3 & T16
+        BIC     R0,48.(R5)   ; M6 = T3 & T16
+        MOV     12.(R5),54.(R5)   ; M7 = T22 & T9
+        MOV     32.(R5),R0   ; M7 = T22 & T9
+        COM     R0   ; M7 = T22 & T9
+        BIC     R0,54.(R5)   ; M7 = T22 & T9
+        MOV     48.(R5),R0   ; M8 = T26 ^ M6
+        XOR     R0,46.(R5)   ; M8 = T26 ^ M6
+        MOV     40.(R5),56.(R5)   ; M9 = T20 & T17
+        MOV     38.(R5),R0   ; M9 = T20 & T17
+        COM     R0   ; M9 = T20 & T17
+        BIC     R0,56.(R5)   ; M9 = T20 & T17
+        MOV     48.(R5),R0   ; M10 = M9 ^ M6
+        XOR     R0,56.(R5)   ; M10 = M9 ^ M6
+        MOV     4.(R5),48.(R5)   ; M11 = T1 & T15
+        MOV     28.(R5),R0   ; M11 = T1 & T15
+        COM     R0   ; M11 = T1 & T15
+        BIC     R0,48.(R5)   ; M11 = T1 & T15
+        MOV     8.(R5),58.(R5)   ; M12 = T4 & T27
+        MOV     26.(R5),R0   ; M12 = T4 & T27
+        COM     R0   ; M12 = T4 & T27
+        BIC     R0,58.(R5)   ; M12 = T4 & T27
+        MOV     48.(R5),R0   ; M13 = M12 ^ M11
+        XOR     R0,58.(R5)   ; M13 = M12 ^ M11
+        MOV     6.(R5),60.(R5)   ; M14 = T2 & T10
+        MOV     34.(R5),R0   ; M14 = T2 & T10
+        COM     R0   ; M14 = T2 & T10
+        BIC     R0,60.(R5)   ; M14 = T2 & T10
+        MOV     48.(R5),R0   ; M15 = M14 ^ M11
+        XOR     R0,60.(R5)   ; M15 = M14 ^ M11
+        MOV     50.(R5),R0   ; M16 = M3 ^ M2
+        XOR     R0,36.(R5)   ; M16 = M3 ^ M2
+        MOV     42.(R5),R0   ; M17 = M5 ^ T24
+        XOR     R0,52.(R5)   ; M17 = M5 ^ T24
+        MOV     54.(R5),R0   ; M18 = M8 ^ M7
+        XOR     R0,46.(R5)   ; M18 = M8 ^ M7
+        MOV     60.(R5),R0   ; M19 = M10 ^ M15
+        XOR     R0,56.(R5)   ; M19 = M10 ^ M15
+        MOV     58.(R5),R0   ; M20 = M16 ^ M13
+        XOR     R0,36.(R5)   ; M20 = M16 ^ M13
+        MOV     60.(R5),R0   ; M21 = M17 ^ M15
+        XOR     R0,52.(R5)   ; M21 = M17 ^ M15
+        MOV     58.(R5),R0   ; M22 = M18 ^ M13
+        XOR     R0,46.(R5)   ; M22 = M18 ^ M13
+        MOV     44.(R5),R0   ; M23 = M19 ^ T25
+        XOR     R0,56.(R5)   ; M23 = M19 ^ T25
+        MOV     46.(R5),42.(R5)   ; M24 = M22 ^ M23
+        MOV     56.(R5),R0   ; M24 = M22 ^ M23
+        XOR     R0,42.(R5)   ; M24 = M22 ^ M23
+        MOV     46.(R5),44.(R5)   ; M25 = M22 & M20
+        MOV     36.(R5),R0   ; M25 = M22 & M20
+        COM     R0   ; M25 = M22 & M20
+        BIC     R0,44.(R5)   ; M25 = M22 & M20
+        MOV     52.(R5),48.(R5)   ; M26 = M21 ^ M25
+        MOV     44.(R5),R0   ; M26 = M21 ^ M25
+        XOR     R0,48.(R5)   ; M26 = M21 ^ M25
+        MOV     36.(R5),50.(R5)   ; M27 = M20 ^ M21
+        MOV     52.(R5),R0   ; M27 = M20 ^ M21
+        XOR     R0,50.(R5)   ; M27 = M20 ^ M21
+        MOV     56.(R5),54.(R5)   ; M28 = M23 ^ M25
+        MOV     44.(R5),R0   ; M28 = M23 ^ M25
+        XOR     R0,54.(R5)   ; M28 = M23 ^ M25
+        MOV     50.(R5),R0   ; M29 = M28 & M27
+        COM     R0   ; M29 = M28 & M27
+        BIC     R0,54.(R5)   ; M29 = M28 & M27
+        MOV     42.(R5),R0   ; M30 = M26 & M24
+        COM     R0   ; M30 = M26 & M24
+        BIC     R0,48.(R5)   ; M30 = M26 & M24
+        MOV     56.(R5),R0   ; M31 = M20 & M23
+        COM     R0   ; M31 = M20 & M23
+        BIC     R0,36.(R5)   ; M31 = M20 & M23
+        MOV     50.(R5),58.(R5)   ; M32 = M27 & M31
+        COM     36.(R5)   ; M32 = M27 & M31
+        BIC     36.(R5),58.(R5)   ; M32 = M27 & M31
+        MOV     44.(R5),R0   ; M33 = M27 ^ M25
+        XOR     R0,50.(R5)   ; M33 = M27 ^ M25
+        MOV     52.(R5),36.(R5)   ; M34 = M21 & M22
+        COM     46.(R5)   ; M34 = M21 & M22
+        BIC     46.(R5),36.(R5)   ; M34 = M21 & M22
+        MOV     42.(R5),46.(R5)   ; M35 = M24 & M34
+        COM     36.(R5)   ; M35 = M24 & M34
+        BIC     36.(R5),46.(R5)   ; M35 = M24 & M34
+        MOV     44.(R5),R0   ; M36 = M24 ^ M25
+        XOR     R0,42.(R5)   ; M36 = M24 ^ M25
+        MOV     54.(R5),R0   ; M37 = M21 ^ M29
+        XOR     R0,52.(R5)   ; M37 = M21 ^ M29
+        MOV     50.(R5),R0   ; M38 = M32 ^ M33
+        XOR     R0,58.(R5)   ; M38 = M32 ^ M33
+        MOV     48.(R5),R0   ; M39 = M23 ^ M30
+        XOR     R0,56.(R5)   ; M39 = M23 ^ M30
+        MOV     42.(R5),R0   ; M40 = M35 ^ M36
+        XOR     R0,46.(R5)   ; M40 = M35 ^ M36
+        MOV     58.(R5),36.(R5)   ; M41 = M38 ^ M40
+        MOV     46.(R5),R0   ; M41 = M38 ^ M40
+        XOR     R0,36.(R5)   ; M41 = M38 ^ M40
+        MOV     52.(R5),42.(R5)   ; M42 = M37 ^ M39
+        MOV     56.(R5),R0   ; M42 = M37 ^ M39
+        XOR     R0,42.(R5)   ; M42 = M37 ^ M39
+        MOV     52.(R5),44.(R5)   ; M43 = M37 ^ M38
+        MOV     58.(R5),R0   ; M43 = M37 ^ M38
+        XOR     R0,44.(R5)   ; M43 = M37 ^ M38
+        MOV     56.(R5),48.(R5)   ; M44 = M39 ^ M40
+        MOV     46.(R5),R0   ; M44 = M39 ^ M40
+        XOR     R0,48.(R5)   ; M44 = M39 ^ M40
+        MOV     42.(R5),50.(R5)   ; M45 = M42 ^ M41
+        MOV     36.(R5),R0   ; M45 = M42 ^ M41
+        XOR     R0,50.(R5)   ; M45 = M42 ^ M41
+        MOV     48.(R5),54.(R5)   ; M46 = M44 & T6
+        COM     10.(R5)   ; M46 = M44 & T6
+        BIC     10.(R5),54.(R5)   ; M46 = M44 & T6
+        MOV     46.(R5),10.(R5)   ; M47 = M40 & T8
+        COM     14.(R5)   ; M47 = M40 & T8
+        BIC     14.(R5),10.(R5)   ; M47 = M40 & T8
+        MOV     56.(R5),14.(R5)   ; M48 = M39 & X0
+        COM     (R5)   ; M48 = M39 & X0
+        BIC     (R5),14.(R5)   ; M48 = M39 & X0
+        MOV     44.(R5),(R5)   ; M49 = M43 & T16
+        COM     22.(R5)   ; M49 = M43 & T16
+        BIC     22.(R5),(R5)   ; M49 = M43 & T16
+        MOV     58.(R5),22.(R5)   ; M50 = M38 & T9
+        COM     32.(R5)   ; M50 = M38 & T9
+        BIC     32.(R5),22.(R5)   ; M50 = M38 & T9
+        MOV     52.(R5),32.(R5)   ; M51 = M37 & T17
+        COM     38.(R5)   ; M51 = M37 & T17
+        BIC     38.(R5),32.(R5)   ; M51 = M37 & T17
+        MOV     42.(R5),38.(R5)   ; M52 = M42 & T15
+        COM     28.(R5)   ; M52 = M42 & T15
+        BIC     28.(R5),38.(R5)   ; M52 = M42 & T15
+        MOV     50.(R5),28.(R5)   ; M53 = M45 & T27
+        COM     26.(R5)   ; M53 = M45 & T27
+        BIC     26.(R5),28.(R5)   ; M53 = M45 & T27
+        MOV     36.(R5),26.(R5)   ; M54 = M41 & T10
+        COM     34.(R5)   ; M54 = M41 & T10
+        BIC     34.(R5),26.(R5)   ; M54 = M41 & T10
+        COM     2.(R5)   ; M55 = M44 & T13
+        BIC     2.(R5),48.(R5)   ; M55 = M44 & T13
+        COM     18.(R5)   ; M56 = M40 & T23
+        BIC     18.(R5),46.(R5)   ; M56 = M40 & T23
+        COM     24.(R5)   ; M57 = M39 & T19
+        BIC     24.(R5),56.(R5)   ; M57 = M39 & T19
+        COM     30.(R5)   ; M58 = M43 & T3
+        BIC     30.(R5),44.(R5)   ; M58 = M43 & T3
+        COM     12.(R5)   ; M59 = M38 & T22
+        BIC     12.(R5),58.(R5)   ; M59 = M38 & T22
+        COM     40.(R5)   ; M60 = M37 & T20
+        BIC     40.(R5),52.(R5)   ; M60 = M37 & T20
+        COM     4.(R5)   ; M61 = M42 & T1
+        BIC     4.(R5),42.(R5)   ; M61 = M42 & T1
+        COM     8.(R5)   ; M62 = M45 & T4
+        BIC     8.(R5),50.(R5)   ; M62 = M45 & T4
+        COM     6.(R5)   ; M63 = M41 & T2
+        BIC     6.(R5),36.(R5)   ; M63 = M41 & T2
+        MOV     42.(R5),2.(R5)   ; L0 = M61 ^ M62
+        MOV     50.(R5),R0   ; L0 = M61 ^ M62
+        XOR     R0,2.(R5)   ; L0 = M61 ^ M62
+        MOV     22.(R5),4.(R5)   ; L1 = M50 ^ M56
+        MOV     46.(R5),R0   ; L1 = M50 ^ M56
+        XOR     R0,4.(R5)   ; L1 = M50 ^ M56
+        MOV     54.(R5),6.(R5)   ; L2 = M46 ^ M48
+        MOV     14.(R5),R0   ; L2 = M46 ^ M48
+        XOR     R0,6.(R5)   ; L2 = M46 ^ M48
+        MOV     48.(R5),R0   ; L3 = M47 ^ M55
+        XOR     R0,10.(R5)   ; L3 = M47 ^ M55
+        MOV     44.(R5),R0   ; L4 = M54 ^ M58
+        XOR     R0,26.(R5)   ; L4 = M54 ^ M58
+        MOV     42.(R5),R0   ; L5 = M49 ^ M61
+        XOR     R0,(R5)   ; L5 = M49 ^ M61
+        MOV     (R5),R0   ; L6 = M62 ^ L5
+        XOR     R0,50.(R5)   ; L6 = M62 ^ L5
+        MOV     10.(R5),R0   ; L7 = M46 ^ L3
+        XOR     R0,54.(R5)   ; L7 = M46 ^ L3
+        MOV     32.(R5),R0   ; L8 = M51 ^ M59
+        XOR     R0,58.(R5)   ; L8 = M51 ^ M59
+        MOV     38.(R5),(R5)   ; L9 = M52 ^ M53
+        MOV     28.(R5),R0   ; L9 = M52 ^ M53
+        XOR     R0,(R5)   ; L9 = M52 ^ M53
+        MOV     26.(R5),R0   ; L10 = M53 ^ L4
+        XOR     R0,28.(R5)   ; L10 = M53 ^ L4
+        MOV     6.(R5),R0   ; L11 = M60 ^ L2
+        XOR     R0,52.(R5)   ; L11 = M60 ^ L2
+        MOV     32.(R5),R0   ; L12 = M48 ^ M51
+        XOR     R0,14.(R5)   ; L12 = M48 ^ M51
+        MOV     2.(R5),R0   ; L13 = M50 ^ L0
+        XOR     R0,22.(R5)   ; L13 = M50 ^ L0
+        MOV     42.(R5),R0   ; L14 = M52 ^ M61
+        XOR     R0,38.(R5)   ; L14 = M52 ^ M61
+        MOV     4.(R5),R0   ; L15 = M55 ^ L1
+        XOR     R0,48.(R5)   ; L15 = M55 ^ L1
+        MOV     2.(R5),R0   ; L16 = M56 ^ L0
+        XOR     R0,46.(R5)   ; L16 = M56 ^ L0
+        MOV     4.(R5),R0   ; L17 = M57 ^ L1
+        XOR     R0,56.(R5)   ; L17 = M57 ^ L1
+        MOV     58.(R5),R0   ; L18 = M58 ^ L8
+        XOR     R0,44.(R5)   ; L18 = M58 ^ L8
+        MOV     26.(R5),R0   ; L19 = M63 ^ L4
+        XOR     R0,36.(R5)   ; L19 = M63 ^ L4
+        MOV     4.(R5),R0   ; L20 = L0 ^ L1
+        XOR     R0,2.(R5)   ; L20 = L0 ^ L1
+        MOV     54.(R5),R0   ; L21 = L1 ^ L7
+        XOR     R0,4.(R5)   ; L21 = L1 ^ L7
+        MOV     14.(R5),R0   ; L22 = L3 ^ L12
+        XOR     R0,10.(R5)   ; L22 = L3 ^ L12
+        MOV     6.(R5),R0   ; L23 = L18 ^ L2
+        XOR     R0,44.(R5)   ; L23 = L18 ^ L2
+        MOV     (R5),R0   ; L24 = L15 ^ L9
+        XOR     R0,48.(R5)   ; L24 = L15 ^ L9
+        MOV     50.(R5),6.(R5)   ; L25 = L6 ^ L10
+        MOV     28.(R5),R0   ; L25 = L6 ^ L10
+        XOR     R0,6.(R5)   ; L25 = L6 ^ L10
+        MOV     (R5),R0   ; L26 = L7 ^ L9
+        XOR     R0,54.(R5)   ; L26 = L7 ^ L9
+        MOV     28.(R5),R0   ; L27 = L8 ^ L10
+        XOR     R0,58.(R5)   ; L27 = L8 ^ L10
+        MOV     52.(R5),R0   ; L28 = L11 ^ L14
+        XOR     R0,38.(R5)   ; L28 = L11 ^ L14
+        MOV     56.(R5),R0   ; L29 = L11 ^ L17
+        XOR     R0,52.(R5)   ; L29 = L11 ^ L17
+        MOV     50.(R5),R0   ; S0 = L6 ^ L24
+        XOR     R0,48.(R5)   ; S0 = L6 ^ L24
+        MOV     54.(R5),R0   ; S1 = L16 # L26
+        XOR     R0,46.(R5)   ; S1 = L16 # L26
+        COM     46.(R5)   ; S1 = L16 # L26 (xnor)
+        MOV     38.(R5),R0   ; S2 = L19 # L28
+        XOR     R0,36.(R5)   ; S2 = L19 # L28
+        COM     36.(R5)   ; S2 = L19 # L28 (xnor)
+        MOV     50.(R5),R0   ; S3 = L6 ^ L21
+        XOR     R0,4.(R5)   ; S3 = L6 ^ L21
+        MOV     10.(R5),R0   ; S4 = L20 ^ L22
+        XOR     R0,2.(R5)   ; S4 = L20 ^ L22
+        MOV     52.(R5),R0   ; S5 = L25 ^ L29
+        XOR     R0,6.(R5)   ; S5 = L25 ^ L29
+        MOV     58.(R5),R0   ; S6 = L13 # L27
+        XOR     R0,22.(R5)   ; S6 = L13 # L27
+        COM     22.(R5)   ; S6 = L13 # L27 (xnor)
+        MOV     44.(R5),R0   ; S7 = L6 # L23
+        XOR     R0,50.(R5)   ; S7 = L6 # L23
+        COM     50.(R5)   ; S7 = L6 # L23 (xnor)
+        MOV     6.(R5),(R5)   ; B0 = S5 ^ S2
+        MOV     36.(R5),R0   ; B0 = S5 ^ S2
+        XOR     R0,(R5)   ; B0 = S5 ^ S2
+        MOV     2.(R5),8.(R5)   ; B1 = S4 ^ S1
+        MOV     46.(R5),R0   ; B1 = S4 ^ S1
+        XOR     R0,8.(R5)   ; B1 = S4 ^ S1
+        MOV     4.(R5),10.(R5)   ; B2 = S3 ^ S0
+        MOV     48.(R5),R0   ; B2 = S3 ^ S0
+        XOR     R0,10.(R5)   ; B2 = S3 ^ S0
+        MOV     36.(R5),12.(R5)   ; B3 = S2 ^ S7
+        MOV     50.(R5),R0   ; B3 = S2 ^ S7
+        XOR     R0,12.(R5)   ; B3 = S2 ^ S7
+        MOV     46.(R5),14.(R5)   ; B4 = S1 ^ S6
+        MOV     22.(R5),R0   ; B4 = S1 ^ S6
+        XOR     R0,14.(R5)   ; B4 = S1 ^ S6
+        MOV     48.(R5),18.(R5)   ; B5 = S0 ^ S5
+        MOV     6.(R5),R0   ; B5 = S0 ^ S5
+        XOR     R0,18.(R5)   ; B5 = S0 ^ S5
+        MOV     50.(R5),24.(R5)   ; B6 = S7 ^ S4
+        MOV     2.(R5),R0   ; B6 = S7 ^ S4
+        XOR     R0,24.(R5)   ; B6 = S7 ^ S4
+        MOV     22.(R5),26.(R5)   ; B7 = S6 ^ S3
+        MOV     4.(R5),R0   ; B7 = S6 ^ S3
+        XOR     R0,26.(R5)   ; B7 = S6 ^ S3
+        MOV     48.(R5),R0   ; O0 = B0 ^ S0
+        XOR     R0,(R5)   ; O0 = B0 ^ S0
+        MOV     50.(R5),R0   ; O1 = B1 ^ S7
+        XOR     R0,8.(R5)   ; O1 = B1 ^ S7
+        MOV     22.(R5),R0   ; O2 = B2 ^ S6
+        XOR     R0,10.(R5)   ; O2 = B2 ^ S6
+        MOV     6.(R5),R0   ; O3 = B3 ^ S5
+        XOR     R0,12.(R5)   ; O3 = B3 ^ S5
+        MOV     2.(R5),R0   ; O4 = B4 ^ S4
+        XOR     R0,14.(R5)   ; O4 = B4 ^ S4
+        MOV     4.(R5),R0   ; O5 = B5 ^ S3
+        XOR     R0,18.(R5)   ; O5 = B5 ^ S3
+        MOV     36.(R5),R0   ; O6 = B6 ^ S2
+        XOR     R0,24.(R5)   ; O6 = B6 ^ S2
+        MOV     46.(R5),R0   ; O7 = B7 ^ S1
+        XOR     R0,26.(R5)   ; O7 = B7 ^ S1
+        MOV     (R5),2.(R5)   ; O0 = ~O0
+        COM     2.(R5)   ; O0 = ~O0
+        MOV     10.(R5),4.(R5)   ; O2 = ~O2
+        COM     4.(R5)   ; O2 = ~O2
+        MOV     2.(R5),(R5)   ; place output
+        MOV     8.(R5),2.(R5)   ; place output
+        MOV     12.(R5),6.(R5)   ; place output
+        MOV     14.(R5),8.(R5)   ; place output
+        MOV     18.(R5),10.(R5)   ; place output
+        MOV     24.(R5),12.(R5)   ; place output
+        MOV     26.(R5),14.(R5)   ; place output
+        RETURN
+
+;----------------------------------------------------------------------
+; ASHRW - ShiftRows on the state planes
+;
+; Each row (nibble) rotates by its row number: per plane, OR of masked
+; shifts.
+;
+; Inputs:
+;   R5 = frame
+;
+; Clobbers: R0, R1  (all other registers preserved)
+;----------------------------------------------------------------------
+ASHRW:
+        MOV     (R5),R0   ; plane 0: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     (R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,(R5)   ; plane 0 done
+        MOV     2.(R5),R0   ; plane 1: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     2.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,2.(R5)   ; plane 1 done
+        MOV     4.(R5),R0   ; plane 2: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     4.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,4.(R5)   ; plane 2 done
+        MOV     6.(R5),R0   ; plane 3: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     6.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,6.(R5)   ; plane 3 done
+        MOV     8.(R5),R0   ; plane 4: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     8.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,8.(R5)   ; plane 4 done
+        MOV     10.(R5),R0   ; plane 5: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     10.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,10.(R5)   ; plane 5 done
+        MOV     12.(R5),R0   ; plane 6: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     12.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,12.(R5)   ; plane 6 done
+        MOV     14.(R5),R0   ; plane 7: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     14.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #177617,R1   ; and #0070
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #177577,R1   ; and #0080
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #167777,R1   ; and #1000
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #17777,R1   ; and #E000
+        BIS     R1,R0   ; merge
+        MOV     R0,14.(R5)   ; plane 7 done
+        RETURN
+
+;----------------------------------------------------------------------
+; AISHRW - InvShiftRows on the state planes
+;
+; Inverse of ASHRW.
+;
+; Inputs:
+;   R5 = frame
+;
+; Clobbers: R0, R1  (all other registers preserved)
+;----------------------------------------------------------------------
+AISHRW:
+        MOV     (R5),R0   ; plane 0: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     (R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     (R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,(R5)   ; plane 0 done
+        MOV     2.(R5),R0   ; plane 1: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     2.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     2.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,2.(R5)   ; plane 1 done
+        MOV     4.(R5),R0   ; plane 2: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     4.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     4.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,4.(R5)   ; plane 2 done
+        MOV     6.(R5),R0   ; plane 3: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     6.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     6.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,6.(R5)   ; plane 3 done
+        MOV     8.(R5),R0   ; plane 4: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     8.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     8.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,8.(R5)   ; plane 4 done
+        MOV     10.(R5),R0   ; plane 5: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     10.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     10.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,10.(R5)   ; plane 5 done
+        MOV     12.(R5),R0   ; plane 6: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     12.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     12.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,12.(R5)   ; plane 6 done
+        MOV     14.(R5),R0   ; plane 7: row 0 stays
+        BIC     #177760,R0   ; and #000F
+        MOV     14.(R5),R1
+        ASH     #-3.,R1   ; shift -3
+        BIC     #177757,R1   ; and #0010
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #1.,R1   ; shift +1
+        BIC     #177437,R1   ; and #00E0
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #-2.,R1   ; shift -2
+        BIC     #176377,R1   ; and #0300
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #2.,R1   ; shift +2
+        BIC     #171777,R1   ; and #0C00
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #-1.,R1   ; shift -1
+        BIC     #107777,R1   ; and #7000
+        BIS     R1,R0   ; merge
+        MOV     14.(R5),R1
+        ASH     #3.,R1   ; shift +3
+        BIC     #77777,R1   ; and #8000
+        BIS     R1,R0   ; merge
+        MOV     R0,14.(R5)   ; plane 7 done
+        RETURN
+
+;----------------------------------------------------------------------
+; AIMIXC - InvMixColumns pre-step (falls into AMIXC)
+;
+; InvMixColumns = a plane-wise correction followed by MixColumns, so
+; this routine has no RETURN: it continues directly into AMIXC.
+;
+; Inputs:
+;   R5 = frame
+;
+; Clobbers: R0, R1, R2  (all other registers preserved)
+;----------------------------------------------------------------------
+AIMIXC:
+        MOV     (R5),R0   ; plane 0
+        SWAB    R0   ; a(r+2)
+        MOV     (R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,16.(R5)   ; save D[0]
+        MOV     2.(R5),R0   ; plane 1
+        SWAB    R0   ; a(r+2)
+        MOV     2.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,18.(R5)   ; save D[1]
+        MOV     4.(R5),R0   ; plane 2
+        SWAB    R0   ; a(r+2)
+        MOV     4.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,20.(R5)   ; save D[2]
+        MOV     6.(R5),R0   ; plane 3
+        SWAB    R0   ; a(r+2)
+        MOV     6.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,22.(R5)   ; save D[3]
+        MOV     8.(R5),R0   ; plane 4
+        SWAB    R0   ; a(r+2)
+        MOV     8.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,24.(R5)   ; save D[4]
+        MOV     10.(R5),R0   ; plane 5
+        SWAB    R0   ; a(r+2)
+        MOV     10.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,26.(R5)   ; save D[5]
+        MOV     12.(R5),R0   ; plane 6
+        SWAB    R0   ; a(r+2)
+        MOV     12.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,28.(R5)   ; save D[6]
+        MOV     14.(R5),R0   ; plane 7
+        SWAB    R0   ; a(r+2)
+        MOV     14.(R5),R1
+        XOR     R1,R0   ; D = a(r)^a(r+2)
+        MOV     R0,30.(R5)   ; save D[7]
+        MOV     28.(R5),R0   ; add D[6] into plane 0
+        XOR     R0,(R5)
+        MOV     30.(R5),R0   ; add D[7] into plane 1
+        XOR     R0,2.(R5)
+        MOV     28.(R5),R0   ; add D[6] into plane 1
+        XOR     R0,2.(R5)
+        MOV     16.(R5),R0   ; add D[0] into plane 2
+        XOR     R0,4.(R5)
+        MOV     30.(R5),R0   ; add D[7] into plane 2
+        XOR     R0,4.(R5)
+        MOV     18.(R5),R0   ; add D[1] into plane 3
+        XOR     R0,6.(R5)
+        MOV     28.(R5),R0   ; add D[6] into plane 3
+        XOR     R0,6.(R5)
+        MOV     20.(R5),R0   ; add D[2] into plane 4
+        XOR     R0,8.(R5)
+        MOV     30.(R5),R0   ; add D[7] into plane 4
+        XOR     R0,8.(R5)
+        MOV     28.(R5),R0   ; add D[6] into plane 4
+        XOR     R0,8.(R5)
+        MOV     22.(R5),R0   ; add D[3] into plane 5
+        XOR     R0,10.(R5)
+        MOV     30.(R5),R0   ; add D[7] into plane 5
+        XOR     R0,10.(R5)
+        MOV     24.(R5),R0   ; add D[4] into plane 6
+        XOR     R0,12.(R5)
+        MOV     26.(R5),R0   ; add D[5] into plane 7
+        XOR     R0,14.(R5)
+
+;----------------------------------------------------------------------
+; AMIXC - MixColumns on the state planes
+;
+; Lane rotations by ASHC/SWAB plus the plane shuffle that is xtime on
+; bit planes.
+;
+; Inputs:
+;   R5 = frame
+;
+; Clobbers: R0, R1, R2  (all other registers preserved)
+;----------------------------------------------------------------------
+AMIXC:
+        MOV     (R5),R0   ; plane 0
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     (R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     (R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,16.(R5)   ; save T[0]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     (R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,(R5)   ; plane 0 := Q
+        MOV     2.(R5),R0   ; plane 1
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     2.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     2.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,18.(R5)   ; save T[1]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     2.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,2.(R5)   ; plane 1 := Q
+        MOV     4.(R5),R0   ; plane 2
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     4.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     4.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,20.(R5)   ; save T[2]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     4.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,4.(R5)   ; plane 2 := Q
+        MOV     6.(R5),R0   ; plane 3
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     6.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     6.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,22.(R5)   ; save T[3]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     6.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,6.(R5)   ; plane 3 := Q
+        MOV     8.(R5),R0   ; plane 4
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     8.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     8.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,24.(R5)   ; save T[4]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     8.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,8.(R5)   ; plane 4 := Q
+        MOV     10.(R5),R0   ; plane 5
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     10.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     10.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,26.(R5)   ; save T[5]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     10.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,10.(R5)   ; plane 5 := Q
+        MOV     12.(R5),R0   ; plane 6
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     12.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     12.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,28.(R5)   ; save T[6]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     12.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,12.(R5)   ; plane 6 := Q
+        MOV     14.(R5),R0   ; plane 7
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; R1 = a(r+1): rotate the (x:x) pair right 4
+        MOV     R1,R2   ; R2 = a(r+1), kept
+        MOV     14.(R5),R0
+        MOV     R0,R1
+        ASHC    #4.,R0   ; R0 = a(r+3): rotate the (x:x) pair left 4
+        MOV     14.(R5),R1
+        XOR     R2,R1   ; R1 = T = a(r)^a(r+1)
+        MOV     R1,30.(R5)   ; save T[7]
+        XOR     R2,R0   ; R0 = a(r+3)^a(r+1)
+        MOV     14.(R5),R1
+        SWAB    R1   ; a(r+2): rotate 8
+        XOR     R1,R0   ; Q = a1^a2^a3
+        MOV     R0,14.(R5)   ; plane 7 := Q
+        MOV     30.(R5),R0   ; add T[7] into plane 0
+        XOR     R0,(R5)
+        MOV     16.(R5),R0   ; add T[0] into plane 1
+        XOR     R0,2.(R5)
+        MOV     30.(R5),R0   ; add T[7] into plane 1
+        XOR     R0,2.(R5)
+        MOV     18.(R5),R0   ; add T[1] into plane 2
+        XOR     R0,4.(R5)
+        MOV     20.(R5),R0   ; add T[2] into plane 3
+        XOR     R0,6.(R5)
+        MOV     30.(R5),R0   ; add T[7] into plane 3
+        XOR     R0,6.(R5)
+        MOV     22.(R5),R0   ; add T[3] into plane 4
+        XOR     R0,8.(R5)
+        MOV     30.(R5),R0   ; add T[7] into plane 4
+        XOR     R0,8.(R5)
+        MOV     24.(R5),R0   ; add T[4] into plane 5
+        XOR     R0,10.(R5)
+        MOV     26.(R5),R0   ; add T[5] into plane 6
+        XOR     R0,12.(R5)
+        MOV     28.(R5),R0   ; add T[6] into plane 7
+        XOR     R0,14.(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; AARK - AddRoundKey
+;
+; XOR the sliced round key at (R3) into the state planes.
+;
+; Inputs:
+;   R3 = round key (8 plane words)
+;   R5 = frame
+;
+; Clobbers: R0  (all other registers preserved)
+;----------------------------------------------------------------------
+AARK:
+        MOV     (R3),R0   ; round key plane 0
+        XOR     R0,(R5)
+        MOV     2.(R3),R0   ; round key plane 1
+        XOR     R0,2.(R5)
+        MOV     4.(R3),R0   ; round key plane 2
+        XOR     R0,4.(R5)
+        MOV     6.(R3),R0   ; round key plane 3
+        XOR     R0,6.(R5)
+        MOV     8.(R3),R0   ; round key plane 4
+        XOR     R0,8.(R5)
+        MOV     10.(R3),R0   ; round key plane 5
+        XOR     R0,10.(R5)
+        MOV     12.(R3),R0   ; round key plane 6
+        XOR     R0,12.(R5)
+        MOV     14.(R3),R0   ; round key plane 7
+        XOR     R0,14.(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; ASLICE - Bit-slice a 16-byte block into the state planes
+;
+; Gather lane pairs into words, then an 8x8 bit transpose per byte
+; half. The block may be at an odd address (byte accesses only).
+;
+; Inputs:
+;   R3 = block (16 bytes)
+;   R5 = frame
+;
+; Clobbers: R0, R1  (all other registers preserved)
+;----------------------------------------------------------------------
+ASLICE:
+        CLR     R0   ; W[0] = lane 0 | lane 8 << 8
+        BISB    2.(R3),R0
+        SWAB    R0
+        BISB    (R3),R0
+        MOV     R0,(R5)
+        CLR     R0   ; W[1] = lane 1 | lane 9 << 8
+        BISB    6.(R3),R0
+        SWAB    R0
+        BISB    4.(R3),R0
+        MOV     R0,2.(R5)
+        CLR     R0   ; W[2] = lane 2 | lane 10 << 8
+        BISB    10.(R3),R0
+        SWAB    R0
+        BISB    8.(R3),R0
+        MOV     R0,4.(R5)
+        CLR     R0   ; W[3] = lane 3 | lane 11 << 8
+        BISB    14.(R3),R0
+        SWAB    R0
+        BISB    12.(R3),R0
+        MOV     R0,6.(R5)
+        CLR     R0   ; W[4] = lane 4 | lane 12 << 8
+        BISB    3.(R3),R0
+        SWAB    R0
+        BISB    1.(R3),R0
+        MOV     R0,8.(R5)
+        CLR     R0   ; W[5] = lane 5 | lane 13 << 8
+        BISB    7.(R3),R0
+        SWAB    R0
+        BISB    5.(R3),R0
+        MOV     R0,10.(R5)
+        CLR     R0   ; W[6] = lane 6 | lane 14 << 8
+        BISB    11.(R3),R0
+        SWAB    R0
+        BISB    9.(R3),R0
+        MOV     R0,12.(R5)
+        CLR     R0   ; W[7] = lane 7 | lane 15 << 8
+        BISB    15.(R3),R0
+        SWAB    R0
+        BISB    13.(R3),R0
+        MOV     R0,14.(R5)
+        MOV     (R5),R0
+        ASH     #-4.,R0
+        MOV     8.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,8.(R5)
+        ASH     #4.,R0
+        XOR     R0,(R5)
+        MOV     2.(R5),R0
+        ASH     #-4.,R0
+        MOV     10.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,10.(R5)
+        ASH     #4.,R0
+        XOR     R0,2.(R5)
+        MOV     4.(R5),R0
+        ASH     #-4.,R0
+        MOV     12.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,12.(R5)
+        ASH     #4.,R0
+        XOR     R0,4.(R5)
+        MOV     6.(R5),R0
+        ASH     #-4.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,14.(R5)
+        ASH     #4.,R0
+        XOR     R0,6.(R5)
+        MOV     (R5),R0
+        ASH     #-2.,R0
+        MOV     4.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,4.(R5)
+        ASH     #2.,R0
+        XOR     R0,(R5)
+        MOV     2.(R5),R0
+        ASH     #-2.,R0
+        MOV     6.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,6.(R5)
+        ASH     #2.,R0
+        XOR     R0,2.(R5)
+        MOV     8.(R5),R0
+        ASH     #-2.,R0
+        MOV     12.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,12.(R5)
+        ASH     #2.,R0
+        XOR     R0,8.(R5)
+        MOV     10.(R5),R0
+        ASH     #-2.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,14.(R5)
+        ASH     #2.,R0
+        XOR     R0,10.(R5)
+        MOV     (R5),R0
+        ASH     #-1.,R0
+        MOV     2.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,2.(R5)
+        ASH     #1.,R0
+        XOR     R0,(R5)
+        MOV     4.(R5),R0
+        ASH     #-1.,R0
+        MOV     6.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,6.(R5)
+        ASH     #1.,R0
+        XOR     R0,4.(R5)
+        MOV     8.(R5),R0
+        ASH     #-1.,R0
+        MOV     10.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,10.(R5)
+        ASH     #1.,R0
+        XOR     R0,8.(R5)
+        MOV     12.(R5),R0
+        ASH     #-1.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,14.(R5)
+        ASH     #1.,R0
+        XOR     R0,12.(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; AUNSLC - Un-slice the state planes into a 16-byte block
+;
+; Inverse of ASLICE; the block may be at an odd address.
+;
+; Inputs:
+;   R3 = block (16 bytes)
+;   R5 = frame
+;
+; Clobbers: R0, R1  (all other registers preserved)
+;----------------------------------------------------------------------
+AUNSLC:
+        MOV     (R5),R0
+        ASH     #-4.,R0
+        MOV     8.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,8.(R5)
+        ASH     #4.,R0
+        XOR     R0,(R5)
+        MOV     2.(R5),R0
+        ASH     #-4.,R0
+        MOV     10.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,10.(R5)
+        ASH     #4.,R0
+        XOR     R0,2.(R5)
+        MOV     4.(R5),R0
+        ASH     #-4.,R0
+        MOV     12.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,12.(R5)
+        ASH     #4.,R0
+        XOR     R0,4.(R5)
+        MOV     6.(R5),R0
+        ASH     #-4.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #170360,R0   ; and #0F0F
+        XOR     R0,14.(R5)
+        ASH     #4.,R0
+        XOR     R0,6.(R5)
+        MOV     (R5),R0
+        ASH     #-2.,R0
+        MOV     4.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,4.(R5)
+        ASH     #2.,R0
+        XOR     R0,(R5)
+        MOV     2.(R5),R0
+        ASH     #-2.,R0
+        MOV     6.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,6.(R5)
+        ASH     #2.,R0
+        XOR     R0,2.(R5)
+        MOV     8.(R5),R0
+        ASH     #-2.,R0
+        MOV     12.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,12.(R5)
+        ASH     #2.,R0
+        XOR     R0,8.(R5)
+        MOV     10.(R5),R0
+        ASH     #-2.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #146314,R0   ; and #3333
+        XOR     R0,14.(R5)
+        ASH     #2.,R0
+        XOR     R0,10.(R5)
+        MOV     (R5),R0
+        ASH     #-1.,R0
+        MOV     2.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,2.(R5)
+        ASH     #1.,R0
+        XOR     R0,(R5)
+        MOV     4.(R5),R0
+        ASH     #-1.,R0
+        MOV     6.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,6.(R5)
+        ASH     #1.,R0
+        XOR     R0,4.(R5)
+        MOV     8.(R5),R0
+        ASH     #-1.,R0
+        MOV     10.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,10.(R5)
+        ASH     #1.,R0
+        XOR     R0,8.(R5)
+        MOV     12.(R5),R0
+        ASH     #-1.,R0
+        MOV     14.(R5),R1
+        XOR     R1,R0
+        BIC     #125252,R0   ; and #5555
+        XOR     R0,14.(R5)
+        ASH     #1.,R0
+        XOR     R0,12.(R5)
+        MOV     (R5),R0   ; lanes 0 / 8
+        MOVB    R0,(R3)
+        SWAB    R0
+        MOVB    R0,2.(R3)
+        MOV     2.(R5),R0   ; lanes 1 / 9
+        MOVB    R0,4.(R3)
+        SWAB    R0
+        MOVB    R0,6.(R3)
+        MOV     4.(R5),R0   ; lanes 2 / 10
+        MOVB    R0,8.(R3)
+        SWAB    R0
+        MOVB    R0,10.(R3)
+        MOV     6.(R5),R0   ; lanes 3 / 11
+        MOVB    R0,12.(R3)
+        SWAB    R0
+        MOVB    R0,14.(R3)
+        MOV     8.(R5),R0   ; lanes 4 / 12
+        MOVB    R0,1.(R3)
+        SWAB    R0
+        MOVB    R0,3.(R3)
+        MOV     10.(R5),R0   ; lanes 5 / 13
+        MOVB    R0,5.(R3)
+        SWAB    R0
+        MOVB    R0,7.(R3)
+        MOV     12.(R5),R0   ; lanes 6 / 14
+        MOVB    R0,9.(R3)
+        SWAB    R0
+        MOVB    R0,11.(R3)
+        MOV     14.(R5),R0   ; lanes 7 / 15
+        MOVB    R0,13.(R3)
+        SWAB    R0
+        MOVB    R0,15.(R3)
+        RETURN
+
+;----------------------------------------------------------------------
+; ASTRK - Store the state planes as a round key
+;
+; Copies the eight plane words to (R4).
+;
+; Inputs:
+;   R4 = round key destination
+;   R5 = frame
+;
+; Clobbers: none  (all other registers preserved)
+;----------------------------------------------------------------------
+ASTRK:
+        MOV     (R5),(R4)   ; plane 0 -> round key
+        MOV     2.(R5),2.(R4)   ; plane 1 -> round key
+        MOV     4.(R5),4.(R4)   ; plane 2 -> round key
+        MOV     6.(R5),6.(R4)   ; plane 3 -> round key
+        MOV     8.(R5),8.(R4)   ; plane 4 -> round key
+        MOV     10.(R5),10.(R4)   ; plane 5 -> round key
+        MOV     12.(R5),12.(R4)   ; plane 6 -> round key
+        MOV     14.(R5),14.(R4)   ; plane 7 -> round key
+        RETURN
+
+;----------------------------------------------------------------------
+; AKROT - Key schedule: load rk[n-1] with RotWord
+;
+; S := rotated copy of the key at (R3); next call AKSTP.
+;
+; Inputs:
+;   R3 = rk[n-1]
+;   R5 = frame
+;
+; Clobbers: R0, R1  (all other registers preserved)
+;----------------------------------------------------------------------
+AKROT:
+        MOV     (R3),R0   ; src key plane 0
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,(R5)
+        MOV     2.(R3),R0   ; src key plane 1
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,2.(R5)
+        MOV     4.(R3),R0   ; src key plane 2
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,4.(R5)
+        MOV     6.(R3),R0   ; src key plane 3
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,6.(R5)
+        MOV     8.(R3),R0   ; src key plane 4
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,8.(R5)
+        MOV     10.(R3),R0   ; src key plane 5
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,10.(R5)
+        MOV     12.(R3),R0   ; src key plane 6
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,12.(R5)
+        MOV     14.(R3),R0   ; src key plane 7
+        MOV     R0,R1
+        ASHC    #-4.,R0   ; RotWord: rotate right 4
+        MOV     R1,14.(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; AKCPY - Key schedule: load rk[n-1] unrotated
+;
+; S := copy of the key at (R3) (AES-256 odd steps); next call AKSTP.
+;
+; Inputs:
+;   R3 = rk[n-1]
+;   R5 = frame
+;
+; Clobbers: R0  (all other registers preserved)
+;----------------------------------------------------------------------
+AKCPY:
+        MOV     (R3),R0   ; src key plane 0
+        MOV     R0,(R5)
+        MOV     2.(R3),R0   ; src key plane 1
+        MOV     R0,2.(R5)
+        MOV     4.(R3),R0   ; src key plane 2
+        MOV     R0,4.(R5)
+        MOV     6.(R3),R0   ; src key plane 3
+        MOV     R0,6.(R5)
+        MOV     8.(R3),R0   ; src key plane 4
+        MOV     R0,8.(R5)
+        MOV     10.(R3),R0   ; src key plane 5
+        MOV     R0,10.(R5)
+        MOV     12.(R3),R0   ; src key plane 6
+        MOV     R0,12.(R5)
+        MOV     14.(R3),R0   ; src key plane 7
+        MOV     R0,14.(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; AKSTP - Key schedule: finish one round key
+;
+; SubWord, add the round constant, prefix-XOR the columns: rk[n] at
+; 16(R3).
+;
+; Inputs:
+;   R3 = rk[n-1]
+;   R4 = rk[n-Nk]
+;   R5 = frame
+;   2(SP) = round constant word (pushed by the caller, above the return address)
+;
+; Clobbers: R0, R1, R2  (all other registers preserved)
+;----------------------------------------------------------------------
+AKSTP:
+        JSR     PC,ASBOX   ; SubWord on all lanes (only column 3 is used)
+        MOV     (R5),R0   ; plane 0: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 0 -> mask on row 0
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     (R4),R1   ; prefix xor
+        MOV     (R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,16.(R3)   ; new key plane 0
+        MOV     2.(R5),R0   ; plane 1: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 1 -> mask on row 0
+        ASH     #-1.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     2.(R4),R1   ; prefix xor
+        MOV     2.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,18.(R3)   ; new key plane 1
+        MOV     4.(R5),R0   ; plane 2: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 2 -> mask on row 0
+        ASH     #-2.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     4.(R4),R1   ; prefix xor
+        MOV     4.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,20.(R3)   ; new key plane 2
+        MOV     6.(R5),R0   ; plane 3: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 3 -> mask on row 0
+        ASH     #-3.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     6.(R4),R1   ; prefix xor
+        MOV     6.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,22.(R3)   ; new key plane 3
+        MOV     8.(R5),R0   ; plane 4: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 4 -> mask on row 0
+        ASH     #-4.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     8.(R4),R1   ; prefix xor
+        MOV     8.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,24.(R3)   ; new key plane 4
+        MOV     10.(R5),R0   ; plane 5: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 5 -> mask on row 0
+        ASH     #-5.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     10.(R4),R1   ; prefix xor
+        MOV     10.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,26.(R3)   ; new key plane 5
+        MOV     12.(R5),R0   ; plane 6: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 6 -> mask on row 0
+        ASH     #-6.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     12.(R4),R1   ; prefix xor
+        MOV     12.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,28.(R3)   ; new key plane 6
+        MOV     14.(R5),R0   ; plane 7: broadcast t
+        ASH     #-3.,R0
+        BIC     #167356,R0   ; keep column 0
+        MOV     R0,R2
+        ASH     #1.,R2
+        BIS     R2,R0   ; cols 0,1
+        MOV     R0,R2
+        ASH     #2.,R2
+        BIS     R2,R0   ; cols 0-3
+        MOV     2.(SP),R2   ; rcon bit 7 -> mask on row 0
+        ASH     #-7.,R2
+        BIC     #177776,R2   ; and #0001
+        NEG     R2
+        BIC     #177760,R2   ; and #000F
+        XOR     R2,R0
+        MOV     14.(R4),R1   ; prefix xor
+        MOV     14.(R4),R2
+        ASH     #1.,R2
+        BIC     #10421,R2   ; and #EEEE
+        XOR     R2,R1
+        MOV     R1,R2
+        ASH     #2.,R2
+        BIC     #31463,R2   ; and #CCCC
+        XOR     R2,R1
+        XOR     R0,R1   ; add t
+        MOV     R1,30.(R3)   ; new key plane 7
+        RETURN
+
+; ===== END GENERATED =====
+
+        .END

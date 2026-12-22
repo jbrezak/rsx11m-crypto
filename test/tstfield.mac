@@ -1,0 +1,853 @@
+;======================================================================
+;  TSTFIELD.MAC TSTFLD
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTFLD test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTFLD
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTFLD - Curve25519 Field Unit Tests
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+LBL1:   .ASCIZ  /FLDADD (p-1)+1 == 0/
+        .EVEN
+LBL0:   .ASCIZ  /MPCMP ONE>ZERO and ZERO<ONE/
+        .EVEN
+LBL2:   .ASCIZ  /FLDSUB 0-1 == p-1/
+        .EVEN
+LBL3:   .ASCIZ  /FLDMUL 9*9 == 81/
+        .EVEN
+LBL4:   .ASCIZ  /FLDSQR 9^2 == 81/
+        .EVEN
+LBL5:   .ASCIZ  /FLDINV 9*inv(9) == 1/
+        .EVEN
+LBL6:   .ASCIZ  /FLDMUL carry case/
+        .EVEN
+LBL7:   .ASCIZ  /FLDSUB 8-10 == p-2/
+        .EVEN
+LBL8:   .ASCIZ  /(8-10)^2 == 4/
+        .EVEN
+LBL9:   .ASCIZ  /9*((8-10)^2) == 36/
+        .EVEN
+LBLA:   .ASCIZ  /UMUL FFFF*FFFF -> FFFE:0001/
+        .EVEN
+LBLB:   .ASCIZ  /UMUL FFEB*FFEB -> FFD6:01B9/
+        .EVEN
+LBLL:   .ASCIZ  /UMUL DB41*24 -> 001E:D524/
+        .EVEN
+LBLM:   .ASCIZ  /FLDMUL 1DB41*24 -> 0042:D524/
+        .EVEN
+LBLC:   .ASCIZ  /FLDMUL case2 DA/
+        .EVEN
+LBLD:   .ASCIZ  /FLDMUL case2 CB/
+        .EVEN
+LBLE:   .ASCIZ  /case2 X5 chain/
+        .EVEN
+LBLF:   .ASCIZ  /case2 Z5 chain/
+        .EVEN
+LBLG:   .ASCIZ  /case2 A add/
+        .EVEN
+LBLH:   .ASCIZ  /case2 B sub/
+        .EVEN
+LBLI:   .ASCIZ  /case2 C add/
+        .EVEN
+LBLJ:   .ASCIZ  /case2 D sub/
+        .EVEN
+LBLK:   .ASCIZ  /case2 DIFFAD direct/
+        .EVEN
+LBLN:   .ASCIZ  /case3 A add/
+        .EVEN
+LBLO:   .ASCIZ  /case3 B sub/
+        .EVEN
+LBLP:   .ASCIZ  /case3 C add/
+        .EVEN
+LBLQ:   .ASCIZ  /case3 D sub/
+        .EVEN
+LBLR:   .ASCIZ  /case3 DA/
+        .EVEN
+LBLS:   .ASCIZ  /case3 CB/
+        .EVEN
+LBLT:   .ASCIZ  /case3 X5 chain/
+        .EVEN
+LBLU:   .ASCIZ  /case3 Z5 chain/
+        .EVEN
+LBLV:   .ASCIZ  /case3 DIFFAD direct/
+        .EVEN
+LBLW:   .ASCIZ  /case3 DA+CB add/
+        .EVEN
+
+ZERO:   .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+ONE:    .WORD   1.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+NINE:   .WORD   9.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+EIGHT:  .WORD   8.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+TEN:    .WORD   10.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+E81:    .WORD   81.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+E4:     .WORD   4.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+E36:    .WORD   36.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+A24V:   .WORD   155501,1.,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+A24E:   .WORD   152444,102,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+PM1:    .WORD   177754,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+
+PM2:    .WORD   177753,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+
+PVAL:   .WORD   177755,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+
+AVAL:   .WORD   177777,1.,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+BVAL:   .WORD   3.,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+EMUL:   .WORD   177775,5.,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+        .WORD   0,0,0,0
+
+A2VAL:  .WORD   7712.,64269.,55016.,45764.
+        .WORD   36512.,27260.,18008.,8756.
+        .WORD   3600.,60157.,50904.,41652.
+        .WORD   32400.,23148.,13896.,4644.
+
+X2VAL:  .WORD   65280.,56814.,48076.,39338.
+        .WORD   30600.,21862.,13124.,4386.
+        .WORD   65280.,56814.,48076.,39338.
+        .WORD   30600.,21862.,13124.,4386.
+
+Z2VAL:  .WORD   7968.,7454.,6940.,6426.
+        .WORD   5912.,5398.,4884.,4370.
+        .WORD   3856.,3342.,2828.,2314.
+        .WORD   1800.,1286.,772.,258.
+
+B2VAL:  .WORD   57312.,49360.,41136.,32912.
+        .WORD   24688.,16464.,8240.,16.
+        .WORD   61424.,53472.,45248.,37024.
+        .WORD   28800.,20576.,12352.,4128.
+
+C2VAL:  .WORD   12904.,3343.,2828.,2314.
+        .WORD   1800.,1286.,772.,242.
+        .WORD   256.,770.,1284.,1798.
+        .WORD   2312.,2826.,3340.,3854.
+
+X3VAL:  .WORD   9029.,1.,0.,0.
+        .WORD   0.,0.,0.,65520.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,32767.
+
+Z3VAL:  .WORD   3856.,3342.,2828.,2314.
+        .WORD   1800.,1286.,772.,258.
+        .WORD   256.,770.,1284.,1798.
+        .WORD   2312.,2826.,3340.,3854.
+
+D2VAL:  .WORD   5173.,62195.,62707.,63221.
+        .WORD   63735.,64249.,64763.,65261.
+        .WORD   65279.,64765.,64251.,63737.
+        .WORD   63223.,62709.,62195.,28913.
+
+DA2EX:  .WORD   62488.,49040.,27502.,50003.
+        .WORD   44375.,3680.,52051.,10003.
+        .WORD   58891.,12641.,61401.,64217.
+        .WORD   28341.,26248.,64876.,20092.
+
+CB2EX:  .WORD   6594.,3665.,10850.,54038.
+        .WORD   30478.,33721.,26243.,36570.
+        .WORD   19191.,63886.,13828.,21984.
+        .WORD   60649.,36274.,51919.,14033.
+
+X1VAL:  .WORD   48042.,56780.,65518.,4352.
+        .WORD   13090.,21828.,30566.,39304.
+        .WORD   48042.,56780.,65518.,256.
+        .WORD   770.,1284.,1798.,2312.
+
+X5EX:   .WORD   26807.,31423.,6754.,34756.
+        .WORD   27058.,39829.,1514.,30373.
+        .WORD   60648.,2953.,44357.,17389.
+        .WORD   57535.,32266.,6927.,13883.
+
+Z5EX:   .WORD   30793.,13818.,30612.,57734.
+        .WORD   37012.,40482.,48819.,8468.
+        .WORD   46488.,25004.,35262.,4708.
+        .WORD   10470.,61715.,60288.,30956.
+
+        ; Case3 (t=253) vectors and staged expectations
+C3X1:   .WORD   9.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3X2:   .WORD   324.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3Z2:   .WORD   36.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3X3:   .WORD   6400.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3Z3:   .WORD   1824.,2406.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3AEX:  .WORD   360.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3BEX:  .WORD   288.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3CEX:  .WORD   8224.,2406.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3DEX:  .WORD   4557.,63130.,65535.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,32767.
+
+C3DAE:  .WORD   8941.,51369.,65522.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,32767.
+
+C3CBE:  .WORD   9216.,37604.,10.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3SME:  .WORD   18157.,23437.,65533.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,65535.
+        .WORD   65535.,65535.,65535.,32767.
+
+C3X5E:  .WORD   0.,18865.,5233.,64366.
+        .WORD   6.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+C3Z5E:  .WORD   0.,9737.,8857.,43318.
+        .WORD   5093.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+        .WORD   0.,0.,0.,0.
+
+        .PSECT  DATA,D,RW
+        .EVEN
+C16:    .BLKW   16.
+D16:    .BLKW   16.
+FWORK:  .BLKB   FLDWSZ
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+        ; Test 0: MPCMP direction sanity
+        MOV     #ONE,R1
+        MOV     #ZERO,R2
+        JSR     PC,MPCMP
+        CMP     R0,#1.
+        BNE     10$
+        MOV     #ZERO,R1
+        MOV     #ONE,R2
+        JSR     PC,MPCMP
+        CMP     R0,#-1.
+        BEQ     12$
+10$:    MOV     #LBL0,R0
+        JMP     FAIL
+12$:
+
+        ; Test 1: (p-1) + 1 == 0
+        MOV     #PM1,R1
+        MOV     #ONE,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #ZERO,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     14$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        MOV     C16+16.,R3
+        MOV     C16+30.,R4
+        .MSG    <"INFO: T1 got[0,1,8,15]=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #C16,R1
+        MOV     #PVAL,R2
+        JSR     PC,MPCMP
+        .MSG    <"INFO: T1 cmp(C16,P)=%D">,<R0>
+        MOV     #PVAL,R1
+        MOV     #PVAL,R2
+        MOV     #D16,R3
+        JSR     PC,FLDSUB
+        MOV     D16,R1
+        MOV     D16+2.,R2
+        MOV     D16+16.,R3
+        MOV     D16+30.,R4
+        .MSG    <"INFO: P-P[0,1,8,15]=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #LBL1,R0
+        JMP     FAIL
+14$:
+
+        ; Test 2: 0 - 1 == p-1
+        MOV     #ZERO,R1
+        MOV     #ONE,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #PM1,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     16$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        MOV     C16+16.,R3
+        MOV     C16+30.,R4
+        .MSG    <"INFO: T2 got[0,1,8,15]=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #LBL2,R0
+        JMP     FAIL
+16$:
+
+        ; Test 3: 9 * 9 == 81
+        MOV     #NINE,R1
+        MOV     #NINE,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #E81,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     18$
+        MOV     #LBL3,R0
+        JMP     FAIL
+18$:
+
+        ; Test 4: 9^2 == 81
+        MOV     #NINE,R1
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDSQR
+        MOV     #C16,R1
+        MOV     #E81,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     20$
+        MOV     #LBL4,R0
+        JMP     FAIL
+20$:
+
+        ; Test 5: 9 * inv(9) == 1
+        MOV     #NINE,R1
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDINV
+        MOV     #NINE,R1
+        MOV     #D16,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #ONE,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     22$
+        MOV     #LBL5,R0
+        JMP     FAIL
+22$:
+
+        ; Test 6: carry propagation in FLDMUL
+        MOV     #AVAL,R1
+        MOV     #BVAL,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #EMUL,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     24$
+        MOV     #LBL6,R0
+        JMP     FAIL
+24$:
+
+        ; Test A: UMUL sanity on high unsigned operands
+        MOV     #177777,R0
+        MOV     #177777,R1
+        JSR     PC,UMUL
+        CMP     R0,#177776
+        BEQ     26$
+        MOV     #LBLA,R0
+        JMP     FAIL
+26$:    CMP     R1,#1.
+        BEQ     28$
+        MOV     #LBLA,R0
+        JMP     FAIL
+28$:
+
+        ; Test B: UMUL with p-2 low word values
+        MOV     #177753,R0
+        MOV     #177753,R1
+        JSR     PC,UMUL
+        CMP     R0,#177726
+        BEQ     30$
+        MOV     #LBLB,R0
+        JMP     FAIL
+30$:    CMP     R1,#671
+        BEQ     32$
+        MOV     #LBLB,R0
+        JMP     FAIL
+32$:
+
+        ; Test L: UMUL mixed-sign-bit operands (0xDB41 * 0x0024)
+        MOV     #^X0DB41,R0
+        MOV     #^X024,R1
+        JSR     PC,UMUL
+        CMP     R0,#^X01E
+        BEQ     34$
+        MOV     R0,R2
+        MOV     R1,R3
+        .MSG    <"INFO: UMUL got HI=%P LO=%P">,<R2,R3>
+        MOV     #LBLL,R0
+        JMP     FAIL
+34$:    CMP     R1,#152444
+        BEQ     36$
+        MOV     R0,R2
+        MOV     R1,R3
+        .MSG    <"INFO: UMUL got HI=%P LO=%P">,<R2,R3>
+        MOV     #LBLL,R0
+        JMP     FAIL
+36$:
+
+        ; Test M: FLDMUL with mixed-sign-bit limb and high word set
+        MOV     #A24V,R1
+        MOV     #E36,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #A24E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     38$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        .MSG    <"INFO: FLDMUL A24*24 got[0,1]=%P %P">,<R1,R2>
+        MOV     #LBLM,R0
+        JMP     FAIL
+38$:
+
+        ; Test 7: 8 - 10 == p-2
+        MOV     #EIGHT,R1
+        MOV     #TEN,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #PM2,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     40$
+        MOV     #LBL7,R0
+        JMP     FAIL
+40$:
+
+        ; Test 8: (8-10)^2 == 4
+        MOV     #C16,R1
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDSQR
+        MOV     #D16,R1
+        MOV     #E4,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     42$
+        MOV     D16,R1
+        MOV     D16+2.,R2
+        MOV     D16+30.,R3
+        .MSG    <"INFO: SQ D16[0]=%P D16[1]=%P D16[15]=%P">,<R1,R2,R3>
+        MOV     #LBL8,R0
+        JMP     FAIL
+42$:
+
+        ; Test 9: 9 * ((8-10)^2) == 36
+        MOV     #NINE,R1
+        MOV     #D16,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #E36,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     44$
+        MOV     #LBL9,R0
+        JMP     FAIL
+44$:
+        ; Test G: case2 A = X2 + Z2
+        MOV     #X2VAL,R1
+        MOV     #Z2VAL,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #A2VAL,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     46$
+        MOV     #LBLG,R0
+        JMP     FAIL
+46$:
+
+        ; Test H: case2 B = X2 - Z2
+        MOV     #X2VAL,R1
+        MOV     #Z2VAL,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #B2VAL,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     48$
+        MOV     #LBLH,R0
+        JMP     FAIL
+48$:
+
+        ; Test I: case2 C = X3 + Z3
+        MOV     #X3VAL,R1
+        MOV     #Z3VAL,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #C2VAL,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     50$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        MOV     C16+30.,R3
+        .MSG    <"INFO: Cadd got[0,1,15]=%P %P %P">,<R1,R2,R3>
+        MOV     C2VAL,R1
+        MOV     C2VAL+2.,R2
+        MOV     C2VAL+30.,R3
+        .MSG    <"INFO: Cadd exp[0,1,15]=%P %P %P">,<R1,R2,R3>
+        MOV     #LBLI,R0
+        JMP     FAIL
+50$:
+
+        ; Test J: case2 D = X3 - Z3
+        MOV     #X3VAL,R1
+        MOV     #Z3VAL,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #D2VAL,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     52$
+        MOV     #LBLJ,R0
+        JMP     FAIL
+52$:
+
+        ; Test C: FLDMUL case2 DA = D * A
+        MOV     #D2VAL,R1
+        MOV     #A2VAL,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #DA2EX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     54$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        MOV     C16+30.,R3
+        .MSG    <"INFO: DA got[0,1,15]=%P %P %P">,<R1,R2,R3>
+        MOV     #LBLC,R0
+        JMP     FAIL
+54$:
+
+        ; Test D: FLDMUL case2 CB = C * B
+        MOV     #C2VAL,R1
+        MOV     #B2VAL,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #CB2EX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     56$
+        MOV     C16,R1
+        MOV     C16+2.,R2
+        MOV     C16+30.,R3
+        .MSG    <"INFO: CB got[0,1,15]=%P %P %P">,<R1,R2,R3>
+        MOV     #LBLD,R0
+        JMP     FAIL
+56$:
+        ; Test E: case2 X5 chain = (DA+CB)^2
+        MOV     #DA2EX,R1
+        MOV     #CB2EX,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDSQR
+        MOV     #D16,R1
+        MOV     #X5EX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     58$
+        MOV     #LBLE,R0
+        JMP     FAIL
+58$:
+
+        ; Test F: case2 Z5 chain = X1 * (DA-CB)^2
+        MOV     #DA2EX,R1
+        MOV     #CB2EX,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDSQR
+        MOV     #X1VAL,R1
+        MOV     #D16,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #Z5EX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     60$
+        MOV     #LBLF,R0
+        JMP     FAIL
+60$:
+
+        ; Test N: case3 A = X2 + Z2
+        MOV     #C3X2,R1
+        MOV     #C3Z2,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #C3AEX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     62$
+        MOV     #LBLN,R0
+        JMP     FAIL
+62$:
+
+        ; Test O: case3 B = X2 - Z2
+        MOV     #C3X2,R1
+        MOV     #C3Z2,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #C3BEX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     64$
+        MOV     #LBLO,R0
+        JMP     FAIL
+64$:
+
+        ; Test P: case3 C = X3 + Z3
+        MOV     #C3X3,R1
+        MOV     #C3Z3,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #C3CEX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     66$
+        MOV     #LBLP,R0
+        JMP     FAIL
+66$:
+
+        ; Test Q: case3 D = X3 - Z3
+        MOV     #C3X3,R1
+        MOV     #C3Z3,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #C3DEX,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     68$
+        MOV     #LBLQ,R0
+        JMP     FAIL
+68$:
+
+        ; Test R: case3 DA = D * A
+        MOV     #C3DEX,R1
+        MOV     #C3AEX,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #C3DAE,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     70$
+        MOV     #LBLR,R0
+        JMP     FAIL
+70$:
+
+        ; Test S: case3 CB = C * B
+        MOV     #C3CEX,R1
+        MOV     #C3BEX,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #C3CBE,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     72$
+        MOV     #LBLS,R0
+        JMP     FAIL
+72$:
+
+        ; Test T: case3 X5 chain = (DA+CB)^2
+        MOV     #C3DAE,R1
+        MOV     #C3CBE,R2
+        MOV     #C16,R3
+        JSR     PC,FLDADD
+        MOV     #C16,R1
+        MOV     #C3SME,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     74$
+        MOV     #LBLW,R0
+        JMP     FAIL
+74$:
+        MOV     #C16,R1
+        MOV     #C16,R2
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #D16,R1
+        MOV     #C3X5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     76$
+        MOV     D16,R1
+        MOV     D16+2.,R2
+        MOV     D16+16.,R3
+        MOV     D16+30.,R4
+        .MSG    <"INFO: T got[0,1,8,15]=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     C3X5E,R1
+        MOV     C3X5E+2.,R2
+        MOV     C3X5E+16.,R3
+        MOV     C3X5E+30.,R4
+        .MSG    <"INFO: T exp[0,1,8,15]=%P %P %P %P">,<R1,R2,R3,R4>
+        MOV     #LBLT,R0
+        JMP     FAIL
+76$:
+
+        ; Test U: case3 Z5 chain = X1 * (DA-CB)^2
+        MOV     #C3DAE,R1
+        MOV     #C3CBE,R2
+        MOV     #C16,R3
+        JSR     PC,FLDSUB
+        MOV     #C16,R1
+        MOV     #D16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDSQR
+        MOV     #C3X1,R1
+        MOV     #D16,R2
+        MOV     #C16,R3
+        MOV     #FWORK,R0
+        JSR     PC,FLDMUL
+        MOV     #C16,R1
+        MOV     #C3Z5E,R2
+        JSR     PC,MPCMP
+        TST     R0
+        BEQ     78$
+        MOV     #LBLU,R0
+        JMP     FAIL
+78$:
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"INFO: %I">,R0
+        .MSG    <"FAIL">
+        EXIT$S
+
+        .END    START

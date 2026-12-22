@@ -1,0 +1,150 @@
+;======================================================================
+;  TSTNTP.MAC TSTNTP
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  sntrup761 Encode_q/Decode_q and Encode_round/Decode_round verification.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTNTP
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTNTP - sntrup761 encode decode
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+.MACRO TVFY LBL, ACT, EXP, LEN, ?VFYOK, ?VFYDN
+        MOV     #ACT,R0
+        MOV     #EXP,R1
+        MOV     #LEN,R2
+        JSR     PC,VFYCHK
+        BEQ     VFYOK
+        MOV     #EXP,R0
+        MOV     #HEXEXP,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #ACT,R0
+        MOV     #HEXACT,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #FL'LBL',R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      VFYDN
+VFYOK:
+        MOV     #OK'LBL',R0
+        JSR     PC,MSGOUT
+VFYDN:
+.ENDM
+
+        .PSECT  NTP2DT,RO,D
+
+        .INCLUDE /ntp2vec.inc/
+
+OKQENC: .ASCIZ  /NTRQEN: PASS/
+FLQENC: .ASCIZ  /NTRQEN: FAIL/
+OKQDEC: .ASCIZ  /NTRQDE: PASS/
+FLQDEC: .ASCIZ  /NTRQDE: FAIL/
+OKRENC: .ASCIZ  /NTRREN: PASS/
+FLRENC: .ASCIZ  /NTRREN: FAIL/
+OKRDEC: .ASCIZ  /NTRRDE: PASS/
+FLRDEC: .ASCIZ  /NTRRDE: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+        .PSECT  NTP2WK,D,RW
+NFAIL:   .WORD   0
+CTXNTP:  .BLKB   NTRCSZ
+        .EVEN
+QOUT:    .BLKB   NTRPKZ
+QDEC:    .BLKB   1522.
+RBUF:    .BLKB   NTRRBZ
+        .EVEN
+RDEC:    .BLKB   1522.
+HEXEXP:  .BLKB   3045.
+HEXACT:  .BLKB   3045.
+
+        .PSECT  NTP2TS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        .MSG    <"STEP: QENC">
+        MOV     #QOUT,R0
+        MOV     #QVIN,R1
+        MOV     #CTXNTP,R4
+        JSR     PC,NTRQEN
+        TVFY    QENC, QOUT, QVEC, NTRPKZ
+
+        .MSG    <"STEP: QDEC">
+        MOV     #QDEC,R0
+        MOV     #QVEC,R1
+        MOV     #CTXNTP,R4
+        JSR     PC,NTRQDE
+        TVFY    QDEC, QDEC, QVOU, 1522.
+
+        .MSG    <"STEP: RENC">
+        MOV     #RBUF,R0
+        MOV     #RVIN,R1
+        MOV     #CTXNTP,R4
+        JSR     PC,NTRREN
+        TVFY    RENC, RBUF, RVEC, NTRRBZ
+
+        .MSG    <"STEP: RDEC">
+        MOV     #RDEC,R0
+        MOV     #RVEC,R1
+        MOV     #CTXNTP,R4
+        JSR     PC,NTRRDE
+        TVFY    RDEC, RDEC, RVOU, 1522.
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        BR      95$
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+95$:
+        EXIT$S
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+; VFYCHK -- byte comparison (R0=actual, R1=expected, R2=length)
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     90$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     92$
+        DEC     R3
+        BR      10$
+90$:
+        CLR     R0
+        BR      94$
+92$:
+        MOV     #1.,R0
+94$:
+        MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .DSABL  LSB
+        .END    START

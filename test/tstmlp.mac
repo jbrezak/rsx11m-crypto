@@ -1,0 +1,304 @@
+; TSTMLP -- ML-KEM polynomial oracle tests.
+        .TITLE  TSTMLP - ML-KEM polynomial tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /polvec.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+TWDL:   .BLKB   MLKTWZ
+OUTPOL: .BLKW   256.
+OUTVEC: .BLKW   768.
+MATVEC: .BLKW   2304.
+INPVEC: .BLKW   768.
+DECPOL: .BLKW   256.
+BYTEBUF:.BLKB   384.
+CMPTMP: .BLKW   256.
+DCP1IN: .BYTE   1.
+        .BLKB   31.
+DCP1EX: .WORD   1665.
+        .BLKW   255.
+ZEROIN: .BLKB   128.
+SHKCTX: .BLKB   KCKCSZ
+ACTVAL: .BLKW   1
+EXPVAL: .BLKW   1
+POLIDX: .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #TWDL,R0
+        JSR     PC,MLKTJI
+
+        MOV     #OUTPOL,R0
+        MOV     #POLAIN,R1
+        MOV     #POLBIN,R2
+        MOV     #TWDL,R3
+        JSR     PC,MLKMUL
+        MOV     #OUTPOL,R0
+        MOV     #POLOUT,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     15$
+        JMP     80$
+15$:
+
+        MOV     #OUTPOL,R0
+        MOV     #POLAIN,R1
+        MOV     #POLBIN,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     #OUTPOL,R0
+        MOV     #ADDOUT,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     25$
+        JMP     80$
+25$:
+
+        MOV     #OUTPOL,R0
+        MOV     #POLAIN,R1
+        MOV     #POLBIN,R2
+        MOV     #256.,R3
+        JSR     PC,MLPSUB
+        MOV     #OUTPOL,R0
+        MOV     #SUBOUT,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     35$
+        JMP     80$
+35$:
+
+        MOV     #ENCIN,R0
+        MOV     #BYTEBUF,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #BYTEBUF,R0
+        MOV     #ENC12,R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     45$
+        JMP     80$
+45$:
+
+        MOV     #ENC12,R0
+        MOV     #DECPOL,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     #DECPOL,R0
+        MOV     #ENCIN,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     55$
+        JMP     80$
+55$:
+
+        MOV     #CBDIN,R0
+        MOV     #DECPOL,R1
+        JSR     PC,MLPCBD
+        MOV     #DECPOL,R0
+        MOV     #CBDOUT,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     65$
+        JMP     80$
+65$:
+
+        MOV     #ZEROIN,R0
+        MOV     #DECPOL,R1
+        JSR     PC,MLPCBD
+        MOV     #DECPOL,R0
+        MOV     #CBDZER,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     75$
+        JMP     80$
+75$:
+
+        ; d=1 rounds q/2 upward to 1665 for a set bit.
+        MOV     #DCP1IN,R0
+        MOV     #DECPOL,R1
+        MOV     #1.,R2
+        MOV     #CMPTMP,R3
+        JSR     PC,MLPDCP
+        MOV     #DECPOL,R0
+        MOV     #DCP1EX,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     76$
+        JMP     80$
+76$:
+
+        MOV     #ENCIN,R0
+        MOV     #BYTEBUF,R1
+        MOV     #4.,R2
+        MOV     #CMPTMP,R3
+        JSR     PC,MLPCMP
+        MOV     #BYTEBUF,R0
+        MOV     #CMP4,R1
+        MOV     #128.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     85$
+        JMP     80$
+85$:
+        MOV     #CMP4,R0
+        MOV     #DECPOL,R1
+        MOV     #4.,R2
+        MOV     #CMPTMP,R3
+        JSR     PC,MLPDCP
+        MOV     #DECPOL,R0
+        MOV     #DCP4,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     86$
+        JMP     80$
+86$:
+        MOV     #ENCIN,R0
+        MOV     #BYTEBUF,R1
+        MOV     #10.,R2
+        MOV     #CMPTMP,R3
+        JSR     PC,MLPCMP
+        MOV     #BYTEBUF,R0
+        MOV     #CMP10,R1
+        MOV     #320.,R2
+        JSR     PC,VFYBY
+        TST     R0
+        BEQ     87$
+        JMP     80$
+87$:
+        MOV     #CMP10,R0
+        MOV     #DECPOL,R1
+        MOV     #10.,R2
+        MOV     #CMPTMP,R3
+        JSR     PC,MLPDCP
+        MOV     #DECPOL,R0
+        MOV     #DCP10,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     88$
+        JMP     80$
+88$:
+        MOV     #OUTPOL,R0
+        MOV     #ZEROIN,R1
+        CLR     R2
+        CLR     R3
+        MOV     #SHKCTX,R4
+        JSR     PC,MLPSAM
+        MOV     #OUTPOL,R0
+        MOV     #AGNA00,R1
+        MOV     #256.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     84$
+        JMP     80$
+84$:
+        MOV     #MATVEC,R5
+        MOV     #9.,R2
+30$:
+        MOV     #POLAIN,R4
+        MOV     #256.,R3
+40$:
+        MOV     (R4)+,(R5)+
+        SOB     R3,40$
+        SOB     R2,30$
+        MOV     #INPVEC,R5
+        MOV     #3.,R2
+50$:
+        MOV     #POLBIN,R4
+        MOV     #256.,R3
+60$:
+        MOV     (R4)+,(R5)+
+        SOB     R3,60$
+        SOB     R2,50$
+        MOV     #OUTVEC,R0
+        MOV     #MATVEC,R1
+        MOV     #INPVEC,R2
+        MOV     #TWDL,R3
+        MOV     #CMPTMP,R4
+        JSR     PC,MLPNMV
+        MOV     #OUTVEC,R0
+        MOV     #MVOUT,R1
+        MOV     #768.,R2
+        JSR     PC,VFYWR
+        TST     R0
+        BEQ     89$
+        JMP     80$
+89$:
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"Result: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; VFYWR: compare R2 words at R0 against R1; report first mismatch.
+        .ENABL  LSB
+VFYWR:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,R3
+        CLR     POLIDX
+10$:
+        MOV     (R4)+,R0
+        MOV     (R5)+,R1
+        MOV     R0,ACTVAL
+        MOV     R1,EXPVAL
+        INC     POLIDX
+        CMP     R1,R0
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:
+        .MSG    <"Word %D: %D != %D">,<POLIDX,ACTVAL,EXPVAL>
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; VFYBY: compare R2 bytes at R0 against R1; report first mismatch.
+        .ENABL  LSB
+VFYBY:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+        MOV     R2,R3
+        CLR     POLIDX
+20$:
+        MOVB    (R4)+,R0
+        MOVB    (R5)+,R1
+        MOV     R0,ACTVAL
+        MOV     R1,EXPVAL
+        INC     POLIDX
+        CMPB    R1,R0
+        BNE     80$
+        SOB     R3,20$
+        CLR     R0
+        BR      90$
+80$:
+        .MSG    <"Byte %D: %D != %D">,<POLIDX,ACTVAL,EXPVAL>
+        MOV     #1.,R0
+90$:
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END    START

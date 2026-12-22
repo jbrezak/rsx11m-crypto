@@ -1,0 +1,215 @@
+;======================================================================
+;  HMACMD5.MAC HMCMD5
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements HMCMD5 cryptographic and helper routines for RSX-11M.
+;  IETF RFC 2104 compliant - https://datatracker.ietf.org/doc/html/rfc2104
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   HMCMD5
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  HMCMD5 - HMAC MD5
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+        .MCALL  RETURN, PUSH, POP
+
+
+;----------------------------------------------------------------------
+;  Context layout
+;    Inner MD5 context:   MD5CSZ bytes
+;    Outer MD5 context:   MD5CSZ bytes
+;    Key block (K):       64 bytes
+;    Inner digest buffer: 16 bytes
+;  Total size:            HM5CSZ bytes
+;----------------------------------------------------------------------
+
+INCTX0           =       0.
+OUTCTX           =       MD5CSZ
+KBLKO0           =       OUTCTX+MD5CSZ
+INDIG0           =       KBLKO0+64.
+HMCSZ0           =       INDIG0+16.
+
+        .IF NE, <HMCSZ0-HM5CSZ>
+        .ERROR ; HMAC-MD5 context size mismatch
+        .ENDC
+
+        .PSECT  CODE,I,RO
+;======================================================================
+;  ENTRY: HMACMI
+;  R0 = CTX (base address of HMAC context; HMCSZ0 bytes)
+;  R1 = KEY (byte pointer to key)
+;  R2 = KLEN (key length in bytes)
+;  Initializes inner and outer MD5 contexts with ipad/opad after preparing
+;  the key block K (64 bytes).
+;  Context buffer size required: **416 bytes**
+;======================================================================
+
+        .ENABL  LSB
+HMACMI::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        ; Prepare K block (64 bytes) at KBLKO0(R0)
+        CMP     R2,#64.
+        BGT     40$
+
+        ; KLEN <= 64: Zero K block and copy key
+        PUSH    R0
+        ADD     #KBLKO0,R0
+        MOV     R0,R3
+        MOV     #32.,R4
+10$:    CLR     (R3)+
+        SOB     R4,10$
+        ; Copy KEY to K block
+        MOV     R0,R3           ; R3 points to KBLKO0(R0)
+        MOV     R1,R4           ; R4 = KEY
+        MOV     R2,R5           ; R5 = KLEN
+        BEQ     30$
+20$:    MOVB    (R4)+,(R3)+
+        SOB     R5,20$
+30$:    POP     R0
+        BR      60$
+
+40$:    ; KLEN > 64: compute MD5(key) into first 16 bytes of K block
+        PUSH    R0
+        ; R1/R2 are already KEY/KLEN
+        JSR     PC,MD5INI
+        JSR     PC,MD5UPD
+        MOV     R0,R1
+        ADD     #KBLKO0,R1
+        JSR     PC,MD5FIN
+        ; Zero remaining 48 bytes of K block
+        ADD     #16.,R1
+        MOV     #24.,R2
+50$:    CLR     (R1)+
+        SOB     R2,50$
+        POP     R0
+
+60$:    ; Initialize inner and outer MD5 contexts
+        PUSH    R0
+        JSR     PC,MD5INI
+        ADD     #OUTCTX,R0
+        JSR     PC,MD5INI
+        POP     R0
+
+        ; We need to build (K ^ ipad) and (K ^ opad)
+        ; Use the stack (64 bytes) for the temporary pad block
+        SUB     #64.,SP
+        MOV     SP,R5           ; R5 = temp buffer
+
+        ; Build ipad = K ^ 0x36
+        MOV     R0,R3
+        ADD     #KBLKO0,R3      ; R3 = source K
+        MOV     R5,R4           ; R4 = dest temp buffer
+        PUSH    R0              ; Save CTX
+        MOV     #^X3636,R0      ; Mask
+        MOV     #32.,R2
+70$:    MOV     (R3)+,R1
+        XOR     R0,R1
+        MOV     R1,(R4)+
+        SOB     R2,70$
+        POP     R0              ; Restore CTX
+
+        ; Feed ipad block to inner MD5
+        PUSH    R0
+        MOV     R5,R1
+        MOV     #64.,R2
+        JSR     PC,MD5UPD
+        POP     R0
+
+        ; Build opad = K ^ 0x5C
+        MOV     R0,R3
+        ADD     #KBLKO0,R3      ; R3 = source K
+        MOV     R5,R4           ; R4 = dest temp buffer
+        PUSH    R0              ; Save CTX
+        MOV     #^X5C5C,R0      ; Mask
+        MOV     #32.,R2
+80$:    MOV     (R3)+,R1
+        XOR     R0,R1
+        MOV     R1,(R4)+
+        SOB     R2,80$
+        POP     R0              ; Restore CTX
+
+        ; Feed opad block to outer MD5
+        PUSH    R0
+        ADD     #OUTCTX,R0
+        MOV     R5,R1
+        MOV     #64.,R2
+        JSR     PC,MD5UPD
+        POP     R0
+
+        ADD     #64.,SP         ; Clean up temp buffer from stack
+        .DSABL  LSB
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;======================================================================
+;  ENTRY: HMACMU
+;  R0 = CTX (base address of HMAC context)
+;  R1 = SRC (message bytes)
+;  R2 = LEN (byte count)
+;  Feeds message data into the inner MD5 context.
+;======================================================================
+
+        .EVEN
+        .ENABL  LSB
+HMACMU::
+        PUSH    <R1,R2,R3,R4,R5>
+        ; R0 is already base (inner context)
+        JSR     PC,MD5UPD
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: HMACMF
+;  R0 = CTX (base address of HMAC context)
+;  R1 = DEST (16-byte output buffer)
+;  Completes inner MD5, then feeds its digest to the outer MD5,
+;  producing the final HMAC result.
+;======================================================================
+
+        .EVEN
+        .ENABL  LSB
+HMACMF::
+        PUSH    <R1,R2,R3,R4,R5>
+        ; R0 = CTX, R1 = DEST (16-byte output buffer)
+
+        MOV     R1,R5           ; Save caller DEST in R5
+
+        ; Finalize inner MD5 into INDIG0(R0)
+        PUSH    R0
+        MOV     R0,R1
+        ADD     #INDIG0,R1
+        JSR     PC,MD5FIN
+        POP     R0
+
+        ; R1 was restored by MD5FIN to original entry value (R0 + INDIG0)
+        ; Feed inner digest to outer MD5
+        PUSH    R0
+        ADD     #OUTCTX,R0
+        MOV     #16.,R2
+        JSR     PC,MD5UPD
+        POP     R0
+
+        ; Finalize outer MD5 into caller DEST
+        ADD     #OUTCTX,R0
+        MOV     R5,R1
+        JSR     PC,MD5FIN
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  END OF MODULE
+;======================================================================
+
+        .END

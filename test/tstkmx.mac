@@ -1,0 +1,107 @@
+; TSTKMX -- ACVP ML-KEM matrix-sampling tests for a nonzero rho.
+        .TITLE  TSTKMX - ML-KEM matrix tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /kga.inc/
+        .INCLUDE /kam.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+GUARDL: .BLKW   16.
+KCTX:   .BLKB   MLKCSZ
+GUARDH: .BLKW   16.
+KMROW:  .BLKW   1
+KPOLY:  .BLKB   512.
+KOUT:   .BLKB   384.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #KAM00,R3
+        CLR     R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        .MSG    <"ACVP matrix A[0][0] matches">
+        MOV     #KAM01,R3
+        MOV     #1.,R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+        .MSG    <"ACVP matrix A[0][1] matches">
+        MOV     #KAM02,R3
+        MOV     #2.,R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:
+        .MSG    <"ACVP matrix A[0][2] matches">
+        MOV     #1.,KMROW
+        MOV     #KAM10,R3
+        CLR     R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:
+        .MSG    <"ACVP matrix A[1][0] matches">
+        MOV     #KAM11,R3
+        MOV     #1.,R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     50$
+        JMP     80$
+50$:
+        .MSG    <"ACVP matrix A[1][1] matches">
+        MOV     #KAM12,R3
+        MOV     #2.,R2
+        JSR     PC,TSTKMX
+        TST     R0
+        BEQ     60$
+        JMP     80$
+60$:
+        .MSG    <"ACVP matrix A[1][2] matches">
+        .MSG    <"ACVP matrix tests: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"ACVP matrix tests: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+
+; TSTKMX: KMROW=row, R2=column, R3=packed oracle.
+        .ENABL  LSB
+TSTKMX:
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #2.,SP
+        MOV     R3,(SP)
+        MOV     R2,R5
+        MOV     #KPOLY,R0
+        MOV     #KGE0+1152.,R1
+        MOV     R5,R2
+        MOV     KMROW,R3
+        MOV     #KCTX+MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     #KPOLY,R0
+        MOV     #KOUT,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        MOV     #KOUT,R0
+        MOV     (SP),R1
+        MOV     #384.,R2
+        JSR     PC,VFYBY
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .END    START

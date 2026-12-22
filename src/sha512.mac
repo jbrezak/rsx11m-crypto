@@ -1,0 +1,1950 @@
+;======================================================================
+;  SHA512.MAC SHA512
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements SHA512 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SHA512
+;  VERSION:  1.00
+;======================================================================
+
+	.TITLE	SHA512 - Implementation of SHA-512 hash function
+	.IDENT	/V01.00/
+;+
+; SHA512	SHA-512 for RSX-11M / PDP-11
+;
+; (c) 2026
+;
+; STATUS: Complete$
+;         Primitives, wrappers, block function and API implemented$
+;
+; ---------------------------------------------------------------
+; Context buffer  (S5SZ bytes, caller allocated)
+; ---------------------------------------------------------------
+; All working state lives in a caller-supplied context buffer$
+; Public API entry points receive context in R0 and move it to R5$
+; internally before calling wrapper/compression helpers$
+; No static working storage is used$
+; Offsets within the context are defined as EQUates below$
+;
+; The static buffer pattern of CURVE$MAC (FMCTX, MLCTX) is
+; intentionally NOT followed here$  Context buffers allow the
+; caller to manage storage lifetime, support multiple concurrent
+; hash operations, and avoid non-reentrant global state$
+;
+; Calling convention for internal routines that need context:
+;   R5 = context pointer  (preserved across all internal calls)
+;
+; Context is saved at a known stack offset when R5 must be
+; recovered inside a routine:
+;   PUSH <...,R5>   ; R5 at top of save frame
+;   MOV  (SP),R5    ; recover if R5 has been clobbered
+;
+; ---------------------------------------------------------------
+; Memory layout for 64-bit values
+; ---------------------------------------------------------------
+; LSW-first, 4 x 16-bit words:
+;   addr+0.  bits  0-15  (least significant word)
+;   addr+2.  bits 16-31
+;   addr+4.  bits 32-47
+;   addr+6.  bits 48-63  (most significant word)
+;
+; Within each word bytes are little-endian (PDP-11 native)$
+; Network data arrives big-endian; BSWP64 converts on load$
+;
+; ---------------------------------------------------------------
+; Calling convention (all 64-bit primitives)
+; ---------------------------------------------------------------
+;   R1  source pointer      (8. bytes, preserved)
+;   R2  destination pointer (8. bytes, preserved; may equal R1)
+;   R5  context pointer     (preserved; needed by wrappers)
+;   R0  scratch             (destroyed)
+;
+; ---------------------------------------------------------------
+; Exported entry points  (:: = global)
+; ---------------------------------------------------------------
+;   Rotations
+;     R64.01  R64.08  R64.14  R64.18  R64.19
+;     R64.28  R64.34  R64.39  R64.41  R64.61
+;   Logical right shifts (zero fill)
+;     S64.06  S64.07
+;   64-bit logic
+;     XOR64  AND64  NOT64
+;   64-bit arithmetic
+;     ADD64
+;   Byte-swap (big-endian network -> LSW-first)
+;     BSWP64
+;   Compression function wrappers (require R5 = context)
+;     CSIG0  CSIG1   Capital Sigma (state words a, e)
+;     SSIG0  SSIG1   Small sigma   (message schedule)
+;     CH64           Ch(e,f,g)  result -> S5WRK(R5)
+;     MAJ64          Maj(a,b,c) result -> S5WRK(R5)
+;   SHA-512 API (R0 = context, copied to R5 internally)
+;     S512IN         Initialise context
+;     S512UP         Update - process data
+;     S512FI         Finalise - produce digest
+;   Internal block processor
+;     SH512B         Process one 128-byte block
+;
+; ---------------------------------------------------------------
+; Constants (PSECT CONST, read-only)
+; ---------------------------------------------------------------
+;   SHAK    640. bytes   K[0..79] round constants  (LSW-first)
+;   SHAH     64. bytes   H[0..7]  initial values   (LSW-first)
+;-
+
+	.LIBRARY /LB:[1,1]BQTMAC/
+	.INCLUDE /CRYPTO.INC/
+
+	.MCALL	RETURN,PUSH,POP
+
+;==================================================================
+; Context offset EQUates
+;
+; S5SZ is the total size the caller must allocate$
+;==================================================================
+
+S5STAT	= 0.		; State H[0..7]: 8 x 8 bytes = 64. bytes
+S5BLK	= 64.		; Partial block buffer: 128. bytes
+S5CNT	= 192.		; Total byte count (64-bit LSW-first): 8 bytes
+S5FILL	= 200.		; Bytes in partial block buffer (word, 0..127.)
+			; 2 bytes padding to S5WRK
+S5WRK	= 204.		; Wrapper scratch SW0 (+0.) SW1 (+8.): 16. bytes
+S5SCH	= 220.		; Rolling W[] window 16. entries x 8. bytes: 128. bytes
+S5T1	= 348.		; Round temporary T1: 8 bytes
+S5T2	= 356.		; Round temporary T2: 8 bytes
+S5SZ	= 364.		; Total context size in bytes (caller allocates this)
+
+   	.IF NE, <S5SZ-SH5CSZ>
+    .ERROR ; SHA-512 context size mismatch
+    .ENDC
+
+
+;==================================================================
+; WCPY0..WCPY3 - word-order copy macros  (R1 -> R2)
+;
+; Word-level rotation component of ROTR$  Free: 4 MOVs$
+; WCPY0  no rotation     new[0]=old[0]  new[3]=old[3]
+; WCPY1  rotate right 1  new[0]=old[1]  new[3]=old[0]
+; WCPY2  rotate right 2  new[0]=old[2]  new[3]=old[1]
+; WCPY3  rotate right 3  new[0]=old[3]  new[3]=old[2]
+;==================================================================
+
+	.MACRO	WCPY0
+	MOV	(R1),(R2)
+	MOV	2(R1),2(R2)
+	MOV	4(R1),4(R2)
+	MOV	6(R1),6(R2)
+	.ENDM
+
+	.MACRO	WCPY1
+	MOV	2(R1),(R2)
+	MOV	4(R1),2(R2)
+	MOV	6(R1),4(R2)
+	MOV	(R1),6(R2)
+	.ENDM
+
+	.MACRO	WCPY2
+	MOV	4(R1),(R2)
+	MOV	6(R1),2(R2)
+	MOV	(R1),4(R2)
+	MOV	2(R1),6(R2)
+	.ENDM
+
+	.MACRO	WCPY3
+	MOV	6(R1),(R2)
+	MOV	(R1),2(R2)
+	MOV	2(R1),4(R2)
+	MOV	4(R1),6(R2)
+	.ENDM
+
+;==================================================================
+; BROR - rotate 4-word value at (R2) right by one bit
+; Uses R0$ Wraps bit 0 into bit 63 via carry$
+;
+;   BIC #177776 isolates bit 0  (177776 octal = ~1)
+;   ASR R0 moves bit 0 into C; R0 = 0
+;   ROR MSW..LSW: each word shifts right, bit 15 <- C
+;==================================================================
+
+	.MACRO	BROR
+	MOV	(R2),R0
+	BIC	#177776,R0
+	ASR	R0
+	ROR	6(R2)
+	ROR	4(R2)
+	ROR	2(R2)
+	ROR	(R2)
+	.ENDM
+
+;==================================================================
+; BROL - rotate 4-word value at (R2) left by one bit
+; Uses R0$ Wraps bit 63 into bit 0 via carry$
+;
+;   ASL R0 (R0 = MSW) moves bit 15 into C
+;   ROL LSW..MSW: each word shifts left, bit 0 <- C
+;==================================================================
+
+	.MACRO	BROL
+	MOV	6(R2),R0
+	ASL	R0
+	ROL	(R2)
+	ROL	2(R2)
+	ROL	4(R2)
+	ROL	6(R2)
+	.ENDM
+
+;==================================================================
+; BSR - logical right shift by one bit, zero fill bit 63
+; CLC forces zero into the MSB$  No scratch needed$
+;==================================================================
+
+	.MACRO	BSR
+	CLC
+	ROR	6(R2)
+	ROR	4(R2)
+	ROR	2(R2)
+	ROR	(R2)
+	.ENDM
+
+;==================================================================
+	.PSECT	CODE,I,RO
+
+;------------------------------------------------------------------
+; Rotation entry points
+;
+; ROTR(N) = WCPYn (word-rotate right by N/16. words, free)
+;         + BROR or BROL for N mod 16. bit positions
+;           (choose BROL when N mod 16. > 8., saving iterations)
+;
+;   R64.01  ROTR( 1.)  WCPY0 + BROR x1
+;   R64.08  ROTR( 8.)  WCPY0 + BROR x8
+;   R64.14  ROTR(14.)  WCPY1 + BROL x2  (ROTR16 back ROTL2)
+;   R64.18  ROTR(18.)  WCPY1 + BROR x2
+;   R64.19  ROTR(19.)  WCPY1 + BROR x3
+;   R64.28  ROTR(28.)  WCPY2 + BROL x4  (ROTR32 back ROTL4)
+;   R64.34  ROTR(34.)  WCPY2 + BROR x2
+;   R64.39  ROTR(39.)  WCPY2 + BROR x7
+;   R64.41  ROTR(41.)  WCPY3 + BROL x7  (ROTR48 back ROTL7)
+;   R64.61  ROTR(61.)  WCPY0 + BROL x3  (= ROTL3, 64-61=3)
+;------------------------------------------------------------------
+
+	.ENABL	LSB
+R64.01:
+	WCPY0
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.08:
+	WCPY0
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.14:
+	WCPY1
+	BROL
+	BROL
+	RETURN
+
+	.ENABL	LSB
+R64.18:
+	WCPY1
+	BROR
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.19:
+	WCPY1
+	BROR
+	BROR
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.28:
+	WCPY2
+	BROL
+	BROL
+	BROL
+	BROL
+	RETURN
+
+	.ENABL	LSB
+R64.34:
+	WCPY2
+	BROR
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.39:
+	WCPY2
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	BROR
+	RETURN
+
+	.ENABL	LSB
+R64.41:
+	WCPY3
+	BROL
+	BROL
+	BROL
+	BROL
+	BROL
+	BROL
+	BROL
+	RETURN
+
+	.ENABL	LSB
+R64.61:
+	WCPY0
+	BROL
+	BROL
+	BROL
+	RETURN
+
+;------------------------------------------------------------------
+; Logical right shift entry points (zero fill from bit 63)
+;------------------------------------------------------------------
+
+	.ENABL	LSB
+S64.06:
+	WCPY0
+	BSR
+	BSR
+	BSR
+	BSR
+	BSR
+	BSR
+	RETURN
+
+	.ENABL	LSB
+S64.07:
+	WCPY0
+	BSR
+	BSR
+	BSR
+	BSR
+	BSR
+	BSR
+	BSR
+	RETURN
+
+;------------------------------------------------------------------
+; XOR64 - (R2) ^= (R1)
+; Destroys R0$  Preserves R1, R2$
+;------------------------------------------------------------------
+	.ENABL	LSB
+XOR64:
+	MOV	(R1),R0
+	XOR	R0,(R2)
+	MOV	2(R1),R0
+	XOR	R0,2(R2)
+	MOV	4(R1),R0
+	XOR	R0,4(R2)
+	MOV	6(R1),R0
+	XOR	R0,6(R2)
+	RETURN
+
+;------------------------------------------------------------------
+; AND64 - (R2) &= (R1)
+; Destroys R0$  Preserves R1, R2$
+;
+; PDP-11 BIC does dst &= ~src$
+; COM src_word -> R0 then BIC R0,dst gives dst &= ~~src = dst &= src$
+;------------------------------------------------------------------
+	.ENABL	LSB
+AND64:
+	MOV	(R1),R0
+	COM	R0
+	BIC	R0,(R2)
+	MOV	2(R1),R0
+	COM	R0
+	BIC	R0,2(R2)
+	MOV	4(R1),R0
+	COM	R0
+	BIC	R0,4(R2)
+	MOV	6(R1),R0
+	COM	R0
+	BIC	R0,6(R2)
+	RETURN
+
+;------------------------------------------------------------------
+; NOT64 - (R2) = ~(R1)
+; Destroys R0$  Preserves R1, R2$
+;------------------------------------------------------------------
+	.ENABL	LSB
+NOT64:
+	MOV	(R1),R0
+	COM	R0
+	MOV	R0,(R2)
+	MOV	2(R1),R0
+	COM	R0
+	MOV	R0,2(R2)
+	MOV	4(R1),R0
+	COM	R0
+	MOV	R0,4(R2)
+	MOV	6(R1),R0
+	COM	R0
+	MOV	R0,6(R2)
+	RETURN
+
+;------------------------------------------------------------------
+; ADD64 - (R2) += (R1)  mod 2^64
+; Destroys R0$  Preserves R1, R2$
+;
+; Carry handling per word:
+;   t = src_word + carry_in
+;   dst_word += t
+;   carry_out = carry_from_t OR carry_from_dst_add
+;------------------------------------------------------------------
+	.ENABL	LSB
+ADD64:
+	MOV	(R1),R0
+	ADD	R0,(R2)
+
+	MOV	2(R1),R0
+	ADC	R0
+	BCC	10$
+	ADD	R0,2(R2)
+	SEC
+	BR	20$
+10$:
+	ADD	R0,2(R2)
+20$:
+
+	MOV	4(R1),R0
+	ADC	R0
+	BCC	30$
+	ADD	R0,4(R2)
+	SEC
+	BR	40$
+30$:
+	ADD	R0,4(R2)
+40$:
+
+	MOV	6(R1),R0
+	ADC	R0
+	BCC	50$
+	ADD	R0,6(R2)
+	SEC
+	BR	90$
+50$:
+	ADD	R0,6(R2)
+90$:
+	RETURN
+
+;------------------------------------------------------------------
+; BSWP64 - big-endian network bytes -> LSW-first
+;
+; In:  R1  pointer to 8-byte big-endian source
+;      R2  pointer to 8-byte destination (may equal R1)
+; Destroys R0$  Preserves R1, R2$
+;
+; Network layout at R1 (MSB first):
+;   +0.=B7  +1.=B6  +2.=B5  +3.=B4  +4.=B3  +5.=B2  +6.=B1  +7.=B0
+;
+; Result at R2 (LSW-first):
+;   +0.  SWAB of source+6.  B0:B1  bits  0-15
+;   +2.  SWAB of source+4.  B2:B3  bits 16-31
+;   +4.  SWAB of source+2.  B4:B5  bits 32-47
+;   +6.  SWAB of source+0.  B6:B7  bits 48-63
+;------------------------------------------------------------------
+	.ENABL	LSB
+BSWP64:
+	MOV	6(R1),R0
+	SWAB	R0
+	MOV	R0,(R2)
+	MOV	4(R1),R0
+	SWAB	R0
+	MOV	R0,2(R2)
+	MOV	2(R1),R0
+	SWAB	R0
+	MOV	R0,4(R2)
+	MOV	(R1),R0
+	SWAB	R0
+	MOV	R0,6(R2)
+	RETURN
+
+;------------------------------------------------------------------
+; CPY8 - copy 8. bytes (4 words)  [internal]
+; In:  R1  source, R2  destination
+; No scratch$  Preserves R1, R2$
+;------------------------------------------------------------------
+	.ENABL	LSB
+CPY8:
+	MOV	(R1),(R2)
+	MOV	2(R1),2(R2)
+	MOV	4(R1),4(R2)
+	MOV	6(R1),6(R2)
+	RETURN
+
+;==================================================================
+; Compression function wrappers
+;
+; All wrappers require R5 = context pointer$
+; Scratch areas are within the context:
+;   SW0  S5WRK+0.(R5)    first  intermediate
+;   SW1  S5WRK+8.(R5)    second intermediate
+;
+; Address computation pattern:
+;   MOV  R5,R2
+;   ADD  #S5WRK,R2       R2 -> SW0
+;  or
+;   MOV  R5,R2
+;   ADD  #S5WRK+8.,R2    R2 -> SW1
+;
+; Stack layout after PUSH <R1,R2,R3,R5>:
+;   (SP)   saved R5  (last pushed)
+;   2(SP)  saved R3
+;   4(SP)  saved R2
+;   6(SP)  saved R1  (deepest)
+;
+; R5 remains valid throughout (PUSH saves but does not destroy)$
+; Recover saved R1 with MOV 6(SP),R1$
+;==================================================================
+
+;------------------------------------------------------------------
+; CSIG0 - Capital Sigma 0
+;         ROTR28(a) XOR ROTR34(a) XOR ROTR39(a)
+;
+; In:  R1  pointer to 'a' (8. bytes)
+;      R2  pointer to destination (8. bytes)
+;      R5  context pointer
+;------------------------------------------------------------------
+	.ENABL	LSB
+CSIG0:
+	PUSH	<R1,R2,R3,R5>
+	MOV	R2,R3			; save destination
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,R64.28		; SW0 = ROTR28(a)
+	MOV	6(SP),R1		; recover 'a'
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.34		; SW1 = ROTR34(a)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1
+	MOV	6(SP),R1		; recover 'a'
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.39		; SW1 = ROTR39(a)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  -> result
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R3,R2
+	JSR	PC,CPY8			; copy result -> destination
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;------------------------------------------------------------------
+; CSIG1 - Capital Sigma 1
+;         ROTR14(e) XOR ROTR18(e) XOR ROTR41(e)
+;
+; In:  R1  pointer to 'e' (8. bytes)
+;      R2  pointer to destination (8. bytes)
+;      R5  context pointer
+;------------------------------------------------------------------
+	.ENABL	LSB
+CSIG1:
+	PUSH	<R1,R2,R3,R5>
+	MOV	R2,R3
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,R64.14		; SW0 = ROTR14(e)
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.18		; SW1 = ROTR18(e)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.41		; SW1 = ROTR41(e)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  -> result
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R3,R2
+	JSR	PC,CPY8
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;------------------------------------------------------------------
+; SSIG0 - Small sigma 0
+;         ROTR1(x) XOR ROTR8(x) XOR SHR7(x)
+;
+; In:  R1  pointer to W[i] (8. bytes)
+;      R2  pointer to destination (8. bytes)
+;      R5  context pointer
+;------------------------------------------------------------------
+	.ENABL	LSB
+SSIG0:
+	PUSH	<R1,R2,R3,R5>
+	MOV	R2,R3
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,R64.01		; SW0 = ROTR1(x)
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.08		; SW1 = ROTR8(x)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,S64.07		; SW1 = SHR7(x)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  -> result
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R3,R2
+	JSR	PC,CPY8
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;------------------------------------------------------------------
+; SSIG1 - Small sigma 1
+;         ROTR19(x) XOR ROTR61(x) XOR SHR6(x)
+;
+; In:  R1  pointer to W[i] (8. bytes)
+;      R2  pointer to destination (8. bytes)
+;      R5  context pointer
+;------------------------------------------------------------------
+	.ENABL	LSB
+SSIG1:
+	PUSH	<R1,R2,R3,R5>
+	MOV	R2,R3
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,R64.19		; SW0 = ROTR19(x)
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,R64.61		; SW1 = ROTR61(x)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1
+	MOV	6(SP),R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,S64.06		; SW1 = SHR6(x)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  -> result
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R3,R2
+	JSR	PC,CPY8
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;------------------------------------------------------------------
+; CH64  Ch(e,f,g) = (e AND f) XOR (NOT e AND g)
+;
+; In:  R1  pointer to e,  R2  pointer to f,  R3  pointer to g
+;      R5  context pointer
+; Out: result in SW0 = S5WRK(R5)
+; Destroys R0$  Preserves R1, R2, R3, R5$
+;
+; Stack after PUSH <R1,R2,R3,R5>:
+;   (SP)   = R5
+;   2(SP)  = R3 = g
+;   4(SP)  = R2 = f
+;   6(SP)  = R1 = e
+;------------------------------------------------------------------
+	.ENABL	LSB
+CH64:
+	PUSH	<R1,R2,R3,R5>
+	MOV	4(SP),R1		; R1 -> f
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,CPY8			; SW0 = f
+	MOV	6(SP),R1		; R1 -> e
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,AND64		; SW0 &= e  =>  f AND e
+	MOV	6(SP),R1		; R1 -> e
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,NOT64		; SW1 = NOT e
+	MOV	2(SP),R1		; R1 -> g
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,AND64		; SW1 &= g  =>  NOT(e) AND g
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  =>  Ch(e,f,g)
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;------------------------------------------------------------------
+; MAJ64  Maj(a,b,c) = (a AND b) XOR (a AND c) XOR (b AND c)
+;
+; In:  R1  pointer to a,  R2  pointer to b,  R3  pointer to c
+;      R5  context pointer
+; Out: result in SW0 = S5WRK(R5)
+; Destroys R0$  Preserves R1, R2, R3, R5$
+;
+; Stack after PUSH <R1,R2,R3,R5>:
+;   (SP)   = R5
+;   2(SP)  = R3 = c
+;   4(SP)  = R2 = b
+;   6(SP)  = R1 = a
+;------------------------------------------------------------------
+	.ENABL	LSB
+MAJ64:
+	PUSH	<R1,R2,R3,R5>
+	MOV	4(SP),R1		; R1 -> b
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,CPY8			; SW0 = b
+	MOV	6(SP),R1		; R1 -> a
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,AND64		; SW0 &= a  =>  b AND a
+	MOV	2(SP),R1		; R1 -> c
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,CPY8			; SW1 = c
+	MOV	6(SP),R1		; R1 -> a
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,AND64		; SW1 &= a  =>  c AND a
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1
+	MOV	2(SP),R1		; R1 -> c
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,CPY8			; SW1 = c
+	MOV	4(SP),R1		; R1 -> b
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,AND64		; SW1 &= b  =>  c AND b
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	R5,R2
+	ADD	#S5WRK,R2
+	JSR	PC,XOR64		; SW0 ^= SW1  =>  Maj(a,b,c)
+	POP	<R5,R3,R2,R1>
+	RETURN
+
+;==================================================================
+; S512IN - Initialise SHA-512 context
+;
+; In:  R0  context pointer (S5SZ bytes, caller allocated)
+; Destroys: R0, R1, R2, R3, R4$  Preserves caller R5$
+;
+; Copies SHAH initial values to S5STAT(R5)$
+; Zeroes S5CNT and S5FILL$
+;==================================================================
+	.ENABL	LSB
+S512IN::
+	PUSH	<R5>
+	MOV	R0,R5
+	; H[0] = 6A09E667_F3BCC908
+	MOV	#^X0C908,S5STAT+0.(R5)
+	MOV	#^X0F3BC,S5STAT+2.(R5)
+	MOV	#^X0E667,S5STAT+4.(R5)
+	MOV	#^X6A09,S5STAT+6.(R5)
+	; H[1] = BB67AE85_84CAA73B
+	MOV	#^X0A73B,S5STAT+8.(R5)
+	MOV	#^X84CA,S5STAT+10.(R5)
+	MOV	#^X0AE85,S5STAT+12.(R5)
+	MOV	#^X0BB67,S5STAT+14.(R5)
+	; H[2] = 3C6EF372_FE94F82B
+	MOV	#^X0F82B,S5STAT+16.(R5)
+	MOV	#^X0FE94,S5STAT+18.(R5)
+	MOV	#^X0F372,S5STAT+20.(R5)
+	MOV	#^X3C6E,S5STAT+22.(R5)
+	; H[3] = A54FF53A_5F1D36F1
+	MOV	#^X36F1,S5STAT+24.(R5)
+	MOV	#^X5F1D,S5STAT+26.(R5)
+	MOV	#^X0F53A,S5STAT+28.(R5)
+	MOV	#^X0A54F,S5STAT+30.(R5)
+	; H[4] = 510E527F_ADE682D1
+	MOV	#^X82D1,S5STAT+32.(R5)
+	MOV	#^X0ADE6,S5STAT+34.(R5)
+	MOV	#^X527F,S5STAT+36.(R5)
+	MOV	#^X510E,S5STAT+38.(R5)
+	; H[5] = 9B05688C_2B3E6C1F
+	MOV	#^X6C1F,S5STAT+40.(R5)
+	MOV	#^X2B3E,S5STAT+42.(R5)
+	MOV	#^X688C,S5STAT+44.(R5)
+	MOV	#^X9B05,S5STAT+46.(R5)
+	; H[6] = 1F83D9AB_FB41BD6B
+	MOV	#^X0BD6B,S5STAT+48.(R5)
+	MOV	#^X0FB41,S5STAT+50.(R5)
+	MOV	#^X0D9AB,S5STAT+52.(R5)
+	MOV	#^X1F83,S5STAT+54.(R5)
+	; H[7] = 5BE0CD19_137E2179
+	MOV	#^X2179,S5STAT+56.(R5)
+	MOV	#^X137E,S5STAT+58.(R5)
+	MOV	#^X0CD19,S5STAT+60.(R5)
+	MOV	#^X5BE0,S5STAT+62.(R5)
+	CLR	S5CNT(R5)
+	CLR	S5CNT+2.(R5)
+	CLR	S5CNT+4.(R5)
+	CLR	S5CNT+6.(R5)
+	CLR	S5FILL(R5)
+	POP	<R5>
+	RETURN
+
+;==================================================================
+; S512UP - Update SHA-512 with additional data
+;
+; In:  R0  context pointer
+;      R1  data pointer
+;      R2  byte count (0..65535.)
+; Preserves caller R5$
+;
+; Appends data to context, processing complete 128-byte blocks
+; via SH512B as they become available$  Remaining bytes go into
+; the partial block buffer S5BLK(R5)$
+; S5CNT(R5) is incremented by R2 bytes on each call$
+;==================================================================
+	.ENABL	LSB
+S512UP::
+	PUSH	<R1,R2,R3,R4,R5>
+	MOV	R0,R5
+
+	; total byte count += input length (64-bit)
+	ADD	R2,S5CNT(R5)
+	ADC	S5CNT+2.(R5)
+	ADC	S5CNT+4.(R5)
+	ADC	S5CNT+6.(R5)
+
+10$:
+	TST	R2
+	BEQ	90$
+
+	; fast path: no partial bytes and >= 1 full block
+	MOV	S5FILL(R5),R3
+	BNE	20$
+	CMP	R2,#128.
+	BLO	20$
+	JSR	PC,SH512B			; block at caller data pointer R1
+	ADD	#128.,R1
+	SUB	#128.,R2
+	JMP	10$
+
+20$:
+	; space = 128 - fill
+	MOV	#128.,R4
+	SUB	R3,R4
+	CMP	R2,R4
+	BLO	40$
+
+	; consume enough bytes to complete current partial block
+	MOV	R4,R0				; preserve bytes consumed
+	MOV	R4,R3				; loop counter
+	MOV	R5,R4
+	ADD	#S5BLK,R4
+	ADD	S5FILL(R5),R4
+30$:
+	MOVB	(R1)+,(R4)+
+	SOB	R3,30$
+	SUB	R0,R2
+	MOV	#128.,S5FILL(R5)
+
+	; compress completed context block
+	MOV	R1,R4				; preserve input pointer
+	MOV	R5,R1
+	ADD	#S5BLK,R1
+	JSR	PC,SH512B
+	MOV	R4,R1
+	CLR	S5FILL(R5)
+	JMP	10$
+
+40$:
+	; copy tail bytes (< space) into partial buffer
+	MOV	R2,R3
+	MOV	R5,R4
+	ADD	#S5BLK,R4
+	ADD	S5FILL(R5),R4
+50$:
+	MOVB	(R1)+,(R4)+
+	SOB	R3,50$
+	ADD	R2,S5FILL(R5)
+	CLR	R2
+	JMP	10$
+
+90$:
+	POP	<R5,R4,R3,R2,R1>
+	RETURN
+
+;==================================================================
+; S512FI - Finalise SHA-512, write 64-byte digest
+;
+; In:  R0  context pointer
+;      R1  output buffer pointer (64. bytes)
+; Preserves caller R5$
+;
+; Applies SHA-512 padding to the partial block buffer, processes
+; final block(s) via SH512B, then byte-swaps the state words
+; to big-endian and writes them to the output buffer$
+;
+; Padding (FIPS 180-4):
+;   Append 0x80 at S5BLK+S5FILL(R5)
+;   Zero-fill bytes S5FILL+1.. to byte 111. (mod 128.)
+;   If no room (S5FILL >= 112.), pad to end and process an
+;   extra block before writing length$
+;   Write 16-byte big-endian bit count at bytes 112..127$
+;     Max RSX-11M message 65535. bytes = 524280. bits
+;     Fits in 3 bytes; upper 13. bytes are zero$
+;
+; After digest is written, clear sensitive state in context$
+;==================================================================
+	.ENABL	LSB
+S512FI::
+	PUSH	<R1,R2,R3,R4,R5>
+	MOV	R0,R5
+
+	; append mandatory 0x80 byte
+	MOV	S5FILL(R5),R2
+	MOV	R5,R3
+	ADD	#S5BLK,R3
+	ADD	R2,R3
+	MOVB	#^X80,(R3)
+	INC	R2
+
+	; if fill passed 112., complete this block and start a new one
+	CMP	R2,#112.
+	BLOS	25$
+	JMP	10$
+
+10$:
+	MOV	R5,R3
+	ADD	#S5BLK,R3
+	ADD	R2,R3
+15$:
+	CMP	R2,#128.
+	BEQ	20$
+	CLRB	(R3)+
+	INC	R2
+	JMP	15$
+20$:
+	MOV	R5,R1
+	ADD	#S5BLK,R1
+	JSR	PC,SH512B
+	CLR	R2
+
+	; pad with zeros up to byte offset 112.
+25$:
+	MOV	R5,R3
+	ADD	#S5BLK,R3
+	ADD	R2,R3
+30$:
+	CMP	R2,#112.
+	BEQ	35$
+	CLRB	(R3)+
+	INC	R2
+	JMP	30$
+
+35$:
+	; high 64 bits of 128-bit length are zero on this platform
+	CLR	S5BLK+112.(R5)
+	CLR	S5BLK+114.(R5)
+	CLR	S5BLK+116.(R5)
+	CLR	S5BLK+118.(R5)
+
+	; low 64 bits = byte count << 3 (bit count)
+	MOV	S5CNT(R5),S5T1(R5)
+	MOV	S5CNT+2.(R5),S5T1+2.(R5)
+	MOV	S5CNT+4.(R5),S5T1+4.(R5)
+	MOV	S5CNT+6.(R5),S5T1+6.(R5)
+	MOV	#3.,R3
+40$:
+	ASL	S5T1(R5)
+	ROL	S5T1+2.(R5)
+	ROL	S5T1+4.(R5)
+	ROL	S5T1+6.(R5)
+	SOB	R3,40$
+
+	; write low 64 bits in network order at block bytes 120..127
+	MOV	R5,R1
+	ADD	#S5T1,R1
+	MOV	R5,R2
+	ADD	#S5BLK+120.,R2
+	JSR	PC,BSWP64
+
+	; final compression
+	MOV	R5,R1
+	ADD	#S5BLK,R1
+	JSR	PC,SH512B
+
+	; output digest H[0..7] as big-endian bytes
+	MOV	10(SP),R4			; caller output pointer
+	CLR	R3
+45$:
+	CMP	R3,#64.
+	BLO	50$
+	JMP	90$
+50$:
+	MOV	R5,R1
+	ADD	#S5STAT,R1
+	ADD	R3,R1
+	MOV	R4,R2
+	JSR	PC,BSWP64
+	ADD	#8.,R4
+	ADD	#8.,R3
+	JMP	45$
+
+90$:
+	; clear context (state, counters, buffers, workspace)
+	MOV	R5,R1
+	MOV	#182.,R2
+95$:
+	CLR	(R1)+
+	SOB	R2,95$
+
+	POP	<R5,R4,R3,R2,R1>
+	RETURN
+
+S5A	= 0.
+S5B	= 8.
+S5C	= 16.
+S5D	= 24.
+S5E	= 32.
+S5F	= 40.
+S5G	= 48.
+S5H	= 56.
+S5S5	= 64.
+S5S4	= 66.
+S5S3	= 68.
+S5S2	= 70.
+S5S1	= 72.
+
+;==================================================================
+; SH512B - Process one 128-byte (1024-bit) message block
+;
+; In:  R5  context pointer
+;           state at S5STAT(R5)
+;           rolling W[] at S5SCH(R5), S5T1(R5), S5T2(R5)
+;      R1  pointer to 128-byte block (LSW-first after BSWP64)
+;
+; Rolling window indexing:
+;   W[i] stored at S5SCH + ((i MOD 16.) x 8.) within context
+;   slot = i AND 17  (octal, = i MOD 16. decimal)
+;
+; Pseudocode:
+;
+; Phase 1 - message schedule
+;   R3 = 0
+; 10$:
+;   MOV  R1,R4 ; R4 = block+R3*8.
+;   ... (compute R4 offset)
+;   compute slot address: S5SCH + (R3 AND 17) * 8. + R5
+;   BSWP64  (R4) -> slot
+;   R3++; if R3 < 16. goto 10$
+;
+;   R3 = 16.
+; 20$:
+;   slot(R3-2)  -> SSIG1 -> S5T1(R5)
+;   ADD64  S5T1 += slot(R3-7)
+;   slot(R3-15) -> SSIG0 -> S5T2(R5)
+;   ADD64  S5T2 += slot(R3-16)
+;   ADD64  S5T1 += S5T2
+;   CPY8   S5T1 -> slot(R3)
+;   R3++; if R3 < 80. goto 20$
+;
+; Phase 2 - copy S5STAT(R5) -> local working vars a..h
+;   (8 x CPY8 to stack frame or to a separate context area)
+;
+; Phase 3 - 80 rounds
+;   R3 = 0
+; 30$:
+;   CSIG1  e -> S5T1(R5)
+;   ADD64  S5T1 += h
+;   CH64   e,f,g;  ADD64  S5T1 += S5WRK(R5)
+;   ADD64  S5T1 += SHAK+R3*8.
+;   ADD64  S5T1 += slot(R3)       T1 complete
+;   CSIG0  a -> S5T2(R5)
+;   MAJ64  a,b,c;  ADD64  S5T2 += S5WRK(R5)
+;   h=g, g=f, f=e
+;   e = d + S5T1                  ADD64
+;   d=c, c=b, b=a
+;   a = S5T1 + S5T2               ADD64
+;   R3++; if R3 < 80. goto 30$
+;
+; Phase 4 - add working vars back into S5STAT(R5)
+;   R3 = 0
+; 40$:
+;   ADD64  S5STAT+R3*8.(R5) += working[R3]
+;   R3++; if R3 < 8. goto 40$
+;
+;==================================================================
+	.ENABL	LSB
+SH512B:
+	PUSH	<R1,R2,R3,R4,R5>
+	SUB	#64.,SP			; local working vars a..h
+
+	; ---------------------------------------------------------------
+	; Phase 1: load W[0..15] from message block with byte swap
+	; ---------------------------------------------------------------
+	CLR	R3
+10$:
+	CMP	R3,#16.
+	BLO	15$
+	JMP	20$
+15$:
+	MOV	R3,R4
+	ASL	R4
+	ASL	R4
+	ASL	R4
+	MOV	S5S1(SP),R1		; saved block pointer
+	ADD	R4,R1
+	MOV	R3,R4
+	BIC	#177760,R4		; i MOD 16.
+	ASL	R4
+	ASL	R4
+	ASL	R4
+	MOV	R5,R2
+	ADD	#S5SCH,R2
+	ADD	R4,R2
+	JSR	PC,BSWP64
+	INC	R3
+	JMP	10$
+
+	; ---------------------------------------------------------------
+	; Phase 2: working vars a..h = current state H[0..7]
+	; ---------------------------------------------------------------
+20$:
+	CLR	R3
+25$:
+	CMP	R3,#64.
+	BLO	30$
+	JMP	35$
+30$:
+	MOV	R5,R1
+	ADD	#S5STAT,R1
+	ADD	R3,R1
+	MOV	SP,R2
+	ADD	R3,R2
+	JSR	PC,CPY8
+	ADD	#8.,R3
+	JMP	25$
+
+	; ---------------------------------------------------------------
+	; Phase 3: 80 rounds, K[t] pre-loaded into 8-byte stack slot
+	; ---------------------------------------------------------------
+35$:
+	SUB	#8.,SP			; K slot (reused each round)
+	CLR	R4			; round index
+	; K[ 0] = 428A2F98_D728AE22
+	MOV	#^X0AE22,(SP)
+	MOV	#^X0D728,2.(SP)
+	MOV	#^X2F98,4.(SP)
+	MOV	#^X428A,6.(SP)
+	JSR	PC,SH512R
+	; K[ 1] = 71374491_23EF65CD
+	MOV	#^X65CD,(SP)
+	MOV	#^X23EF,2.(SP)
+	MOV	#^X4491,4.(SP)
+	MOV	#^X7137,6.(SP)
+	JSR	PC,SH512R
+	; K[ 2] = B5C0FBCF_EC4D3B2F
+	MOV	#^X3B2F,(SP)
+	MOV	#^X0EC4D,2.(SP)
+	MOV	#^X0FBCF,4.(SP)
+	MOV	#^X0B5C0,6.(SP)
+	JSR	PC,SH512R
+	; K[ 3] = E9B5DBA5_8189DBBC
+	MOV	#^X0DBBC,(SP)
+	MOV	#^X8189,2.(SP)
+	MOV	#^X0DBA5,4.(SP)
+	MOV	#^X0E9B5,6.(SP)
+	JSR	PC,SH512R
+	; K[ 4] = 3956C25B_F348B538
+	MOV	#^X0B538,(SP)
+	MOV	#^X0F348,2.(SP)
+	MOV	#^X0C25B,4.(SP)
+	MOV	#^X3956,6.(SP)
+	JSR	PC,SH512R
+	; K[ 5] = 59F111F1_B605D019
+	MOV	#^X0D019,(SP)
+	MOV	#^X0B605,2.(SP)
+	MOV	#^X11F1,4.(SP)
+	MOV	#^X59F1,6.(SP)
+	JSR	PC,SH512R
+	; K[ 6] = 923F82A4_AF194F9B
+	MOV	#^X4F9B,(SP)
+	MOV	#^X0AF19,2.(SP)
+	MOV	#^X82A4,4.(SP)
+	MOV	#^X923F,6.(SP)
+	JSR	PC,SH512R
+	; K[ 7] = AB1C5ED5_DA6D8118
+	MOV	#^X8118,(SP)
+	MOV	#^X0DA6D,2.(SP)
+	MOV	#^X5ED5,4.(SP)
+	MOV	#^X0AB1C,6.(SP)
+	JSR	PC,SH512R
+	; K[ 8] = D807AA98_A3030242
+	MOV	#^X0242,(SP)
+	MOV	#^X0A303,2.(SP)
+	MOV	#^X0AA98,4.(SP)
+	MOV	#^X0D807,6.(SP)
+	JSR	PC,SH512R
+	; K[ 9] = 12835B01_45706FBE
+	MOV	#^X6FBE,(SP)
+	MOV	#^X4570,2.(SP)
+	MOV	#^X5B01,4.(SP)
+	MOV	#^X1283,6.(SP)
+	JSR	PC,SH512R
+	; K[10] = 243185BE_4EE4B28C
+	MOV	#^X0B28C,(SP)
+	MOV	#^X4EE4,2.(SP)
+	MOV	#^X85BE,4.(SP)
+	MOV	#^X2431,6.(SP)
+	JSR	PC,SH512R
+	; K[11] = 550C7DC3_D5FFB4E2
+	MOV	#^X0B4E2,(SP)
+	MOV	#^X0D5FF,2.(SP)
+	MOV	#^X7DC3,4.(SP)
+	MOV	#^X550C,6.(SP)
+	JSR	PC,SH512R
+	; K[12] = 72BE5D74_F27B896F
+	MOV	#^X896F,(SP)
+	MOV	#^X0F27B,2.(SP)
+	MOV	#^X5D74,4.(SP)
+	MOV	#^X72BE,6.(SP)
+	JSR	PC,SH512R
+	; K[13] = 80DEB1FE_3B1696B1
+	MOV	#^X96B1,(SP)
+	MOV	#^X3B16,2.(SP)
+	MOV	#^X0B1FE,4.(SP)
+	MOV	#^X80DE,6.(SP)
+	JSR	PC,SH512R
+	; K[14] = 9BDC06A7_25C71235
+	MOV	#^X1235,(SP)
+	MOV	#^X25C7,2.(SP)
+	MOV	#^X06A7,4.(SP)
+	MOV	#^X9BDC,6.(SP)
+	JSR	PC,SH512R
+	; K[15] = C19BF174_CF692694
+	MOV	#^X2694,(SP)
+	MOV	#^X0CF69,2.(SP)
+	MOV	#^X0F174,4.(SP)
+	MOV	#^X0C19B,6.(SP)
+	JSR	PC,SH512R
+	; K[16] = E49B69C1_9EF14AD2
+	MOV	#^X4AD2,(SP)
+	MOV	#^X9EF1,2.(SP)
+	MOV	#^X69C1,4.(SP)
+	MOV	#^X0E49B,6.(SP)
+	JSR	PC,SH512R
+	; K[17] = EFBE4786_384F25E3
+	MOV	#^X25E3,(SP)
+	MOV	#^X384F,2.(SP)
+	MOV	#^X4786,4.(SP)
+	MOV	#^X0EFBE,6.(SP)
+	JSR	PC,SH512R
+	; K[18] = 0FC19DC6_8B8CD5B5
+	MOV	#^X0D5B5,(SP)
+	MOV	#^X8B8C,2.(SP)
+	MOV	#^X9DC6,4.(SP)
+	MOV	#^X0FC1,6.(SP)
+	JSR	PC,SH512R
+	; K[19] = 240CA1CC_77AC9C65
+	MOV	#^X9C65,(SP)
+	MOV	#^X77AC,2.(SP)
+	MOV	#^X0A1CC,4.(SP)
+	MOV	#^X240C,6.(SP)
+	JSR	PC,SH512R
+	; K[20] = 2DE92C6F_592B0275
+	MOV	#^X0275,(SP)
+	MOV	#^X592B,2.(SP)
+	MOV	#^X2C6F,4.(SP)
+	MOV	#^X2DE9,6.(SP)
+	JSR	PC,SH512R
+	; K[21] = 4A7484AA_6EA6E483
+	MOV	#^X0E483,(SP)
+	MOV	#^X6EA6,2.(SP)
+	MOV	#^X84AA,4.(SP)
+	MOV	#^X4A74,6.(SP)
+	JSR	PC,SH512R
+	; K[22] = 5CB0A9DC_BD41FBD4
+	MOV	#^X0FBD4,(SP)
+	MOV	#^X0BD41,2.(SP)
+	MOV	#^X0A9DC,4.(SP)
+	MOV	#^X5CB0,6.(SP)
+	JSR	PC,SH512R
+	; K[23] = 76F988DA_831153B5
+	MOV	#^X53B5,(SP)
+	MOV	#^X8311,2.(SP)
+	MOV	#^X88DA,4.(SP)
+	MOV	#^X76F9,6.(SP)
+	JSR	PC,SH512R
+	; K[24] = 983E5152_EE66DFAB
+	MOV	#^X0DFAB,(SP)
+	MOV	#^X0EE66,2.(SP)
+	MOV	#^X5152,4.(SP)
+	MOV	#^X983E,6.(SP)
+	JSR	PC,SH512R
+	; K[25] = A831C66D_2DB43210
+	MOV	#^X3210,(SP)
+	MOV	#^X2DB4,2.(SP)
+	MOV	#^X0C66D,4.(SP)
+	MOV	#^X0A831,6.(SP)
+	JSR	PC,SH512R
+	; K[26] = B00327C8_98FB213F
+	MOV	#^X213F,(SP)
+	MOV	#^X98FB,2.(SP)
+	MOV	#^X27C8,4.(SP)
+	MOV	#^X0B003,6.(SP)
+	JSR	PC,SH512R
+	; K[27] = BF597FC7_BEEF0EE4
+	MOV	#^X0EE4,(SP)
+	MOV	#^X0BEEF,2.(SP)
+	MOV	#^X7FC7,4.(SP)
+	MOV	#^X0BF59,6.(SP)
+	JSR	PC,SH512R
+	; K[28] = C6E00BF3_3DA88FC2
+	MOV	#^X8FC2,(SP)
+	MOV	#^X3DA8,2.(SP)
+	MOV	#^X0BF3,4.(SP)
+	MOV	#^X0C6E0,6.(SP)
+	JSR	PC,SH512R
+	; K[29] = D5A79147_930AA725
+	MOV	#^X0A725,(SP)
+	MOV	#^X930A,2.(SP)
+	MOV	#^X9147,4.(SP)
+	MOV	#^X0D5A7,6.(SP)
+	JSR	PC,SH512R
+	; K[30] = 06CA6351_E003826F
+	MOV	#^X826F,(SP)
+	MOV	#^X0E003,2.(SP)
+	MOV	#^X6351,4.(SP)
+	MOV	#^X06CA,6.(SP)
+	JSR	PC,SH512R
+	; K[31] = 14292967_0A0E6E70
+	MOV	#^X6E70,(SP)
+	MOV	#^X0A0E,2.(SP)
+	MOV	#^X2967,4.(SP)
+	MOV	#^X1429,6.(SP)
+	JSR	PC,SH512R
+	; K[32] = 27B70A85_46D22FFC
+	MOV	#^X2FFC,(SP)
+	MOV	#^X46D2,2.(SP)
+	MOV	#^X0A85,4.(SP)
+	MOV	#^X27B7,6.(SP)
+	JSR	PC,SH512R
+	; K[33] = 2E1B2138_5C26C926
+	MOV	#^X0C926,(SP)
+	MOV	#^X5C26,2.(SP)
+	MOV	#^X2138,4.(SP)
+	MOV	#^X2E1B,6.(SP)
+	JSR	PC,SH512R
+	; K[34] = 4D2C6DFC_5AC42AED
+	MOV	#^X2AED,(SP)
+	MOV	#^X5AC4,2.(SP)
+	MOV	#^X6DFC,4.(SP)
+	MOV	#^X4D2C,6.(SP)
+	JSR	PC,SH512R
+	; K[35] = 53380D13_9D95B3DF
+	MOV	#^X0B3DF,(SP)
+	MOV	#^X9D95,2.(SP)
+	MOV	#^X0D13,4.(SP)
+	MOV	#^X5338,6.(SP)
+	JSR	PC,SH512R
+	; K[36] = 650A7354_8BAF63DE
+	MOV	#^X63DE,(SP)
+	MOV	#^X8BAF,2.(SP)
+	MOV	#^X7354,4.(SP)
+	MOV	#^X650A,6.(SP)
+	JSR	PC,SH512R
+	; K[37] = 766A0ABB_3C77B2A8
+	MOV	#^X0B2A8,(SP)
+	MOV	#^X3C77,2.(SP)
+	MOV	#^X0ABB,4.(SP)
+	MOV	#^X766A,6.(SP)
+	JSR	PC,SH512R
+	; K[38] = 81C2C92E_47EDAEE6
+	MOV	#^X0AEE6,(SP)
+	MOV	#^X47ED,2.(SP)
+	MOV	#^X0C92E,4.(SP)
+	MOV	#^X81C2,6.(SP)
+	JSR	PC,SH512R
+	; K[39] = 92722C85_1482353B
+	MOV	#^X353B,(SP)
+	MOV	#^X1482,2.(SP)
+	MOV	#^X2C85,4.(SP)
+	MOV	#^X9272,6.(SP)
+	JSR	PC,SH512R
+	; K[40] = A2BFE8A1_4CF10364
+	MOV	#^X0364,(SP)
+	MOV	#^X4CF1,2.(SP)
+	MOV	#^X0E8A1,4.(SP)
+	MOV	#^X0A2BF,6.(SP)
+	JSR	PC,SH512R
+	; K[41] = A81A664B_BC423001
+	MOV	#^X3001,(SP)
+	MOV	#^X0BC42,2.(SP)
+	MOV	#^X664B,4.(SP)
+	MOV	#^X0A81A,6.(SP)
+	JSR	PC,SH512R
+	; K[42] = C24B8B70_D0F89791
+	MOV	#^X9791,(SP)
+	MOV	#^X0D0F8,2.(SP)
+	MOV	#^X8B70,4.(SP)
+	MOV	#^X0C24B,6.(SP)
+	JSR	PC,SH512R
+	; K[43] = C76C51A3_0654BE30
+	MOV	#^X0BE30,(SP)
+	MOV	#^X0654,2.(SP)
+	MOV	#^X51A3,4.(SP)
+	MOV	#^X0C76C,6.(SP)
+	JSR	PC,SH512R
+	; K[44] = D192E819_D6EF5218
+	MOV	#^X5218,(SP)
+	MOV	#^X0D6EF,2.(SP)
+	MOV	#^X0E819,4.(SP)
+	MOV	#^X0D192,6.(SP)
+	JSR	PC,SH512R
+	; K[45] = D6990624_5565A910
+	MOV	#^X0A910,(SP)
+	MOV	#^X5565,2.(SP)
+	MOV	#^X0624,4.(SP)
+	MOV	#^X0D699,6.(SP)
+	JSR	PC,SH512R
+	; K[46] = F40E3585_5771202A
+	MOV	#^X202A,(SP)
+	MOV	#^X5771,2.(SP)
+	MOV	#^X3585,4.(SP)
+	MOV	#^X0F40E,6.(SP)
+	JSR	PC,SH512R
+	; K[47] = 106AA070_32BBD1B8
+	MOV	#^X0D1B8,(SP)
+	MOV	#^X32BB,2.(SP)
+	MOV	#^X0A070,4.(SP)
+	MOV	#^X106A,6.(SP)
+	JSR	PC,SH512R
+	; K[48] = 19A4C116_B8D2D0C8
+	MOV	#^X0D0C8,(SP)
+	MOV	#^X0B8D2,2.(SP)
+	MOV	#^X0C116,4.(SP)
+	MOV	#^X19A4,6.(SP)
+	JSR	PC,SH512R
+	; K[49] = 1E376C08_5141AB53
+	MOV	#^X0AB53,(SP)
+	MOV	#^X5141,2.(SP)
+	MOV	#^X6C08,4.(SP)
+	MOV	#^X1E37,6.(SP)
+	JSR	PC,SH512R
+	; K[50] = 2748774C_DF8EEB99
+	MOV	#^X0EB99,(SP)
+	MOV	#^X0DF8E,2.(SP)
+	MOV	#^X774C,4.(SP)
+	MOV	#^X2748,6.(SP)
+	JSR	PC,SH512R
+	; K[51] = 34B0BCB5_E19B48A8
+	MOV	#^X48A8,(SP)
+	MOV	#^X0E19B,2.(SP)
+	MOV	#^X0BCB5,4.(SP)
+	MOV	#^X34B0,6.(SP)
+	JSR	PC,SH512R
+	; K[52] = 391C0CB3_C5C95A63
+	MOV	#^X5A63,(SP)
+	MOV	#^X0C5C9,2.(SP)
+	MOV	#^X0CB3,4.(SP)
+	MOV	#^X391C,6.(SP)
+	JSR	PC,SH512R
+	; K[53] = 4ED8AA4A_E3418ACB
+	MOV	#^X8ACB,(SP)
+	MOV	#^X0E341,2.(SP)
+	MOV	#^X0AA4A,4.(SP)
+	MOV	#^X4ED8,6.(SP)
+	JSR	PC,SH512R
+	; K[54] = 5B9CCA4F_7763E373
+	MOV	#^X0E373,(SP)
+	MOV	#^X7763,2.(SP)
+	MOV	#^X0CA4F,4.(SP)
+	MOV	#^X5B9C,6.(SP)
+	JSR	PC,SH512R
+	; K[55] = 682E6FF3_D6B2B8A3
+	MOV	#^X0B8A3,(SP)
+	MOV	#^X0D6B2,2.(SP)
+	MOV	#^X6FF3,4.(SP)
+	MOV	#^X682E,6.(SP)
+	JSR	PC,SH512R
+	; K[56] = 748F82EE_5DEFB2FC
+	MOV	#^X0B2FC,(SP)
+	MOV	#^X5DEF,2.(SP)
+	MOV	#^X82EE,4.(SP)
+	MOV	#^X748F,6.(SP)
+	JSR	PC,SH512R
+	; K[57] = 78A5636F_43172F60
+	MOV	#^X2F60,(SP)
+	MOV	#^X4317,2.(SP)
+	MOV	#^X636F,4.(SP)
+	MOV	#^X78A5,6.(SP)
+	JSR	PC,SH512R
+	; K[58] = 84C87814_A1F0AB72
+	MOV	#^X0AB72,(SP)
+	MOV	#^X0A1F0,2.(SP)
+	MOV	#^X7814,4.(SP)
+	MOV	#^X84C8,6.(SP)
+	JSR	PC,SH512R
+	; K[59] = 8CC70208_1A6439EC
+	MOV	#^X39EC,(SP)
+	MOV	#^X1A64,2.(SP)
+	MOV	#^X0208,4.(SP)
+	MOV	#^X8CC7,6.(SP)
+	JSR	PC,SH512R
+	; K[60] = 90BEFFFA_23631E28
+	MOV	#^X1E28,(SP)
+	MOV	#^X2363,2.(SP)
+	MOV	#^X0FFFA,4.(SP)
+	MOV	#^X90BE,6.(SP)
+	JSR	PC,SH512R
+	; K[61] = A4506CEB_DE82BDE9
+	MOV	#^X0BDE9,(SP)
+	MOV	#^X0DE82,2.(SP)
+	MOV	#^X6CEB,4.(SP)
+	MOV	#^X0A450,6.(SP)
+	JSR	PC,SH512R
+	; K[62] = BEF9A3F7_B2C67915
+	MOV	#^X7915,(SP)
+	MOV	#^X0B2C6,2.(SP)
+	MOV	#^X0A3F7,4.(SP)
+	MOV	#^X0BEF9,6.(SP)
+	JSR	PC,SH512R
+	; K[63] = C67178F2_E372532B
+	MOV	#^X532B,(SP)
+	MOV	#^X0E372,2.(SP)
+	MOV	#^X78F2,4.(SP)
+	MOV	#^X0C671,6.(SP)
+	JSR	PC,SH512R
+	; K[64] = CA273ECE_EA26619C
+	MOV	#^X619C,(SP)
+	MOV	#^X0EA26,2.(SP)
+	MOV	#^X3ECE,4.(SP)
+	MOV	#^X0CA27,6.(SP)
+	JSR	PC,SH512R
+	; K[65] = D186B8C7_21C0C207
+	MOV	#^X0C207,(SP)
+	MOV	#^X21C0,2.(SP)
+	MOV	#^X0B8C7,4.(SP)
+	MOV	#^X0D186,6.(SP)
+	JSR	PC,SH512R
+	; K[66] = EADA7DD6_CDE0EB1E
+	MOV	#^X0EB1E,(SP)
+	MOV	#^X0CDE0,2.(SP)
+	MOV	#^X7DD6,4.(SP)
+	MOV	#^X0EADA,6.(SP)
+	JSR	PC,SH512R
+	; K[67] = F57D4F7F_EE6ED178
+	MOV	#^X0D178,(SP)
+	MOV	#^X0EE6E,2.(SP)
+	MOV	#^X4F7F,4.(SP)
+	MOV	#^X0F57D,6.(SP)
+	JSR	PC,SH512R
+	; K[68] = 06F067AA_72176FBA
+	MOV	#^X6FBA,(SP)
+	MOV	#^X7217,2.(SP)
+	MOV	#^X67AA,4.(SP)
+	MOV	#^X06F0,6.(SP)
+	JSR	PC,SH512R
+	; K[69] = 0A637DC5_A2C898A6
+	MOV	#^X98A6,(SP)
+	MOV	#^X0A2C8,2.(SP)
+	MOV	#^X7DC5,4.(SP)
+	MOV	#^X0A63,6.(SP)
+	JSR	PC,SH512R
+	; K[70] = 113F9804_BEF90DAE
+	MOV	#^X0DAE,(SP)
+	MOV	#^X0BEF9,2.(SP)
+	MOV	#^X9804,4.(SP)
+	MOV	#^X113F,6.(SP)
+	JSR	PC,SH512R
+	; K[71] = 1B710B35_131C471B
+	MOV	#^X471B,(SP)
+	MOV	#^X131C,2.(SP)
+	MOV	#^X0B35,4.(SP)
+	MOV	#^X1B71,6.(SP)
+	JSR	PC,SH512R
+	; K[72] = 28DB77F5_23047D84
+	MOV	#^X7D84,(SP)
+	MOV	#^X2304,2.(SP)
+	MOV	#^X77F5,4.(SP)
+	MOV	#^X28DB,6.(SP)
+	JSR	PC,SH512R
+	; K[73] = 32CAAB7B_40C72493
+	MOV	#^X2493,(SP)
+	MOV	#^X40C7,2.(SP)
+	MOV	#^X0AB7B,4.(SP)
+	MOV	#^X32CA,6.(SP)
+	JSR	PC,SH512R
+	; K[74] = 3C9EBE0A_15C9BEBC
+	MOV	#^X0BEBC,(SP)
+	MOV	#^X15C9,2.(SP)
+	MOV	#^X0BE0A,4.(SP)
+	MOV	#^X3C9E,6.(SP)
+	JSR	PC,SH512R
+	; K[75] = 431D67C4_9C100D4C
+	MOV	#^X0D4C,(SP)
+	MOV	#^X9C10,2.(SP)
+	MOV	#^X67C4,4.(SP)
+	MOV	#^X431D,6.(SP)
+	JSR	PC,SH512R
+	; K[76] = 4CC5D4BE_CB3E42B6
+	MOV	#^X42B6,(SP)
+	MOV	#^X0CB3E,2.(SP)
+	MOV	#^X0D4BE,4.(SP)
+	MOV	#^X4CC5,6.(SP)
+	JSR	PC,SH512R
+	; K[77] = 597F299C_FC657E2A
+	MOV	#^X7E2A,(SP)
+	MOV	#^X0FC65,2.(SP)
+	MOV	#^X299C,4.(SP)
+	MOV	#^X597F,6.(SP)
+	JSR	PC,SH512R
+	; K[78] = 5FCB6FAB_3AD6FAEC
+	MOV	#^X0FAEC,(SP)
+	MOV	#^X3AD6,2.(SP)
+	MOV	#^X6FAB,4.(SP)
+	MOV	#^X5FCB,6.(SP)
+	JSR	PC,SH512R
+	; K[79] = 6C44198C_4A475817
+	MOV	#^X5817,(SP)
+	MOV	#^X4A47,2.(SP)
+	MOV	#^X198C,4.(SP)
+	MOV	#^X6C44,6.(SP)
+	JSR	PC,SH512R
+	ADD	#8.,SP			; release K slot
+
+	; ---------------------------------------------------------------
+	; Phase 4: H[i] += working[i]
+	; ---------------------------------------------------------------
+40$:
+	CLR	R3
+45$:
+	CMP	R3,#64.
+	BLO	50$
+	JMP	90$
+50$:
+	MOV	SP,R1
+	ADD	R3,R1
+	MOV	R5,R2
+	ADD	#S5STAT,R2
+	ADD	R3,R2
+	JSR	PC,ADD64
+	ADD	#8.,R3
+	JMP	45$
+
+90$:
+	ADD	#64.,SP
+	POP	<R5,R4,R3,R2,R1>
+	RETURN
+
+	.DSABL	LSB
+
+;----------------------------------------------------------------------
+; SH512R - SHA-512 single round
+;
+; Performs schedule expansion (rounds >= 16) and one compression round.
+; K[t] is pre-loaded into the 8-byte stack slot by the caller.
+;
+; Stack frame on entry (ret addr at 0.(SP)):
+;   2.(SP)..8.(SP)  K[t] (4 words, LSW-first)
+;   SH5A.(SP)..SH5H.(SP)  working vars a..h (8 x 8 bytes)
+;
+; Inputs:
+;   R4  round index (0..79); incremented before RETURN
+;   R5  SHA-512 context pointer
+;
+; Output:
+;   R4 incremented
+;   Working vars a..h updated on caller stack
+;   W[] updated in context (rounds >= 16)
+;----------------------------------------------------------------------
+
+; Working var SP offsets inside SH512R (ret addr + K slot = +10):
+SH5A	= 10.
+SH5B	= 18.
+SH5C	= 26.
+SH5D	= 34.
+SH5E	= 42.
+SH5F	= 50.
+SH5G	= 58.
+SH5H	= 66.
+
+	.ENABL	LSB
+SH512R::
+	; For i >= 16: W[i mod 16] = SSIG1(W[i-2]) + W[i-7] +
+	;                             SSIG0(W[i-15]) + W[i-16]
+	CMP	R4,#16.
+	BLO	10$
+
+	; T1 = SSIG1(W[i-2])
+	MOV	R4,R0
+	SUB	#2.,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R1
+	ADD	#S5SCH,R1
+	ADD	R0,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,SSIG1
+
+	; T1 += W[i-7]
+	MOV	R4,R0
+	SUB	#7.,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R1
+	ADD	#S5SCH,R1
+	ADD	R0,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; T2 = SSIG0(W[i-15])
+	MOV	R4,R0
+	SUB	#15.,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R1
+	ADD	#S5SCH,R1
+	ADD	R0,R1
+	MOV	R5,R2
+	ADD	#S5T2,R2
+	JSR	PC,SSIG0
+
+	; T2 += W[i-16]
+	MOV	R4,R0
+	SUB	#16.,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R1
+	ADD	#S5SCH,R1
+	ADD	R0,R1
+	MOV	R5,R2
+	ADD	#S5T2,R2
+	JSR	PC,ADD64
+
+	; T1 += T2
+	MOV	R5,R1
+	ADD	#S5T2,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; W[i mod 16] = T1
+	MOV	R4,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R2
+	ADD	#S5SCH,R2
+	ADD	R0,R2
+	MOV	R5,R1
+	ADD	#S5T1,R1
+	JSR	PC,CPY8
+
+10$:
+	; T1 = CSIG1(e)
+	MOV	SP,R1
+	ADD	#SH5E,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,CSIG1
+
+	; T1 += h
+	MOV	SP,R1
+	ADD	#SH5H,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; T1 += Ch(e,f,g)
+	MOV	SP,R1
+	ADD	#SH5E,R1
+	MOV	SP,R2
+	ADD	#SH5F,R2
+	MOV	SP,R3
+	ADD	#SH5G,R3
+	JSR	PC,CH64
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; T1 += K[i] from stack slot at 2.(SP)
+	MOV	SP,R1
+	ADD	#2.,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; T1 += W[i]
+	MOV	R4,R0
+	BIC	#177760,R0
+	ASL	R0
+	ASL	R0
+	ASL	R0
+	MOV	R5,R1
+	ADD	#S5SCH,R1
+	ADD	R0,R1
+	MOV	R5,R2
+	ADD	#S5T1,R2
+	JSR	PC,ADD64
+
+	; T2 = CSIG0(a)
+	MOV	SP,R1
+	ADD	#SH5A,R1
+	MOV	R5,R2
+	ADD	#S5T2,R2
+	JSR	PC,CSIG0
+
+	; T2 += Maj(a,b,c)
+	MOV	SP,R1
+	ADD	#SH5A,R1
+	MOV	SP,R2
+	ADD	#SH5B,R2
+	MOV	SP,R3
+	ADD	#SH5C,R3
+	JSR	PC,MAJ64
+	MOV	R5,R1
+	ADD	#S5WRK,R1
+	MOV	R5,R2
+	ADD	#S5T2,R2
+	JSR	PC,ADD64
+
+	; save old a in context scratch SW1
+	MOV	SP,R1
+	ADD	#SH5A,R1
+	MOV	R5,R2
+	ADD	#S5WRK+8.,R2
+	JSR	PC,CPY8
+
+	; h = g
+	MOV	SP,R1
+	ADD	#SH5G,R1
+	MOV	SP,R2
+	ADD	#SH5H,R2
+	JSR	PC,CPY8
+
+	; g = f
+	MOV	SP,R1
+	ADD	#SH5F,R1
+	MOV	SP,R2
+	ADD	#SH5G,R2
+	JSR	PC,CPY8
+
+	; f = e
+	MOV	SP,R1
+	ADD	#SH5E,R1
+	MOV	SP,R2
+	ADD	#SH5F,R2
+	JSR	PC,CPY8
+
+	; e = d + T1
+	MOV	SP,R1
+	ADD	#SH5D,R1
+	MOV	SP,R2
+	ADD	#SH5E,R2
+	JSR	PC,CPY8
+	MOV	R5,R1
+	ADD	#S5T1,R1
+	MOV	SP,R2
+	ADD	#SH5E,R2
+	JSR	PC,ADD64
+
+	; d = c
+	MOV	SP,R1
+	ADD	#SH5C,R1
+	MOV	SP,R2
+	ADD	#SH5D,R2
+	JSR	PC,CPY8
+
+	; c = b
+	MOV	SP,R1
+	ADD	#SH5B,R1
+	MOV	SP,R2
+	ADD	#SH5C,R2
+	JSR	PC,CPY8
+
+	; b = old a (from SW1)
+	MOV	R5,R1
+	ADD	#S5WRK+8.,R1
+	MOV	SP,R2
+	ADD	#SH5B,R2
+	JSR	PC,CPY8
+
+	; a = T1 + T2
+	MOV	R5,R1
+	ADD	#S5T1,R1
+	MOV	SP,R2
+	ADD	#SH5A,R2
+	JSR	PC,CPY8
+	MOV	R5,R1
+	ADD	#S5T2,R1
+	MOV	SP,R2
+	ADD	#SH5A,R2
+	JSR	PC,ADD64
+
+	INC	R4
+	RETURN
+	.DSABL	LSB
+
+	.END
