@@ -6,7 +6,7 @@
 
 ## Overview
 
-CRYPTO-11 is a cryptographic library designed to bring modern security algorithms to the classic PDP-11 platform running RSX-11M. This project implements essential cryptographic primitives needed for protocols like SMB, SSH, and TLS on vintage hardware. The library includes a complete P-256 ECDSA implementation, enabling use with public CA certificates for HTTPS and TLS 1.3 server authentication. It also carries post-quantum primitives (ML-KEM-768, sntrup761 and SLH-DSA) and the SHA-3/SHAKE functions that ML-KEM needs. P-256 signing uses HMAC_DRBG for deterministic nonce generation under RFC 6979. The [timing-sensitive implementation contracts](doc/trusted-core.md) describe the guarantees of individual routines.
+CRYPTO-11 is a cryptographic library designed to bring modern security algorithms to the classic PDP-11 platform running RSX-11M. This project implements essential cryptographic primitives needed for protocols like SMB, SSH, and TLS on vintage hardware. The library includes a complete P-256 ECDSA implementation, enabling use with public CA certificates for HTTPS and TLS 1.3 server authentication. It also carries post-quantum primitives (ML-KEM-768, sntrup761 and SLH-DSA) and the SHA-3/SHAKE functions that ML-KEM needs. P-256 signing uses HMAC_DRBG for deterministic nonce generation under RFC 6979.
 
 ## PDP-11 Compatibility
 
@@ -135,7 +135,7 @@ supervisor-mode image.
 
 ## Architecture
 
-The library is structured as a collection of MACRO-11 modules that can be linked into RSX-11M applications. Each cryptographic primitive is implemented as a standalone module with defined entry points and context structures.
+The library is structured as a collection of MACRO-11 modules that can be linked into RSX-11M applications or application specific supervisor libraries. Each cryptographic primitive is implemented as a standalone module with defined entry points and context structures.
 
 ### Common API Conventions
 
@@ -399,10 +399,8 @@ The full library is available as `CRYPTO.OLB`, an RSX-11M object library. Any ap
 ### Supervisor Mode Libraries: CRPSMB, CRPSSH, CRPSHD, CRPTLS
 
 There is no single generic supervisor-mode library. Instead, the project builds four
-focused, installable RSX-11M supervisor-mode shareable libraries, one per protocol
-consumer, each built with position-independent (`LI`/`PI`) and no-header (`-HD`) TKB
-switches so it can be installed once and shared across multiple tasks without
-duplicating code in each task's address space. Splitting by consumer keeps each
+focused, installable RSX-11M supervisor-mode shareable libraries, one per application
+consumer. Splitting by consumer keeps each
 resident image to just the modules that protocol actually needs instead of linking
 every algorithm in `CRYPTO.OLB` into every installed library.
 
@@ -460,14 +458,13 @@ the `Supervisor Lib` column in [Implemented Algorithms](#implemented-algorithms)
 
 `math32.mac`, `arith.mac`, and `digest.mac` are not linked into any of the four
 supervisor libraries. `math32`/`digest` are assembly-time macro libraries
-(`CRYPTO.MLB`) rather than linked object modules, and `arith.mac` is currently only
-pulled in by test harnesses.
+(`CRYPTO.MLB`) rather than linked object modules.
 
 ## Tools
 
 **DNSUPD** ([dns/](dns/)) is a one-shot task that publishes the host's IPv4 `A`
 record with a TSIG-signed (HMAC-SHA256) DNS UPDATE. Configuration, key file and
-wire behavior are in [doc/dnsupd.md](doc/dnsupd.md).
+wire behavior are in [doc/dnsupd.md](doc/dnsupd.md). This is an example showing the use of the crypto library in a real application.
 
 ## Build
 
@@ -475,14 +472,12 @@ The crypto project depends on an RSX-11M system with the BQT TCPIP stack.
 Build targets, their sources and their tests are declared in
 [rsx11m.build.json](rsx11m.build.json).
 
-1. Download the current release `crypto.dsk` from this project's GitHub Releases page.
+1. Download the current release `crypto.dsk` from this project's GitHub Releases page. 
+  Be sure to transfer it using binary and block mode to preserve Files-11 attributes.
 2. Attach and mount the disk in your RSX-11M machine:
    - Under SIMH, attach the disk image to a drive and mount it.
-   - Alternatively, connect using VCP and mount it that way.
-3. Use `mke` to build each directory (`crypto.olb`, `crpsmb`, `crpssh`, `crpshd`,
-   `crptls`, the `RN0:` entropy driver (`rndrv`) and its `rngcli` persistence
-   utility, and the test targets) from the sources on the mounted disk.
-4. Define the global logical name `CRYPTO$LIB` to reference the location of the
+   - In RSX11, connect using VCP and mount it using the label `CRYPTO`.
+3. Define the global logical name `CRYPTO$LIB` to reference the location of the
    crypto libraries and the `crypto.inc` / `crypto.mlb` files, so dependent projects
    can find them without hardcoding a device/UIC. For example, add to
    `LB:[IP]IPINS.CMD`:
@@ -490,6 +485,11 @@ Build targets, their sources and their tests are declared in
    ```
    dfl LB:[CRYPTO]=CRYPTO$LIB/GBL
    ```
+4. Use `mke` to build each target (`crypto.mke`, `crpsmb.mke`, `crpssh.mke`,
+   `crptls.mke`, `rndrv.mke` - the `RN0:` entropy driver (`rndrv`) and its `rngcli` persistence
+   utility., The full `makefile.xxx` is provided as an example for building other targets such as
+   the test targets) from the sources on the mounted disk. However, that makefile is too
+   large to use as-is with mke. Edit as needed to build the test targets.
 
 ## Test
 
@@ -499,8 +499,7 @@ test should list the sources it exercises and link them directly, not through
 `tsthkdf` follow this pattern; some older tests still link the object library).
 Assembly still needs the `CRYPTO.MLB` macro library on the target.
 
-`tstsperf` and `tstaperf` time SHA-256/HMAC and AES/CMAC/SMBKDF. The model includes ML-KEM known-answer tests. For separate target-local builds, see the
-[ML-KEM MKE profiles](tools/pqc_oracles/mke_targets/README.md).
+`tstsperf` and `tstaperf` time SHA-256/HMAC and AES/CMAC/SMBKDF. The model includes many known-answer tests.
 
 ## Install
 
@@ -541,7 +540,7 @@ above.
    DEV RN0:
    ```
 
-   The driver now refuses reads until it has been seeded. Run steps 2 and 3
+   The driver refuses reads until it has been seeded. Run steps 2 and 3
    from a privileged account or terminal; the same applies to the startup
    command files.
 
@@ -638,10 +637,6 @@ these steps before starting services that generate keys.
    `LB:[1,54]`) and `@`-indirect them from `STARTUP.CMD` and the shutdown
    procedure respectively; this repository does not contain the site's own
    `STARTUP.CMD`/shutdown procedure, so that wiring has to happen outside it.
-
-## Documentation
-
-See the [as-built specifications](doc/README.md) for module contracts and verification coverage.
 
 ## License
 
