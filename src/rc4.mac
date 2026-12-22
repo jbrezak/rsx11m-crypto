@@ -1,0 +1,194 @@
+;======================================================================
+;  RC4.MAC RC4
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  RC4 (ARCFOUR) stream cipher with a ChaCha20-style streaming API:
+;  RC4IN sets up a context, RC4CR encrypts or decrypts any number of
+;  bytes and may be called repeatedly on the same context.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RC4
+;  VERSION:  1.00
+;----------------------------------------------------------------------
+;  RC4 is a legacy cipher.  It is here only because NTLMSSP key exchange
+;  (MS-NLMP NTLMSSP_NEGOTIATE_KEY_EXCH) wraps the random session key
+;  with RC4 under the KeyExchangeKey.  Do not use it for anything new.
+;
+;  Test vectors: RFC 6229 (40/128/256-bit keys, offsets 0, 240, 256),
+;  tstrc4.mac.
+;
+;  Constant time: NOT.  The S-box is indexed by secret-dependent bytes,
+;  so cache or timing behaviour depends on the key and the keystream.
+;  There is no cheap constant-time RC4; the supervisor-mode PDP-11 has
+;  no data cache and the only caller wraps one random 16-byte key.
+;
+;  Supervisor-library rules: one PSECT (CODE,I,RO), no static data, no
+;  absolute addresses, all state in the caller's RC4CSZ-byte context,
+;  stack use under 24 bytes.  Both entries preserve R0-R5.
+;======================================================================
+
+        .TITLE  RC4 - RC4 (ARCFOUR) stream cipher
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; CONTEXT LAYOUT (bytes)
+;----------------------------------------------------------------------
+R4SBX   =       0.              ; S-box, 256 bytes
+R4I     =       256.            ; PRGA index i (byte)
+R4J     =       257.            ; PRGA index j (byte)
+R4END   =       258.
+
+        .IF NE, <R4END-RC4CSZ>
+        .ERROR  ; RC4 context size mismatch
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RC4IN - Initialize an RC4 context from a key (the key schedule)
+;
+; Inputs:
+;   R0 = key
+;   R1 = key length in bytes (1..256)
+;   R4 = context (RC4CSZ bytes, caller-owned)
+;
+; Output:
+;   Context ready for RC4CR; the keystream starts at offset 0.
+;   R0-R5 unchanged.  CLC on success.
+;
+; Errors:
+;   Carry set if the key length is 0 or above 256 (context untouched).
+;
+; Stack frame (while looping): key base and key end, one word each,
+; plus one transient word.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RC4IN::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        TST     R1
+        BEQ     80$                     ; length 0 is not a key
+        CMP     R1,#256.
+        BHI     80$                     ; more than 256 bytes is not a key
+
+        ADD     R0,R1                   ; R1 = key end
+        MOV     R1,-(SP)                ; (SP)+2 = key end
+        MOV     R0,-(SP)                ; (SP)   = key base
+
+        ; Phase 1: S[i] = i
+        MOV     R4,R5
+        CLR     R2
+10$:    MOVB    R2,(R5)+
+        INC     R2
+        CMP     R2,#256.
+        BLO     10$
+
+        ; Phase 2: scramble.  R2 = i, R3 = j (offset), R0 = key cursor,
+        ; R1 = S[i], R5 = &S[i].
+        CLR     R2
+        CLR     R3
+20$:    MOV     R4,R5
+        ADD     R2,R5                   ; R5 = &S[i]
+        MOVB    (R5),R1
+        BIC     #^C377,R1               ; R1 = S[i] (MOVB sign-extends)
+        ADD     R1,R3                   ; j += S[i]
+        CLR     -(SP)
+        MOVB    (R0)+,(SP)              ; zero-extended key byte
+        ADD     (SP)+,R3                ; j += key[k]
+        BIC     #^C377,R3               ; j mod 256
+        CMP     R0,2(SP)                ; past the last key byte?
+        BNE     30$
+        MOV     (SP),R0                 ; wrap the key cursor
+30$:    ADD     R4,R3                   ; R3 = &S[j]
+        CLR     -(SP)
+        MOVB    (R3),(SP)               ; S[j]
+        MOVB    R1,(R3)                 ; S[j] = old S[i]
+        MOVB    (SP)+,(R5)              ; S[i] = old S[j]
+        SUB     R4,R3                   ; back to the offset j
+        INC     R2
+        CMP     R2,#256.
+        BLO     20$
+
+        ADD     #4.,SP                  ; drop key base and key end
+        CLRB    R4I(R4)                 ; i = 0
+        CLRB    R4J(R4)                 ; j = 0
+        CLC
+        BR      90$
+
+80$:    SEC
+90$:    POP     <R5,R4,R3,R2,R1,R0>     ; MOV leaves the carry alone
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; RC4CR - Encrypt or decrypt a buffer (RC4 is its own inverse)
+;
+; The keystream continues from the previous call on the same context,
+; at any byte boundary, so a message may be processed in pieces.
+;
+; Inputs:
+;   R0 = input buffer
+;   R1 = output buffer (may equal R0; otherwise must not overlap)
+;   R2 = length in bytes (0 is allowed and does nothing)
+;   R4 = context set up by RC4IN
+;
+; Output:
+;   R0-R5 unchanged.  Carry clear.
+;
+; Registers inside the loop: R3 = &S[i], R5 = j (an offset, or
+; &S[j] while swapping), R2 = scratch, remaining length on the stack.
+;
+; Stack frame: remaining byte count (SP+0), plus two transient words.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RC4CR::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R2,-(SP)                ; remaining length
+        BEQ     90$
+
+        MOVB    R4I(R4),R3
+        BIC     #^C377,R3               ; R3 = i
+        MOVB    R4J(R4),R5
+        BIC     #^C377,R5               ; R5 = j
+
+10$:    INC     R3
+        BIC     #^C377,R3               ; i = (i + 1) mod 256
+        ADD     R4,R3                   ; R3 = &S[i]
+        MOVB    (R3),R2
+        BIC     #^C377,R2               ; R2 = S[i]
+        ADD     R2,R5
+        BIC     #^C377,R5               ; j = (j + S[i]) mod 256
+        ADD     R4,R5                   ; R5 = &S[j]
+        CLR     -(SP)
+        MOVB    (R5),(SP)               ; S[j]
+        MOVB    R2,(R5)                 ; S[j] = old S[i]
+        MOVB    (SP),(R3)               ; S[i] = old S[j]
+        ADD     (SP)+,R2                ; R2 = S[i] + S[j]
+        BIC     #^C377,R2
+        ADD     R4,R2
+        MOVB    (R2),R2                 ; R2 low byte = keystream byte
+        CLR     -(SP)
+        MOVB    (R0)+,(SP)              ; input byte
+        XOR     R2,(SP)                 ; high byte is junk, dropped below
+        MOVB    (SP)+,(R1)+             ; output byte
+        SUB     R4,R3                   ; back to the offset i
+        SUB     R4,R5                   ; back to the offset j
+        DEC     (SP)                    ; public byte counter
+        BNE     10$
+
+        MOVB    R3,R4I(R4)              ; save i and j for the next call
+        MOVB    R5,R4J(R4)
+
+90$:    TST     (SP)+                   ; drop the length, clears carry
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+        .END

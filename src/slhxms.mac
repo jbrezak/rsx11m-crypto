@@ -1,0 +1,760 @@
+;======================================================================
+;  SLHXMS.MAC SLHXMS
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SLH-DSA SHA2 XMSS / Merkle subtree support routines.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SLHXMS
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SLHXMS - SLH-DSA XMSS helpers
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Shared SLH context layout (caller allocated, SLDCSZ bytes)
+;----------------------------------------------------------------------
+SLPUB   = 0.                    ; PUB.seed (16 bytes)
+SLSKD   = SLPUB+SLHN            ; SK.seed  (16 bytes)
+SLSHA   = SLSKD+SLHN            ; preseeded SHA-256 context
+SLTMP   = SLSHA+SH2CSZ          ; cloned SHA-256 context
+SLOUT   = SLTMP+SH2CSZ          ; 32-byte SHA-256 digest scratch
+SLLEN   = SLOUT+32.             ; WOTS chain lengths (35 bytes + 1 pad)
+SLADR   = SLLEN+36.             ; local ADRS copy (32 bytes)
+SLBUF   = SLADR+SLHADZ          ; 64-byte PUB.seed || zero block
+SLWSTP  = SLBUF+64.             ; WOTS chain steps remaining
+SLWSTR  = SLWSTP+2.             ; WOTS chain current index
+SXXPK   = SLWSTR+2.             ; WOTS public key buffer (560 bytes)
+SXCUR   = SXXPK+SLHWBZ          ; 32-byte combine buffer
+SXSTK   = SXCUR+32.             ; height-3 stack (48 bytes)
+SXLEA   = SXSTK+SLHXAZ          ; local WOTS address
+SXPKA   = SXLEA+SLHADZ          ; local WOTS PK address
+SXTAD   = SXPKA+SLHADZ          ; local hash-tree address
+SXSIG   = SXTAD+SLHADZ          ; saved signature pointer
+SXROP   = SXSIG+2.              ; saved root-output pointer
+SXMSG   = SXROP+2.              ; saved message pointer
+SXSIX   = SXMSG+2.              ; saved leaf index
+SXBAS   = SXSIX+2.              ; saved base ADRS pointer
+SXREM   = SXBAS+2.              ; saved leaves-remaining word
+SXOUT   = SXREM+2.              ; saved internal output pointer
+SXMIN   = SXOUT+2.
+
+        .IF GT, <SXMIN-SLDCSZ>
+        .ERROR  ; SLH-DSA context too small for XMSS
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SLXLEF -- Compute one XMSS leaf from a message digest and subtree address.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output leaf (16 bytes)
+;   R2 = message digest / subtree root being signed (16 bytes)
+;   R3 = leaf index within the subtree (low byte used)
+;   R4 = base subtree ADRS (layer/tree fields only; type/keypair ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXLEF::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SXOUT(R0)
+        MOV     R0,R5
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        MOV     R2,R1
+        JSR     PC,SLWCLN
+        MOV     R5,R0
+        MOV     SXOUT(R5),R1
+        JSR     PC,SLXLF0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXROT -- Compute the root of one XMSS subtree from a leaf and auth path.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output root (16 bytes)
+;   R2 = input leaf (16 bytes)
+;   R3 = leaf index within the subtree (low byte used)
+;   R4 = auth path (SLHXAZ bytes)
+;   R5 = base subtree ADRS (layer/tree fields only; type ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXROT::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SXROP(R0)
+        MOV     R2,SXMSG(R0)
+        MOV     R4,SXSIG(R0)
+        MOV     R5,SXBAS(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     SXBAS(R5),R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     #SLATHT,R1
+        JSR     PC,SLASTY
+
+        ; Round 1: combine leaf with auth[0].
+        MOV     SXSIG(R5),R4
+        BIT     #1.,R3
+        BNE     10$
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     SXMSG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        BR      20$
+10$:
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     SXMSG(R5),R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+20$:
+        ADD     #SLHN,R4
+        MOV     R4,SXSIG(R5)
+        ASR     R3
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     #1.,R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     R3,R1
+        JSR     PC,SLXSTI
+        MOV     R3,-(SP)
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SXTAD,R4
+        JSR     PC,SLHTH1
+        MOV     (SP)+,R3
+
+        ; Round 2: combine node1 with auth[1].
+        MOV     SXSIG(R5),R4
+        BIT     #1.,R3
+        BNE     30$
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        BR      40$
+30$:
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+40$:
+        ADD     #SLHN,R4
+        MOV     R4,SXSIG(R5)
+        ASR     R3
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     #2.,R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     R3,R1
+        JSR     PC,SLXSTI
+        MOV     R3,-(SP)
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SXTAD,R4
+        JSR     PC,SLHTH1
+        MOV     (SP)+,R3
+
+        ; Round 3: combine node2 with auth[2] into the caller root.
+        MOV     SXSIG(R5),R4
+        BIT     #1.,R3
+        BNE     50$
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        BR      60$
+50$:
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        ADD     #<SXCUR+SLHN>,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+60$:
+        ASR     R3
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     #SLHTHT,R1
+        JSR     PC,SLASTH
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     R3,R1
+        JSR     PC,SLXSTI
+        MOV     R3,-(SP)
+        MOV     R5,R0
+        MOV     SXROP(R5),R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     #2.,R3
+        MOV     R5,R4
+        ADD     #SXTAD,R4
+        JSR     PC,SLHTH1
+        TST     (SP)+
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXPKF -- Compute an XMSS subtree root from a signature and message digest.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output root (16 bytes)
+;   R2 = XMSS signature (SLHXSZ bytes)
+;   R3 = message digest / subtree root being verified (16 bytes)
+;   R4 = leaf index within the subtree (low byte used)
+;   R5 = base subtree ADRS (layer/tree fields only; type ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXPKF::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,SXROP(R0)
+        MOV     R2,SXSIG(R0)
+        MOV     R3,SXMSG(R0)
+        MOV     R4,SXSIX(R0)
+        MOV     R5,SXBAS(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        MOV     SXSIX(R5),R3
+        MOV     SXBAS(R5),R4
+        JSR     PC,SLXIAD
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     #SLATWO,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     SXSIG(R5),R2
+        MOV     SXMSG(R5),R3
+        MOV     R5,R4
+        ADD     #SXLEA,R4
+        JSR     PC,SLWPKF
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     R5,R2
+        ADD     #SXXPK,R2
+        MOV     #SLHWLN,R3
+        MOV     R5,R4
+        ADD     #SXPKA,R4
+        JSR     PC,SLHTH1
+
+        MOV     R5,R0
+        MOV     SXROP(R5),R1
+        MOV     R5,R2
+        ADD     #<SXCUR+SLHN>,R2
+        MOV     SXSIX(R5),R3
+        MOV     SXSIG(R5),R4
+        ADD     #SLHWBZ,R4
+        MOV     SXBAS(R5),R5
+        JSR     PC,SLXROT
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXSGN -- Compute an XMSS signature and subtree root.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output XMSS signature (SLHXSZ bytes)
+;   R2 = output root (16 bytes)
+;   R3 = message digest / subtree root being signed (16 bytes)
+;   R4 = leaf index within the subtree (low byte used)
+;   R5 = base subtree ADRS (layer/tree fields only; type ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXSGN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #256.,-(SP)
+        MOV     R1,SXSIG(R0)
+        MOV     R2,SXROP(R0)
+        MOV     R3,SXMSG(R0)
+        MOV     R4,SXSIX(R0)
+        MOV     R5,SXBAS(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        MOV     SXMSG(R5),R1
+        JSR     PC,SLWCLN
+
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     SXBAS(R5),R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     #SLATHT,R1
+        JSR     PC,SLASTY
+
+        CLR     R3
+10$:
+        DEC     (SP)
+        BNE     15$
+        BPT
+15$:
+        CMP     #8.,R3
+        BNE     20$
+        JMP     90$
+20$:
+        MOV     SXSIX(R5),R4
+        CMP     R3,R4
+        BNE     25$
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     SXSIG(R5),R2
+        MOV     SXBAS(R5),R4
+        JSR     PC,SLXLS0
+        BR      30$
+25$:
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     SXBAS(R5),R4
+        JSR     PC,SLXLF0
+30$:
+        MOV     R3,R0                 ; internal_idx
+        MOV     SXSIX(R5),R1          ; internal_leaf
+        CLR     R4                    ; current height
+35$:
+        DEC     (SP)
+        BNE     40$
+        BPT
+40$:
+        CMP     #SLHTHT,R4
+        BNE     45$
+        MOV     R5,R0
+        MOV     SXROP(R5),R1
+        MOV     SXSIG(R5),R2
+        MOV     SXMSG(R5),R3
+        MOV     SXSIX(R5),R4
+        MOV     SXBAS(R5),R5
+        JSR     PC,SLXPKF
+        JMP     90$
+45$:
+        MOV     R0,-(SP)
+        XOR     R1,(SP)
+        CMP     #1.,(SP)
+        BNE     50$
+        MOV     SXSIG(R5),R0
+        ADD     #SLHWBZ,R0
+        MOV     R4,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+50$:
+        TST     (SP)+
+        BIT     #1.,R0
+        BNE     55$
+        CMP     #7.,R3
+        BEQ     55$
+        MOV     R5,R0
+        ADD     #SXSTK,R0
+        MOV     R4,R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ASL     R1
+        ADD     R1,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        INC     R3
+        JMP     10$
+55$:
+        MOV     R1,-(SP)
+        MOV     R0,-(SP)
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        MOV     R4,R1
+        INC     R1
+        JSR     PC,SLASTH
+        MOV     (SP),R1
+        ASR     R1
+        MOV     R5,R0
+        ADD     #SXTAD,R0
+        JSR     PC,SLXSTI
+        MOV     R5,R0
+        ADD     #SXCUR,R0
+        MOV     R5,R1
+        ADD     #SXSTK,R1
+        MOV     R4,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLXCPY
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #<SXCUR+SLHN>,R1
+        MOV     R5,R2
+        ADD     #SXCUR,R2
+        MOV     R3,-(SP)
+        MOV     #2.,R3
+        MOV     R4,-(SP)
+        MOV     R5,R4
+        ADD     #SXTAD,R4
+        JSR     PC,SLHTH1
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R0
+        MOV     (SP)+,R1
+        ASR     R0
+        ASR     R1
+        INC     R4
+        JMP     35$
+90$:
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXLF0 -- Internal leaf generation using precomputed chain lengths.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output leaf (16 bytes)
+;   R3 = leaf index within the subtree (low byte used)
+;   R4 = base subtree ADRS (layer/tree fields only; type/keypair ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXLF0::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #256.,-(SP)
+        MOV     R0,-(SP)
+        MOV     R1,SXOUT(R0)
+
+        MOV     (SP),R0
+        JSR     PC,SLXIAD
+
+        MOV     (SP),R1
+        ADD     #SXXPK,R1
+        MOV     (SP),R5
+        ADD     #SXLEA,R5
+        CLR     R3
+10$:
+        DEC     2(SP)
+        BNE     20$
+        BPT
+20$:
+        CMP     #SLHWLN,R3
+        BNE     30$
+        JMP     90$
+30$:
+        MOVB    R3,SLAOCH(R5)
+        CLRB    SLAOHA(R5)
+        MOVB    #SLATWF,SLAOTY(R5)
+
+        MOV     (SP),R0
+        MOV     R5,R2
+        JSR     PC,SLHPRF
+
+        MOVB    #SLATWO,SLAOTY(R5)
+
+        MOV     R3,-(SP)
+        MOV     2(SP),R0
+        MOV     R1,R2
+        CLR     R3
+        MOV     #15.,R4
+        JSR     PC,SLWCHX
+        MOV     (SP)+,R3
+
+        ADD     #SLHN,R1
+        INC     R3
+        BR      10$
+90$:
+        MOV     (SP),R0
+        MOV     SXOUT(R0),R1
+        MOV     R0,R2
+        ADD     #SXXPK,R2
+        MOV     #SLHWLN,R3
+        MOV     R0,R4
+        ADD     #SXPKA,R4
+        JSR     PC,SLHTH1
+
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXLS0 -- Internal signing-leaf generation using precomputed steps.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output leaf (16 bytes)
+;   R2 = output WOTS signature (SLHWBZ bytes)
+;   R3 = leaf index within the subtree (low byte used)
+;   R4 = base subtree ADRS (layer/tree fields only; type/keypair ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXLS0:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #256.,-(SP)
+        MOV     R1,SXOUT(R0)
+        MOV     R2,SXSIG(R0)
+        MOV     R0,R5
+
+        MOV     R5,R0
+        JSR     PC,SLXIAD
+        CLR     R3
+10$:
+        DEC     (SP)
+        BNE     20$
+        BPT
+20$:
+        CMP     #SLHWLN,R3
+        BNE     30$
+        JMP     90$
+30$:
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     R3,R1
+        JSR     PC,SLASCH
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        CLR     R1
+        JSR     PC,SLASHA
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     #SLATWF,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     R3,R2
+        ASH     #4.,R2
+        ADD     R2,R1
+        MOV     R5,R2
+        ADD     #SXLEA,R2
+        JSR     PC,SLHPRF
+
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     #SLATWO,R1
+        JSR     PC,SLASTY
+
+        MOV     R5,R0
+        ADD     #SLLEN,R0
+        ADD     R3,R0
+        MOVB    (R0),R4
+        BIC     #177400,R4
+
+        MOV     R4,-(SP)
+        MOV     R3,-(SP)
+        MOV     R5,-(SP)
+
+        MOV     SXSIG(R5),R1
+        MOV     R3,R2
+        ASH     #4.,R2
+        ADD     R2,R1
+        MOV     R5,R2
+        ADD     #SXXPK,R2
+        MOV     R3,R0
+        ASH     #4.,R0
+        ADD     R0,R2
+        MOV     (SP),R0
+        CLR     R3
+        MOV     4.(SP),R4
+        MOV     (SP),R5
+        ADD     #SXLEA,R5
+        JSR     PC,SLWCHN
+
+        MOV     (SP),R5
+        MOV     2.(SP),R3
+        MOV     #15.,R0
+        SUB     4.(SP),R0
+        MOV     R5,R1
+        ADD     #SXXPK,R1
+        MOV     R3,R2
+        ASH     #4.,R2
+        ADD     R2,R1
+        MOV     SXSIG(R5),R2
+        MOV     R3,R4
+        ASH     #4.,R4
+        ADD     R4,R2
+        MOV     4.(SP),R3
+        MOV     R0,R4
+        MOV     (SP),R0
+        MOV     (SP),R5
+        ADD     #SXLEA,R5
+        JSR     PC,SLWCHN
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R3
+        TST     (SP)+
+        INC     R3
+        JMP     10$
+90$:
+        MOV     R5,R0
+        MOV     SXOUT(R5),R1
+        MOV     R5,R2
+        ADD     #SXXPK,R2
+        MOV     #SLHWLN,R3
+        MOV     R5,R4
+        ADD     #SXPKA,R4
+        JSR     PC,SLHTH1
+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXIAD -- Internal WOTS/XMSS address initialization helper.
+;
+;   R0 = context (SLDCSZ)
+;   R3 = leaf index within the subtree (low byte used)
+;   R4 = base subtree ADRS (layer/tree fields only; type/keypair ignored)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXIAD:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SXPKA,R0
+        JSR     PC,SLAZRO
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     R4,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SXPKA,R0
+        MOV     R4,R1
+        JSR     PC,SLACST
+        MOV     R5,R0
+        ADD     #SXPKA,R0
+        MOV     #SLATWP,R1
+        JSR     PC,SLASTY
+        MOV     R5,R0
+        ADD     #SXLEA,R0
+        MOV     R3,R1
+        JSR     PC,SLASKP
+        MOV     R5,R0
+        ADD     #SXPKA,R0
+        MOV     R3,R1
+        JSR     PC,SLASKP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXCPY -- Internal byte copy helper.
+;
+;   R0 = destination
+;   R1 = source
+;   R2 = byte count
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXCPY:
+        PUSH    <R3>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+90$:
+        POP     <R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLXSTI -- Internal tree-index setter for small XMSS indices.
+;
+;   R0 = ADRS buffer
+;   R1 = tree index (low byte used)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLXSTI:
+        CLRB    SLAOTI(R0)
+        CLRB    <SLAOTI+1>(R0)
+        CLRB    <SLAOTI+2>(R0)
+        MOVB    R1,<SLAOTI+3>(R0)
+        RETURN
+
+        .END

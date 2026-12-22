@@ -1,0 +1,556 @@
+;======================================================================
+;  POLY1305.MAC POLY13
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements POLY13 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   POLY13
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  POLY13 - Poly1305 MAC
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; CONTEXT LAYOUT (bytes)
+;----------------------------------------------------------------------
+PNLIM   = 13.                   ; 130 bits / 10 bits per limb
+PLMSK   = 1777                  ; 10-bit limb mask
+PLCLR   = 176000                ; bits above a 10-bit limb
+PLBAS   = 2000                  ; 2^10
+PPLOW   = 1773                  ; low limb of 2^130 - 5
+
+PRKEY   = 0.                    ; r (13 x 10-bit limbs)
+PBLEN   = PRKEY+25.             ; buffered length in unused top-limb byte
+PSKEY   = 26.                   ; s (16 bytes)
+PHACC   = 42.                   ; h accumulator (13 x 10-bit limbs)
+PBUF    = 68.                   ; partial buffer (16 bytes)
+PCTSZ   = 84.                   ; context size
+
+        .IF NE,<PCTSZ-PLYCSZ>
+        .ERROR  ; Poly1305 context size mismatch
+        .ENDC
+
+;----------------------------------------------------------------------
+; POLYIN - Initialize Poly1305 context
+;
+; Inputs:
+;   R0 = key pointer (32 bytes: r||s)
+;   R1 = context pointer
+;----------------------------------------------------------------------
+        .ENABL  LSB
+POLYIN::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        ; Copy r to the partial buffer for clamping and limb decoding.
+        MOV     R0,R2
+        MOV     R1,R3
+        ADD     #PBUF,R3
+        MOV     #16.,R4
+10$:
+        MOVB    (R2)+,(R3)+
+        SOB     R4,10$
+
+        ; Clamp r per RFC 8439
+        BICB    #360,PBUF+3.(R1)       ; r[3]  &= 15
+        BICB    #3,PBUF+4.(R1)         ; r[4]  &= 252
+        BICB    #360,PBUF+7.(R1)       ; r[7]  &= 15
+        BICB    #3,PBUF+8.(R1)         ; r[8]  &= 252
+        BICB    #360,PBUF+11.(R1)      ; r[11] &= 15
+        BICB    #3,PBUF+12.(R1)        ; r[12] &= 252
+        BICB    #360,PBUF+15.(R1)      ; r[15] &= 15
+
+        ; Decode little-endian bytes into thirteen 10-bit limbs.
+        MOV     R1,R2
+        ADD     #PBUF,R2
+        MOV     R1,R3
+        ADD     #PRKEY,R3
+        CLR     R4                      ; bit shift: 0, 2, 4, 6
+        MOV     #PNLIM,R5
+15$:
+        CLR     R0
+        BISB    (R2),R0
+        CLR     R1
+        CMP     R5,#1.                 ; limb 12 has no seventeenth input byte
+        BEQ     20$
+        BISB    1.(R2),R1
+20$:
+        SWAB    R1
+        BIS     R1,R0
+        MOV     R4,-(SP)
+        BEQ     30$
+25$:    CLC
+        ROR     R0
+        DEC     (SP)
+        BNE     25$
+30$:    TST     (SP)+
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+
+        ADD     #2.,R4
+        CMP     R4,#8.
+        BNE     35$
+        CLR     R4
+        ADD     #2.,R2
+        BR      40$
+35$:    INC     R2
+40$:    SOB     R5,15$
+
+        ; Copy s (next 16 bytes)
+        MOV     8.(SP),R1              ; restore context pointer
+        MOV     10.(SP),R2             ; restore key pointer
+        ADD     #16.,R2
+        MOV     R1,R3
+        ADD     #PSKEY,R3
+        MOV     #16.,R4
+45$:
+        MOVB    (R2)+,(R3)+
+        SOB     R4,45$
+
+        ; Clear h and the partial buffer.
+        MOV     R1,R3
+        ADD     #PHACC,R3
+        MOV     #21.,R4
+50$:
+        CLR     (R3)+
+        SOB     R4,50$
+
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; POLYUP - Update Poly1305 with message data
+;
+; Inputs:
+;   R0 = context pointer
+;   R1 = data pointer
+;   R2 = data length (bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+POLYUP::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        CLR     R3
+        BISB    PBLEN(R0),R3            ; buffered byte count
+
+10$:    TST     R2
+        BEQ     90$
+
+        ; Fast path: process aligned full blocks directly from caller data.
+        TST     R3
+        BNE     20$
+        CMP     R2,#16.
+        BLO     20$
+        MOV     R1,R4                  ; save caller input pointer
+        MOV     R2,R5                  ; save caller remaining length
+        MOV     #16.,R2
+        JSR     PC,POLBLK
+        MOV     10.(SP),R0             ; restore context after internal call
+        MOV     R4,R1
+        ADD     #16.,R1
+        MOV     R5,R2
+        SUB     #16.,R2
+        CLR     R3
+        BR      10$
+
+        ; Buffer one byte
+20$:    MOV     R0,R4
+        ADD     #PBUF,R4
+        ADD     R3,R4
+        MOVB    (R1)+,(R4)
+        INC     R3
+        DEC     R2
+
+        CMP     R3,#16.
+        BNE     10$
+
+        ; Flush full 16-byte buffer
+        MOV     R1,R4                  ; save caller input pointer
+        MOV     R2,R5                  ; save caller remaining length
+        MOV     R0,R1
+        ADD     #PBUF,R1
+        MOV     #16.,R2
+        JSR     PC,POLBLK
+        MOV     10.(SP),R0             ; restore context after internal call
+        MOV     R4,R1
+        MOV     R5,R2
+        CLR     R3
+        BR      10$
+
+90$:    MOVB    R3,PBLEN(R0)
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; POLYFN - Finalize Poly1305 and write tag
+;
+; Inputs:
+;   R0 = context pointer
+;   R1 = output tag pointer (16 bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+POLYFN::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        CLR     R2
+        BISB    PBLEN(R0),R2
+        BEQ     10$
+
+        MOV     R0,R3
+        ADD     #PBUF,R3
+        MOV     R3,R1
+        JSR     PC,POLBLK              ; len in R2
+        MOV     10.(SP),R0             ; restore context after internal call
+
+10$:    ; tag = (h + s) mod 2^128
+        SUB     #18.,SP                 ; packed h bytes plus one zero byte
+        MOV     SP,R3
+        MOV     #9.,R2
+15$:    CLR     (R3)+
+        SOB     R2,15$
+
+        ; Pack thirteen 10-bit h limbs into little-endian bytes.
+        MOV     28.(SP),R2
+        ADD     #PHACC,R2
+        MOV     SP,R3
+        CLR     R4                      ; bit shift: 0, 2, 4, 6
+        MOV     #PNLIM,R5
+20$:    MOV     (R2)+,R0
+        MOV     R0,R1
+        MOV     R4,-(SP)
+        BEQ     30$
+25$:    ASL     R1
+        DEC     (SP)
+        BNE     25$
+30$:    TST     (SP)+
+        BISB    R1,(R3)
+
+        MOV     R0,R1
+        MOV     #8.,R0
+        SUB     R4,R0
+35$:    CLC
+        ROR     R1
+        SOB     R0,35$
+        BISB    R1,1.(R3)
+
+        ADD     #2.,R4
+        CMP     R4,#8.
+        BNE     40$
+        CLR     R4
+        ADD     #2.,R3
+        BR      45$
+40$:    INC     R3
+45$:    SOB     R5,20$
+
+        ; tag = packed(h) + s mod 2^128
+        MOV     SP,R3
+        MOV     28.(SP),R4
+        ADD     #PSKEY,R4
+        CLR     R5                      ; carry
+        MOV     #16.,R2
+50$:
+        CLR     R0
+        BISB    (R3)+,R0
+        CLR     R1
+        BISB    (R4)+,R1
+        ADD     R1,R0
+        ADD     R5,R0
+        MOV     R0,R5
+        SWAB    R5
+        BIC     #177400,R5
+        MOV     26.(SP),R1
+        MOVB    R0,(R1)+
+        MOV     R1,26.(SP)
+        SOB     R2,50$
+
+        ADD     #18.,SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; POLBLK - Process one block (1..16 bytes)
+;
+; Inputs:
+;   R0 = context pointer
+;   R1 = block pointer
+;   R2 = block length (1..16)
+;----------------------------------------------------------------------
+; Local stack layout (bytes)
+LDOF    = 0.                    ; thirteen 32-bit product columns
+LTBOF   = 26.                   ; temporary block bytes (overlays product)
+LCTX    = 52.                   ; saved context pointer
+LI      = 54.                   ; outer index / pointer / count
+LJ      = 56.                   ; inner index / count
+LTMP    = 58.                   ; saved h limb / carry
+LLSZ    = 60.
+
+        .ENABL  LSB
+POLBLK:
+        PUSH    <R4,R5>
+        SUB     #LLSZ,SP
+        MOV     R0,LCTX(SP)
+        MOV     R2,LI(SP)              ; preserve public block length
+        CLRB    PBLEN(R0)              ; expose the top r limb before MUL
+
+        ; Build block || 1 in the high half of the product workspace.
+        MOV     SP,R3
+        ADD     #LTBOF,R3
+        MOV     R3,R4
+        MOV     #9.,R5
+10$:    CLR     (R3)+
+        SOB     R5,10$
+        MOV     R1,R3
+        MOV     R2,R5
+12$:    MOVB    (R3)+,(R4)+
+        SOB     R5,12$
+        MOVB    #1,(R4)
+
+        ; Decode the block and add it to h in base 2^10.
+        MOV     SP,R2
+        ADD     #LTBOF,R2
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        CLR     R4                      ; bit shift: 0, 2, 4, 6
+        CLR     LTMP(SP)                ; carry
+        MOV     #PNLIM,R5
+14$:    CLR     R0
+        BISB    (R2),R0
+        CLR     R1
+        BISB    1.(R2),R1
+        SWAB    R1
+        BIS     R1,R0
+        MOV     R4,LJ(SP)
+        BEQ     18$
+16$:    CLC
+        ROR     R0
+        DEC     LJ(SP)
+        BNE     16$
+18$:    BIC     #PLCLR,R0
+        ADD     (R3),R0
+        ADD     LTMP(SP),R0
+        MOV     R0,R1
+        ASH     #-10.,R1
+        MOV     R1,LTMP(SP)
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+
+        ADD     #2.,R4
+        CMP     R4,#8.
+        BNE     20$
+        CLR     R4
+        ADD     #2.,R2
+        BR      22$
+20$:    INC     R2
+22$:    SOB     R5,14$
+
+        ; Fold carry from h + block across bit 129 using 2^130 == 5.
+        MOV     LTMP(SP),R5
+        MOV     R5,R4
+        ASL     R5
+        ASL     R5
+        ADD     R4,R5
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     #PNLIM,R2
+24$:    ADD     (R3),R5
+        MOV     R5,R0
+        ASH     #-10.,R5
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+        SOB     R2,24$
+
+        ; Fixed second fold covers an all-ones propagation chain.
+        MOV     R5,R4
+        ASL     R5
+        ASL     R5
+        ADD     R4,R5
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     #PNLIM,R2
+26$:    ADD     (R3),R5
+        MOV     R5,R0
+        ASH     #-10.,R5
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+        SOB     R2,26$
+
+        ; Clear thirteen little-endian 32-bit product columns.
+        MOV     SP,R3
+        MOV     #26.,R4
+28$:    CLR     (R3)+
+        SOB     R4,28$
+
+        ; Key limb j is outermost.  Each public-count segment walks h and
+        ; product columns; wrapped columns use 2^130 == 5.  R4 holds r[j]
+        ; or 5*r[j], R2 walks h, R3 walks the little-endian columns.
+        MOV     LCTX(SP),R3
+        ADD     #PRKEY,R3
+        MOV     R3,LTMP(SP)            ; key pointer
+        CLR     LJ(SP)                 ; public j = 0..12
+30$:    MOV     LTMP(SP),R3
+        MOV     (R3)+,R4               ; r[j], loaded once per outer pass
+        MOV     R3,LTMP(SP)
+        MOV     LCTX(SP),R2
+        ADD     #PHACC,R2              ; h[0]
+        MOV     LJ(SP),R3
+        ASL     R3
+        ASL     R3
+        ADD     SP,R3                  ; column[j]
+        MOV     #PNLIM,R5
+        SUB     LJ(SP),R5              ; 13-j unwrapped products
+32$:    MOV     (R2)+,R0
+        MUL     R4,R0                  ; R0=HIGH, R1=LOW (Convention R)
+        ADD     R1,(R3)+               ; low column word
+        ADC     R0                     ; carry from low ADD
+        ADD     R0,(R3)+               ; high column word
+        SOB     R5,32$                 ; CT-OK: 13-j, fixed public limb index
+
+        MOV     LJ(SP),R5
+        BEQ     36$                    ; CT-OK: j is a fixed public limb index
+        MOV     R4,R0
+        ASL     R4
+        ASL     R4
+        ADD     R0,R4                  ; 5*r[j], once for this j
+        MOV     SP,R3                  ; wrapped columns restart at 0
+34$:    MOV     (R2)+,R0
+        MUL     R4,R0
+        ADD     R1,(R3)+
+        ADC     R0
+        ADD     R0,(R3)+
+        SOB     R5,34$                 ; CT-OK: j fixed wrapped products
+36$:    INC     LJ(SP)
+        CMP     LJ(SP),#PNLIM
+        BLO     30$                    ; CT-OK: j advances from 0 to 13
+
+        ; Carry product columns into thirteen base-2^10 h limbs.
+38$:    MOV     LCTX(SP),R0
+        ADD     #PHACC,R0
+        MOV     R0,LI(SP)              ; destination pointer
+        MOV     SP,LTMP(SP)            ; product pointer
+        CLR     R4                      ; carry HIGH
+        CLR     R5                      ; carry LOW
+        MOV     #PNLIM,LJ(SP)
+40$:    MOV     LTMP(SP),R3
+        MOV     (R3)+,R1               ; column LOW
+        MOV     (R3)+,R0               ; column HIGH
+        MOV     R3,LTMP(SP)
+        ADD     R5,R1
+        ADC     R0
+        ADD     R4,R0
+
+        MOV     R1,R2
+        BIC     #PLCLR,R2
+        MOV     LI(SP),R3
+        MOV     R2,(R3)+
+        MOV     R3,LI(SP)
+
+        ASHC    #-10.,R0
+        MOV     R0,R4
+        MOV     R1,R5
+        DEC     LJ(SP)
+        BNE     40$
+
+        ; First fixed fold of carry above bit 129.
+        MOV     R4,R0
+        MOV     R5,R1
+        ASL     R5
+        ROL     R4
+        ASL     R5
+        ROL     R4
+        ADD     R1,R5
+        ADC     R4
+        ADD     R0,R4
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     #PNLIM,R2
+42$:    ADD     (R3),R5
+        ADC     R4
+        MOV     R5,R0
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+        MOV     R4,R0
+        MOV     R5,R1
+        ASHC    #-10.,R0
+        MOV     R0,R4
+        MOV     R1,R5
+        SOB     R2,42$
+
+        ; A second fixed fold handles an all-ones carry chain.
+        MOV     R4,R0
+        MOV     R5,R1
+        ASL     R5
+        ROL     R4
+        ASL     R5
+        ROL     R4
+        ADD     R1,R5
+        ADC     R4
+        ADD     R0,R4
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     #PNLIM,R2
+44$:    ADD     (R3),R5
+        ADC     R4
+        MOV     R5,R0
+        BIC     #PLCLR,R0
+        MOV     R0,(R3)+
+        MOV     R4,R0
+        MOV     R5,R1
+        ASHC    #-10.,R0
+        MOV     R0,R4
+        MOV     R1,R5
+        SOB     R2,44$
+
+        ; Compute h-p into product scratch.  Borrow is derived as a mask.
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     SP,R2
+        CLR     R4                      ; borrow
+        MOV     #PNLIM,LI(SP)
+46$:    MOV     (R3)+,R0
+        SUB     R4,R0
+        MOV     #PLMSK,R1
+        CMP     LI(SP),#PNLIM
+        BNE     48$
+        MOV     #PPLOW,R1
+48$:    SUB     R1,R0
+        MOV     R0,R5
+        ASH     #-15.,R5               ; 0 or -1 from subtraction sign
+        MOV     R5,R4
+        BIC     #177776,R4             ; next borrow: 0 or 1
+        BIC     #175777,R5             ; add radix only when negative
+        ADD     R5,R0
+        MOV     R0,(R2)+
+        DEC     LI(SP)
+        BNE     46$
+
+        ; Select h-p when there was no final borrow, otherwise retain h.
+        DEC     R4                      ; no borrow -> -1 mask; borrow -> 0
+        MOV     LCTX(SP),R3
+        ADD     #PHACC,R3
+        MOV     SP,R5
+        MOV     #PNLIM,LI(SP)
+50$:    MOV     (R5)+,R0
+        MOV     (R3),R1
+        XOR     R1,R0
+        MOV     R4,R2
+        COM     R2
+        BIC     R2,R0
+        XOR     R0,R1
+        MOV     R1,(R3)+
+        DEC     LI(SP)
+        BNE     50$
+
+        ADD     #LLSZ,SP
+        POP     <R5,R4>
+        RETURN
+
+        .END

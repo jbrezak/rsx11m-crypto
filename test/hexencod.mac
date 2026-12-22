@@ -1,0 +1,64 @@
+;======================================================================
+;  HEXENCOD.MAC HEXENC
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements HEXENC test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   HEXENC
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  HEXENC - Convert binary buffer to ASCII hex
+	.IDENT	/V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+HEXENC::
+        PUSH    <R3,R4,R5>
+
+        ; R0 = source buffer (binary)
+        ; R1 = destination (ASCIZ buffer)
+        ; R2 = number of hex digits to encode (must be even)
+
+        MOV     R0,R3          ; R3 = input pointer
+        MOV     R1,R5          ; R5 = output pointer
+        MOV     R2,R4
+        ASR     R4             ; R4 = bytes to encode
+
+10$:    MOVB    (R3)+,R0       ; Load byte
+        BIC     #177400,R0     ; Clear sign-extended high byte
+        MOV     R0,R2
+        ASR     R2             ; High nibble
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        BIC     #177760,R2
+        ADD     #'0,R2
+        CMP     R2,#'9
+        BLE     20$
+        ADD     #7.,R2
+20$:    MOVB    R2,(R5)+       ; Store high nibble hex
+
+        MOV     R0,R2
+        BIC     #177760,R2     ; Low nibble
+        ADD     #'0,R2
+        CMP     R2,#'9
+        BLE     30$
+        ADD     #7.,R2
+30$:    MOVB    R2,(R5)+       ; Store low nibble hex
+        SOB     R4,10$         ; Loop for each byte
+
+        CLRB    (R5)           ; Null-terminate destination
+        POP     <R5,R4,R3>
+        RETURN
+
+        .DSABL  LSB
+
+        .END

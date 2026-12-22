@@ -1,0 +1,1120 @@
+; MLKEM -- ML-KEM-768 K-PKE entry points.
+; All polynomial arrays and Keccak state are in the caller context.
+        .TITLE  MLKEM - ML-KEM K-PKE
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  PUSH, POP, RETURN
+        .PSECT  CODE,I,RO
+
+; MLKEPK: deterministic K-PKE KeyGen.
+; R0=MLKCSZ context, R1=d seed[32], R2=ek[1184], R3=sk_pke[1152].
+        .ENABL  LSB
+MLKEPK::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #16.,SP
+        MOV     R0,R5
+        MOV     R1,0.(SP)
+        MOV     R2,2.(SP)
+        MOV     R3,4.(SP)
+
+        ; G(d || k) -> rho || sigma, with k=3.
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #64.,R1
+        JSR     PC,SHA3IN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     0.(SP),R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     #3.,MKTMPB(R5)
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKTMPB,R1
+        MOV     #1.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        JSR     PC,SHA3FI
+
+        MOV     R5,R0
+        ADD     #MKTWTB,R0
+        JSR     PC,MLKTJI
+
+        ; Sample and NTT s[0..2] from SHAKE256(sigma || nonce).
+        CLR     6.(SP)
+        MOV     #3.,8.(SP)
+        MOV     R5,R4
+        ADD     #MKW0B,R4
+10$:
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKMSGB,R1
+        MOV     6.(SP),R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLKPRF
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R4,R1
+        JSR     PC,MLPCBD
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKNTT
+        MOV     R4,R0
+        JSR     PC,MLKRDU
+        MOV     R4,R0
+        JSR     PC,MLKFRZ
+        ADD     #512.,R4
+        INC     6.(SP)
+        DEC     8.(SP)
+        BNE     10$
+
+        ; Sample and NTT e[0..2] using nonce values 3..5.
+        MOV     #3.,8.(SP)
+        MOV     R5,R4
+        ADD     #MKW1B,R4
+20$:
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKMSGB,R1
+        MOV     6.(SP),R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLKPRF
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R4,R1
+        JSR     PC,MLPCBD
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKNTT
+        MOV     R4,R0
+        JSR     PC,MLKRDU
+        ADD     #512.,R4
+        INC     6.(SP)
+        DEC     8.(SP)
+        BNE     20$
+
+        ; Serialize the secret NTT vector as three 12-bit polynomials.
+        MOV     4.(SP),R4
+        MOV     R5,R3
+        ADD     #MKW0B,R3
+        MOV     #3.,8.(SP)
+30$:
+        MOV     R3,R0
+        MOV     R4,R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        ADD     #512.,R3
+        ADD     #384.,R4
+        DEC     8.(SP)
+        BNE     30$
+
+        ; Prepare row-zero error pointer and the public-key output cursor.
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,6.(SP)
+        MOV     2.(SP),R4
+        CLR     10.(SP)
+        MOV     #3.,8.(SP)
+40$:
+        ; Clear the NTT-domain row accumulator.
+        MOV     R5,R3
+        ADD     #MKW2B,R3
+        MOV     #256.,R2
+45$:
+        CLR     (R3)+
+        SOB     R2,45$
+
+        ; Accumulate A[row][col] * s[col].  A scratch doubles as product.
+        CLR     12.(SP)
+        MOV     R5,R0
+        ADD     #MKW0B,R0
+        MOV     R0,14.(SP)
+        MOV     #3.,0.(SP)
+50$:
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        MOV     12.(SP),R2
+        MOV     10.(SP),R3
+        MOV     R5,R4
+        ADD     #MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R0,R1
+        MOV     14.(SP),R2
+        MOV     R5,R3
+        ADD     #MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKASCB,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        ADD     #512.,14.(SP)
+        INC     12.(SP)
+        DEC     0.(SP)
+        BNE     50$
+
+        ; Convert from Montgomery form, add e[row], reduce, and encode.
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKTOM
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R0,R1
+        MOV     6.(SP),R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKRDU
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKFRZ
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     2.(SP),R1
+        MOV     #12.,R2
+        JSR     PC,MLPENC
+        ADD     #384.,2.(SP)
+        ADD     #512.,6.(SP)
+        INC     10.(SP)
+        DEC     8.(SP)
+        BNE     40$
+
+        ; Append rho after the encoded public vector.
+        MOV     R5,R0
+        ADD     #MKKBRB,R0
+        MOV     2.(SP),R4
+        MOV     #32.,R2
+60$:
+        MOVB    (R0)+,R1
+        MOVB    R1,(R4)+
+        SOB     R2,60$
+        CLR     R0
+        ADD     #16.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKKG: ML-KEM key generation from d || z.
+; R0=context, R1=seed[64], R2=ek[1184], R3=dk[2400].
+        .ENABL  LSB
+MLKKG::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #8.,SP
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,6.(SP)
+        MOV     R0,R5
+        MOV     R5,R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R2
+        MOV     6.(SP),R3
+        JSR     PC,MLKEPK
+
+        ; dk = sk_pke || ek || H(ek) || z.
+        MOV     4.(SP),R0
+        MOV     6.(SP),R1
+        ADD     #1152.,R1
+        MOV     #1184.,R2
+10$:
+        MOVB    (R0)+,R3
+        MOVB    R3,(R1)+
+        SOB     R2,10$
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #32.,R1
+        JSR     PC,SHA3IN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     4.(SP),R1
+        MOV     #1184.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     6.(SP),R1
+        ADD     #2336.,R1
+        JSR     PC,SHA3FI
+        MOV     2.(SP),R0
+        ADD     #32.,R0
+        MOV     6.(SP),R1
+        ADD     #2368.,R1
+        MOV     #32.,R2
+20$:
+        MOVB    (R0)+,R3
+        MOVB    R3,(R1)+
+        SOB     R2,20$
+        CLR     R0
+        ADD     #8.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKEEC: deterministic K-PKE encryption.
+; R0=MLKCSZ context, R1=ek[1184], R2=msg[32], R3=coins[32], R4=ct[1088].
+        .ENABL  LSB
+MLKEEC::
+        PUSH    <R1,R2,R3,R4,R5>
+        CLR     R5
+        JSR     PC,MLKEC0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .ENABL  LSB
+MLKXVC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #4.,SP
+        MOV     R0,0.(SP)
+        MOV     R0,R5
+        MOV     R4,MKXCTB(R5)
+        CLR     MKXDFB(R5)
+        MOV     #1.,R5
+        JSR     PC,MLKEC0
+        MOV     0.(SP),R5
+        MOV     MKXDFB(R5),R0
+        ADD     #4.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .ENABL  LSB
+MLKEC0::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #26.,SP
+        MOV     R5,24.(SP)
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,6.(SP)
+        MOV     R4,8.(SP)
+        MOV     R0,R5
+
+        ; Sample r[0..2] from PRF(coins, nonce), then NTT each polynomial.
+        CLR     18.(SP)
+        MOV     #3.,22.(SP)
+        MOV     R5,R0
+        ADD     #MKW0B,R0
+        MOV     R0,14.(SP)
+10$:
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     6.(SP),R1
+        MOV     18.(SP),R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLKPRF
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     14.(SP),R1
+        JSR     PC,MLPCBD
+        MOV     14.(SP),R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKNTT
+        MOV     14.(SP),R0
+        JSR     PC,MLKRDU
+        MOV     14.(SP),R0
+        JSR     PC,MLKFRZ
+        ADD     #512.,14.(SP)
+        INC     18.(SP)
+        DEC     22.(SP)
+        BNE     10$
+
+        ; Sample e1[0..2] in normal domain for addition after inverse NTT.
+        CLR     18.(SP)
+        MOV     #3.,22.(SP)
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,16.(SP)
+20$:
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     6.(SP),R1
+        MOV     18.(SP),R2
+        ADD     #3.,R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLKPRF
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     16.(SP),R1
+        JSR     PC,MLPCBD
+        ADD     #512.,16.(SP)
+        INC     18.(SP)
+        DEC     22.(SP)
+        BNE     20$
+
+        ; u = inverse(A^T * r) + e1, compressed to ten bits.
+        CLR     10.(SP)
+        MOV     #3.,22.(SP)
+30$:
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     #256.,R1
+        MOV     #0.,R2
+35$:
+        CLR     (R0)+
+        SOB     R1,35$
+        CLR     12.(SP)
+        MOV     #3.,20.(SP)
+40$:
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     2.(SP),R1
+        ADD     #1152.,R1
+        MOV     10.(SP),R2
+        MOV     12.(SP),R3
+        MOV     0.(SP),R4
+        ADD     #MKKCXB,R4
+        JSR     PC,MLPSAM
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKASCB,R1
+        MOV     R5,R2
+        ADD     #MKW0B,R2
+        MOV     12.(SP),R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        MOV     R5,R3
+        ADD     #MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKASCB,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        INC     12.(SP)
+        DEC     20.(SP)
+        BNE     40$
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKINT
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKW1B,R2
+        MOV     10.(SP),R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKRDU
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKFRZ
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     8.(SP),R1
+        TST     24.(SP)
+        BEQ     55$
+        MOV     R5,R1
+        ADD     #MKW1B,R1
+55$:
+        MOV     10.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        MOV     R2,R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        ADD     R2,R1
+        MOV     R1,14.(SP)
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        MOV     #10.,R2
+        JSR     PC,MLPCMP
+        TST     24.(SP)
+        BEQ     56$
+        MOV     14.(SP),R0
+        MOV     MKXCTB(R5),R1
+        MOV     10.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        MOV     R2,R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        ADD     R2,R1
+        MOV     #320.,R2
+        MOV     R5,R3
+        JSR     PC,MLKXBY
+56$:
+        INC     10.(SP)
+        DEC     22.(SP)
+        BEQ     70$
+        JMP     30$
+70$:
+        ; v = inverse(t * r) + e2 + Decompress_1(msg), compressed to four bits.
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     #256.,R1
+        CLR     R2
+50$:
+        CLR     (R0)+
+        SOB     R1,50$
+        CLR     12.(SP)
+        MOV     #3.,20.(SP)
+60$:
+        MOV     2.(SP),R0
+        MOV     12.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        MOV     R2,R3
+        ASL     R3
+        ADD     R3,R2
+        ADD     R2,R0
+        MOV     R5,R1
+        ADD     #MKW2B,R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKW2B,R1
+        MOV     R5,R2
+        ADD     #MKW0B,R2
+        MOV     12.(SP),R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        MOV     R5,R3
+        ADD     #MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKASCB,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        INC     12.(SP)
+        DEC     20.(SP)
+        BNE     60$
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKINT
+
+        ; Generate e2 with nonce 6 and add the decompressed message.
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     6.(SP),R1
+        MOV     #6.,R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLKPRF
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKW2B,R1
+        JSR     PC,MLPCBD
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKW2B,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     4.(SP),R0
+        MOV     R5,R1
+        ADD     #MKW2B,R1
+        MOV     #1.,R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLPDCP
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKW2B,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        JSR     PC,MLKRDU
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        JSR     PC,MLKFRZ
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     8.(SP),R1
+        ADD     #960.,R1
+        TST     24.(SP)
+        BEQ     57$
+        MOV     R5,R1
+        ADD     #MKW1B,R1
+57$:
+        MOV     R1,14.(SP)
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        MOV     #4.,R2
+        JSR     PC,MLPCMP
+        TST     24.(SP)
+        BEQ     58$
+        MOV     14.(SP),R0
+        MOV     MKXCTB(R5),R1
+        ADD     #960.,R1
+        MOV     #128.,R2
+        MOV     R5,R3
+        JSR     PC,MLKXBY
+58$:
+        CLR     R0
+        ADD     #26.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKXBY: OR a fixed-length byte difference into the caller context.
+; R0=generated bytes, R1=expected bytes, R2=count, R3=context.
+        .ENABL  LSB
+MLKXBY:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R4
+        MOV     R1,R5
+10$:
+        CLR     R0
+        BISB    (R4)+,R0
+        CLR     R1
+        BISB    (R5)+,R1
+        XOR     R1,R0
+        BISB    R0,MKXDFB(R3)
+        SOB     R2,10$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKDC: ML-KEM implicit-rejection decapsulation.
+; R0=context, R1=dk[2400], R2=ct[1088], R3=ss[32].
+        .ENABL  LSB
+MLKDC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #12.,SP
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,6.(SP)
+        MOV     R0,R5
+
+        ; m' = K-PKE.Decrypt(sk_pke, ct).
+        MOV     R5,R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R2
+        MOV     R5,R3
+        ADD     #MKMSGB,R3
+        JSR     PC,MLKEDC
+
+        ; G(m' || H(ek)) = K_bar || r'.
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #64.,R1
+        JSR     PC,SHA3IN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKMSGB,R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     2.(SP),R1
+        ADD     #2336.,R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKASCB,R1
+        JSR     PC,SHA3FI
+
+        ; Save K_bar while MLKEC0 reconstructs and checks ct'.
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        MOV     #32.,R2
+10$:
+        MOVB    (R0)+,R4
+        MOVB    R4,(R1)+
+        SOB     R2,10$
+        ; Stage r' in ss output; MLKEC0 reuses all polynomial scratch.
+        MOV     R5,R0
+        ADD     #MKASCB+32.,R0
+        MOV     6.(SP),R1
+        MOV     #32.,R2
+15$:
+        MOVB    (R0)+,R4
+        MOVB    R4,(R1)+
+        SOB     R2,15$
+        MOV     R5,R0
+        MOV     2.(SP),R1
+        ADD     #1152.,R1
+        MOV     R5,R2
+        ADD     #MKMSGB,R2
+        MOV     6.(SP),R3
+        MOV     4.(SP),R4
+        JSR     PC,MLKXVC
+
+        ; Compute fallback SHAKE256(z || ct) regardless of compare result.
+        MOV     R0,8.(SP)
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #136.,R1
+        JSR     PC,SHKINI
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     2.(SP),R1
+        ADD     #2368.,R1
+        MOV     #32.,R2
+        JSR     PC,SHKABS
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     4.(SP),R1
+        MOV     #1088.,R2
+        JSR     PC,SHKABS
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        JSR     PC,SHKFIN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKMSGB,R1
+        MOV     #32.,R2
+        JSR     PC,SHKSQZ
+
+        ; Turn diff==0 into FFFF, diff!=0 into 0000 without a branch.
+        MOV     8.(SP),R0
+        MOV     R0,R1
+        NEG     R1
+        BIS     R0,R1
+        ASR     R1
+        COM     R1
+        MOV     R1,10.(SP)
+        COM     R1
+        MOV     R1,8.(SP)
+
+        ; Select K_bar or fallback with fixed work and no data branch.
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        MOV     R5,R2
+        ADD     #MKMSGB,R2
+        MOV     6.(SP),R4
+        MOV     #32.,R3
+20$:
+        MOVB    (R1)+,R0
+        BICB    8.(SP),R0
+        MOVB    (R2)+,R5
+        BICB    10.(SP),R5
+        BISB    R5,R0
+        MOVB    R0,(R4)+
+        SOB     R3,20$
+        CLR     R0
+        ADD     #12.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKEC: ML-KEM encapsulation from the message randomness m.
+; R0=context, R1=ek[1184], R2=m[32], R3=ct[1088], R4=ss[32].
+        .ENABL  LSB
+MLKEC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #10.,SP
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,6.(SP)
+        MOV     R4,8.(SP)
+        MOV     R0,R5
+
+        ; h = H(ek), then G(m || h) = K_bar || r.
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #32.,R1
+        JSR     PC,SHA3IN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     2.(SP),R1
+        MOV     #1184.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        JSR     PC,SHA3FI
+
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     #64.,R1
+        JSR     PC,SHA3IN
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     4.(SP),R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKKBRB,R1
+        MOV     #32.,R2
+        JSR     PC,SHA3UP
+        MOV     R5,R0
+        ADD     #MKKCXB,R0
+        MOV     R5,R1
+        ADD     #MKMSGB,R1
+        JSR     PC,SHA3FI
+
+        MOV     R5,R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R2
+        MOV     R5,R3
+        ADD     #MKMSGB+32.,R3
+        MOV     6.(SP),R4
+        JSR     PC,MLKEEC
+        MOV     R5,R0
+        ADD     #MKMSGB,R0
+        MOV     8.(SP),R1
+        MOV     #32.,R2
+30$:
+        MOVB    (R0)+,R3
+        MOVB    R3,(R1)+
+        SOB     R2,30$
+        CLR     R0
+        ADD     #10.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKEDC: K-PKE decryption.
+; R0=MLKCSZ context, R1=sk_pke[1152], R2=ct[1088], R3=msg[32].
+        .ENABL  LSB
+MLKEDC::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #16.,SP
+        MOV     R0,0.(SP)
+        MOV     R1,2.(SP)
+        MOV     R2,4.(SP)
+        MOV     R3,6.(SP)
+        MOV     R1,10.(SP)
+        MOV     R0,R5
+
+        ; Decode the stored NTT secret vector.
+        CLR     8.(SP)
+        MOV     #3.,12.(SP)
+        MOV     R5,R0
+        ADD     #MKW0B,R0
+        MOV     R0,14.(SP)
+10$:
+        MOV     10.(SP),R0
+        MOV     14.(SP),R1
+        MOV     #12.,R2
+        JSR     PC,MLPDEC
+        ADD     #384.,10.(SP)
+        ADD     #512.,14.(SP)
+        INC     8.(SP)
+        DEC     12.(SP)
+        BNE     10$
+
+        ; Decompress and NTT the three ciphertext u polynomials.
+        CLR     8.(SP)
+        MOV     #3.,12.(SP)
+20$:
+        MOV     4.(SP),R0
+        MOV     8.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        MOV     R2,R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        ADD     R2,R0
+        MOV     R5,R1
+        ADD     #MKW1B,R1
+        MOV     8.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R1
+        MOV     #10.,R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLPDCP
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     8.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKNTT
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     8.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R0
+        JSR     PC,MLKRDU
+        INC     8.(SP)
+        DEC     12.(SP)
+        BNE     20$
+
+        ; Compute s dot NTT(u), then inverse transform.
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     #256.,R1
+25$:
+        CLR     (R0)+
+        SOB     R1,25$
+        CLR     8.(SP)
+        MOV     #3.,12.(SP)
+30$:
+        MOV     R5,R0
+        ADD     #MKASCB,R0
+        MOV     R5,R1
+        ADD     #MKW0B,R1
+        MOV     8.(SP),R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ADD     R2,R1
+        MOV     R5,R2
+        ADD     #MKW1B,R2
+        MOV     8.(SP),R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ASL     R3
+        ADD     R3,R2
+        MOV     R5,R3
+        ADD     #MKTWTB,R3
+        JSR     PC,MLKMUL
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKASCB,R2
+        MOV     #256.,R3
+        JSR     PC,MLPADD
+        INC     8.(SP)
+        DEC     12.(SP)
+        BNE     30$
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        MOV     R5,R1
+        ADD     #MKTWTB,R1
+        JSR     PC,MLKINT
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKRDU
+        MOV     R5,R0
+        ADD     #MKW2B,R0
+        JSR     PC,MLKFRZ
+
+        ; Decompress v, subtract the product, and encode one message bit.
+        MOV     4.(SP),R0
+        ADD     #960.,R0
+        MOV     R5,R1
+        ADD     #MKW1B,R1
+        MOV     #4.,R2
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        JSR     PC,MLPDCP
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     R0,R1
+        MOV     R5,R2
+        ADD     #MKW2B,R2
+        MOV     #256.,R3
+        JSR     PC,MLPSUB
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        JSR     PC,MLKRDU
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        JSR     PC,MLKFRZ
+        MOV     R5,R0
+        ADD     #MKW1B,R0
+        MOV     6.(SP),R1
+        MOV     R5,R3
+        ADD     #MKASCB,R3
+        MOV     #1.,R2
+        JSR     PC,MLPCMP
+        CLR     R0
+        ADD     #16.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKPRF: SHAKE256(seed || nonce) -> 128 bytes.
+; R0=Keccak context, R1=32-byte seed, R2=nonce, R3=output buffer.
+        .ENABL  LSB
+MLKPRF::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #2.,SP
+        MOV     R0,R5
+        MOV     R1,R4
+        MOVB    R2,0.(SP)
+        MOV     R5,R0
+        MOV     #136.,R1
+        JSR     PC,SHKINI
+        MOV     R5,R0
+        MOV     R4,R1
+        MOV     #32.,R2
+        JSR     PC,SHKABS
+        MOV     R5,R0
+        MOV     SP,R1
+        MOV     #1.,R2
+        JSR     PC,SHKABS
+        MOV     R5,R0
+        JSR     PC,SHKFIN
+        MOV     R5,R0
+        MOV     R3,R1
+        MOV     #128.,R2
+        JSR     PC,SHKSQZ
+        CLR     R0
+        ADD     #2.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKRDU: Barrett-reduce one polynomial in place.
+; R0=256-word polynomial.
+        .ENABL  LSB
+MLKRDU::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     #256.,R3
+70$:
+        MOV     (R5),R0
+        JSR     PC,MLKBAR
+        MOV     R0,(R5)+
+        SOB     R3,70$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKFRZ: canonicalize one centered polynomial into 0..q-1.
+; R0=256-word polynomial.
+        .ENABL  LSB
+MLKFRZ::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     #256.,R3
+70$:
+        MOV     (R5),R0
+        SXT     R1
+        BIC     #^O171376,R1
+        ADD     R1,R0
+        MOV     R0,(R5)+
+        SOB     R3,70$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; MLKTOM: convert one polynomial to normal domain in place.
+; R0=256-word polynomial.
+        .ENABL  LSB
+MLKTOM::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     #256.,R3
+80$:
+        MOV     (R5),R0
+        MUL     #1353.,R0
+        JSR     PC,MLKRED
+        MOV     R0,(R5)+
+        SOB     R3,80$
+        CLR     R0
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END

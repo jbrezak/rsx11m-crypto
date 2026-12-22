@@ -1,0 +1,779 @@
+;======================================================================
+;  FLDMATH.MAC FLDMATH
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  GF(2^255-19) field arithmetic for Curve25519/Ed25519:
+;  add, sub, mul, sqr, inv plus 256-bit integer helpers.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   FLDMATH
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  FLDMATH Reusable Field Math
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+; FLDMUL workspace layout (byte offsets into caller-supplied buffer).
+FMXPRO  = 0.                        ; start of product array
+FMXWRD  = 34.                       ; 32 result words + 2 carry-overflow headroom
+FMXHI   = FMXWRD-16.               ; 18 high words subject to folding (words 16..33)
+FMXBYT  = FMXWRD*2.                ; total bytes = 68
+FMXEND  = FMXPRO+FMXBYT            ; byte offset past end of workspace
+FMXCSZ  = FMXEND                    ; workspace size in bytes (= FLDWSZ)
+
+;----------------------------------------------------------------------
+; B32CPY - copy 32 bytes
+;
+; Inputs:
+;   R1 = source pointer (advanced past end on return)
+;   R2 = destination pointer (advanced past end on return)
+;
+; Output:
+;   R0 destroyed
+;----------------------------------------------------------------------
+B32CPY::
+        .ENABL  LSB
+        MOV     #32.,R0
+10$:    MOVB    (R1)+,(R2)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; B32ZER - zero 32 bytes
+;
+; Inputs:
+;   R1 = destination pointer (advanced past end on return)
+;
+; Output:
+;   R0 destroyed
+;----------------------------------------------------------------------
+B32ZER::
+        .ENABL  LSB
+        MOV     #32.,R0
+10$:    CLRB    (R1)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; B32CMP - compare 32 bytes
+;
+; Inputs:
+;   R1 = pointer to A (advanced past end on return)
+;   R2 = pointer to B (advanced past end on return)
+;
+; Output:
+;   R0 = 0 equal, 1 different
+;----------------------------------------------------------------------
+B32CMP::
+        .ENABL  LSB
+        MOV     #32.,R0
+10$:    CMPB    (R1)+,(R2)+
+        BNE     20$
+        SOB     R0,10$
+        CLR     R0
+        RETURN
+20$:    MOV     #1.,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; CSWAP - constant-time conditional swap on 16-word field elements
+;
+; Inputs:
+;   R1 = pointer to A (advanced past end on return)
+;   R2 = pointer to B (advanced past end on return)
+;   R3 = swap flag (0=no swap, 1=swap); consumed -- not preserved on return
+;
+; Output:
+;   R0, R4, R5 preserved; R1, R2, R3 consumed
+;----------------------------------------------------------------------
+CSWAP::
+        .ENABL  LSB
+        PUSH    <R0,R4,R5>
+        NEG     R3
+        COM     R3
+        MOV     #16.,R5
+10$:    MOV     (R1),R0
+        MOV     (R2),R4
+        XOR     R4,R0
+        BIC     R3,R0
+        XOR     R0,(R1)+
+        XOR     R0,(R2)+
+        SOB     R5,10$
+        POP     <R5,R4,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; EXTRBT - extract bit N from a 32-byte little-endian scalar
+;
+; Inputs:
+;   R1 = pointer to scalar (not modified)
+;   R2 = bit index (0..255)
+;
+; Output:
+;   R0 = 0 or 1
+;----------------------------------------------------------------------
+EXTRBT::
+        .ENABL  LSB
+        PUSH    <R3,R4,R5>
+        MOV     R2,R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASL     R3
+        MOV     R1,R4
+        ADD     R3,R4
+        MOV     (R4),R0
+        MOV     R2,R5
+        BIC     #^C17,R5
+10$:    TST     R5
+        BEQ     20$
+        CLC
+        ROR     R0
+        DEC     R5
+        BR      10$
+20$:
+        BIC     #^C1,R0
+        POP     <R5,R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; UMUL - unsigned 16x16 -> 32-bit multiply
+;
+; Inputs:
+;   R0 = multiplicand (a)
+;   R1 = multiplier (b)
+;
+; Output:
+;   R0 = high 16 bits of product
+;   R1 = low 16 bits of product
+;----------------------------------------------------------------------
+UMUL::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MUL     R1,R0
+        TST     2(SP)
+        BPL     10$
+        ADD     (SP),R0
+10$:    TST     (SP)
+        BPL     20$
+        ADD     2(SP),R0
+20$:    ADD     #4,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; MPZER - zero a 16-word (256-bit) field element
+;
+; Inputs:
+;   R1 = destination pointer (advanced past end on return)
+;
+; Output:
+;   R0 destroyed
+;----------------------------------------------------------------------
+MPZER::
+        .ENABL  LSB
+        MOV     #16.,R0
+10$:    CLR     (R1)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; MPCPY - copy a 16-word (256-bit) field element
+;
+; Inputs:
+;   R1 = source pointer (advanced past end on return)
+;   R2 = destination pointer (advanced past end on return)
+;
+; Output:
+;   R0 destroyed
+;
+; Note: falls back to byte copy if either pointer is odd (unaligned).
+;----------------------------------------------------------------------
+MPCPY::
+        .ENABL  LSB
+        BIT     #1.,R1
+        BNE     20$
+        BIT     #1.,R2
+        BNE     20$
+        MOV     #16.,R0
+10$:    MOV     (R1)+,(R2)+
+        SOB     R0,10$
+        RETURN
+20$:    MOV     #32.,R0
+30$:    MOVB    (R1)+,(R2)+
+        SOB     R0,30$
+        RETURN
+
+;----------------------------------------------------------------------
+; MPADD - add two 256-bit values
+;
+; Inputs:
+;   R1 = pointer to a (advanced past end on return)
+;   R2 = pointer to b (advanced past end on return)
+;   R3 = destination pointer (advanced past end on return)
+;
+; Output:
+;   (R3) = a + b (mod 2^256)
+;   C set if result overflowed 256 bits
+;   R0, R4, R5 preserved
+;----------------------------------------------------------------------
+MPADD::
+        .ENABL  LSB
+        PUSH    <R0,R4,R5>
+        CLR     R4                        ; carry staging (also clears C)
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R0
+        ADC     R0
+        ROL     R4
+        ADD     (R2)+,R0
+        ADC     R4
+        MOV     R0,(R3)+
+        ROR     R4                        ; carry-out for next limb in C
+        SOB     R5,10$
+        POP     <R5,R4,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; MPSUB - subtract two 256-bit values
+;
+; Inputs:
+;   R1 = pointer to a (advanced past end on return)
+;   R2 = pointer to b (advanced past end on return)
+;   R3 = destination pointer (advanced past end on return)
+;
+; Output:
+;   (R3) = a - b (mod 2^256)
+;   C set if result borrowed (a < b)
+;   R0, R4, R5 preserved
+;----------------------------------------------------------------------
+MPSUB::
+        .ENABL  LSB
+        PUSH    <R0,R4,R5>
+        CLR     R4                        ; borrow staging (also clears C)
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R0
+        SBC     R0
+        ROL     R4
+        SUB     (R2)+,R0
+        ADC     R4
+        MOV     R0,(R3)+
+        ROR     R4                        ; borrow-out for next limb in C
+        SOB     R5,10$
+        POP     <R5,R4,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; MPCMP - compare two 256-bit values (unsigned, most-significant word first)
+;
+; Inputs:
+;   R1 = pointer to a
+;   R2 = pointer to b
+;
+; Output:
+;   R0 = -1 if a < b, 0 if a = b, +1 if a > b
+;   R1, R2 consumed
+;----------------------------------------------------------------------
+MPCMP::
+        .ENABL  LSB
+        PUSH    <R3,R4>
+        MOV     #16.,R4
+        ADD     #30.,R1
+        ADD     #30.,R2
+10$:    MOV     (R1),R3
+        CMP     R3,(R2)
+        BHI     20$
+        BLO     30$
+        SUB     #2.,R1
+        SUB     #2.,R2
+        SOB     R4,10$
+        CLR     R0
+        POP     <R4,R3>
+        RETURN
+20$:    MOV     #1.,R0
+        POP     <R4,R3>
+        RETURN
+30$:    MOV     #-1.,R0
+        POP     <R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; FLDADD - field addition modulo p = 2^255-19
+;
+; Inputs:
+;   R1 = pointer to a
+;   R2 = pointer to b
+;   R3 = destination pointer
+;
+; Output:
+;   (R3) = (a + b) mod p, canonical form [0, p-1]
+;   R5 preserved; R1, R2, R3 consumed
+;----------------------------------------------------------------------
+FLDADD::
+        .ENABL  LSB
+        PUSH    <R5>
+        MOV     R3,R5
+        SUB     #32.,SP
+        MOV     #177755,(SP)
+        MOV     #177777,2.(SP)
+        MOV     #177777,4.(SP)
+        MOV     #177777,6.(SP)
+        MOV     #177777,8.(SP)
+        MOV     #177777,10.(SP)
+        MOV     #177777,12.(SP)
+        MOV     #177777,14.(SP)
+        MOV     #177777,16.(SP)
+        MOV     #177777,18.(SP)
+        MOV     #177777,20.(SP)
+        MOV     #177777,22.(SP)
+        MOV     #177777,24.(SP)
+        MOV     #177777,26.(SP)
+        MOV     #177777,28.(SP)
+        MOV     #077777,30.(SP)
+        JSR     PC,MPADD
+        BCC     30$
+10$:    ADD     #38.,(R5)                 ; fold 2^256 carry: 2^256 == 38 mod p
+        BCC     30$
+        MOV     R5,R1
+        ADD     #2.,R1
+        MOV     #15.,R0
+20$:    ADC     (R1)+
+        BCC     30$
+        SOB     R0,20$
+        BR      10$                       ; carry rippled through all 16 words; fold again
+30$:    MOV     R5,R1
+        MOV     SP,R2
+        JSR     PC,MPCMP
+        CMP     R0,#0.
+        BLT     90$
+        MOV     R5,R1
+        MOV     SP,R2
+        MOV     R5,R3
+        JSR     PC,MPSUB
+        BR      30$
+90$:    ADD     #32.,SP
+        POP     <R5>
+        RETURN
+
+;----------------------------------------------------------------------
+; FLDSUB - field subtraction modulo p = 2^255-19
+;
+; Inputs:
+;   R1 = pointer to a
+;   R2 = pointer to b
+;   R3 = destination pointer
+;
+; Output:
+;   (R3) = (a - b) mod p, canonical form [0, p-1]
+;   R4, R5 preserved; R1, R2, R3 consumed
+;----------------------------------------------------------------------
+FLDSUB::
+        .ENABL  LSB
+        PUSH    <R4,R5>
+        MOV     R3,-(SP)                 ; preserve destination base
+        SUB     #32.,SP
+        MOV     #177755,(SP)
+        MOV     #177777,2.(SP)
+        MOV     #177777,4.(SP)
+        MOV     #177777,6.(SP)
+        MOV     #177777,8.(SP)
+        MOV     #177777,10.(SP)
+        MOV     #177777,12.(SP)
+        MOV     #177777,14.(SP)
+        MOV     #177777,16.(SP)
+        MOV     #177777,18.(SP)
+        MOV     #177777,20.(SP)
+        MOV     #177777,22.(SP)
+        MOV     #177777,24.(SP)
+        MOV     #177777,26.(SP)
+        MOV     #177777,28.(SP)
+        MOV     #077777,30.(SP)
+        MOV     R1,R4                    ; save a
+        MOV     R2,R5                    ; save b
+
+        ; Avoid carry-flag ambiguity: decide borrow via explicit compare.
+        JSR     PC,MPCMP                 ; compare a vs b
+        CMP     R0,#0.
+        BLT     10$
+
+        ; a >= b: dst = a - b
+        MOV     R4,R1
+        MOV     R5,R2
+        MOV     32.(SP),R3
+        JSR     PC,MPSUB
+        BR      90$
+
+10$:    ; a < b: dst = (a + p) - b
+        MOV     R4,R1
+        MOV     SP,R2
+        MOV     32.(SP),R3
+        JSR     PC,MPADD                 ; dst = a + p
+        MOV     32.(SP),R1
+        MOV     R5,R2
+        MOV     R1,R3
+        JSR     PC,MPSUB
+
+90$:    ADD     #34.,SP
+        POP     <R5,R4>
+        RETURN
+
+;----------------------------------------------------------------------
+; FLDMUL - field multiplication modulo p = 2^255-19
+;
+; Inputs:
+;   R0 = caller-provided workspace pointer (FMXCSZ bytes, reentrant)
+;   R1 = pointer to a
+;   R2 = pointer to b
+;   R3 = destination pointer
+;
+; Output:
+;   (R3) = (a * b) mod p, canonical form [0, p-1]
+;   All registers preserved
+;----------------------------------------------------------------------
+FLDMUL::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #34.,SP                  ; local: workspace end pointer + PRIME (32 bytes)
+        MOV     SP,R5
+        ; Stack frame relative to R5:
+        ;   (R5)     = workspace end pointer (local)
+        ;   2.(R5)   = PRIME inline (p = 2^255-19, 32 bytes)
+        ;   34.(R5)  = saved R5
+        ;   36.(R5)  = saved R4
+        ;   38.(R5)  = saved R3  (dst)
+        ;   40.(R5)  = saved R2  (b)
+        ;   42.(R5)  = saved R1  (a)
+        ;   44.(R5)  = saved R0  (workspace base)
+        MOV     #177755,2.(R5)
+        MOV     #177777,4.(R5)
+        MOV     #177777,6.(R5)
+        MOV     #177777,8.(R5)
+        MOV     #177777,10.(R5)
+        MOV     #177777,12.(R5)
+        MOV     #177777,14.(R5)
+        MOV     #177777,16.(R5)
+        MOV     #177777,18.(R5)
+        MOV     #177777,20.(R5)
+        MOV     #177777,22.(R5)
+        MOV     #177777,24.(R5)
+        MOV     #177777,26.(R5)
+        MOV     #177777,28.(R5)
+        MOV     #177777,30.(R5)
+        MOV     #077777,32.(R5)
+
+        ; Caller-owned field workspace (reentrant).
+        MOV     44.(R5),R4
+        MOV     R4,(R5)
+        ADD     #FMXEND,(R5)
+
+        ; zero product
+        MOV     R4,R0
+        MOV     #FMXWRD,R2
+10$:    CLR     (R0)+
+        SOB     R2,10$
+
+        ; schoolbook multiply
+        MOV     42.(R5),R1
+        MOV     #16.,R2
+12$:    MOV     (R1)+,R0
+        MOV     R2,-(SP)               ; preserve outer-loop counter
+        MOV     R1,-(SP)               ; preserve A-row pointer across UMUL clobber
+        MOV     40.(R5),R2
+        MOV     #16.,R3
+14$:    MOV     R0,-(SP)
+        MOV     (R2)+,R1
+        JSR     PC,UMUL
+        ; R1=lo, R0=hi; accumulate into product at R4.
+        ADD     R1,(R4)
+        ADC     R0
+        BCC     18$
+        MOV     R4,R1
+        ADD     #4.,R1
+        ; propagate carry through workspace until it clears or hits the end
+16$:    INC     (R1)+
+        BNE     18$
+        CMP     (R5),R1                ; stop if past workspace end
+        BCS     18$
+        BR      16$
+18$:    ADD     R0,2.(R4)
+        BCC     22$
+        MOV     R4,R1
+        ADD     #4.,R1
+20$:    INC     (R1)+
+        BNE     22$
+        CMP     (R5),R1                ; stop if past workspace end
+        BCS     22$
+        BR      20$
+22$:    MOV     (SP)+,R0
+        ADD     #2.,R4
+        SOB     R3,14$
+        MOV     (SP)+,R1
+        MOV     (SP)+,R2
+
+        ; next row base = previous + 2
+        SUB     #30.,R4
+        SOB     R2,12$
+        SUB     #32.,R4
+
+        ; fold high words (16..33) using 2^256 == 38 mod p; repeat until stable
+        ; fold-progress flag: push 0, set to 1 if any high word was non-zero
+        ; this pass, pop and branch back (BNE 24$) if work remains
+24$:    CLR     -(SP)                  ; fold-progress flag
+        MOV     #FMXHI,R2
+        MOV     R4,R1
+        ADD     #32.,R1
+26$:    MOV     (R1),R0
+        BEQ     36$
+        MOV     #1.,(SP)
+        CLR     (R1)
+        MOV     R1,-(SP)
+        MOV     R1,R3
+        SUB     #32.,R3
+        MOV     #38.,R1
+        JSR     PC,UMUL
+
+        ADD     R1,(R3)
+        ADC     R0
+        BCC     30$
+        MOV     R3,R1
+        ADD     #4.,R1
+28$:    INC     (R1)+
+        BNE     30$
+        CMP     (R5),R1                ; stop if past workspace end
+        BCS     30$
+        BR      28$
+30$:    ADD     R0,2.(R3)
+        BCC     34$
+        MOV     R3,R0
+        ADD     #4.,R0
+32$:    INC     (R0)+
+        BNE     34$
+        CMP     (R5),R0                ; stop if past workspace end
+        BCS     34$
+        BR      32$
+34$:    MOV     (SP)+,R1
+36$:    ADD     #2.,R1
+        DEC     R2
+        BNE     26$
+        TST     (SP)+
+        BNE     24$
+
+        ; fold bit 255 using 2^255 == 19 mod p
+38$:    BIT     #^X8000,30.(R4)
+        BEQ     44$
+        BIC     #^X8000,30.(R4)
+        ADD     #19.,(R4)
+        CMP     #19.,(R4)
+        BHI     40$
+        BR      38$
+40$:    MOV     #15.,R2
+        MOV     R4,R1
+        ADD     #2.,R1
+42$:    INC     (R1)+
+        BNE     38$
+        SOB     R2,42$
+        INC     32.(R4)
+        BR      38$
+
+        ; bit-255 fold can push new non-zero high words; repeat high-word fold pass
+44$:    CLR     -(SP)                  ; fold-progress flag
+        MOV     #FMXHI,R2
+        MOV     R4,R1
+        ADD     #32.,R1
+46$:    MOV     (R1),R0
+        BEQ     56$
+        MOV     #1.,(SP)
+        CLR     (R1)
+        MOV     R1,-(SP)
+        MOV     R1,R3
+        SUB     #32.,R3
+        MOV     #38.,R1
+        JSR     PC,UMUL
+        ADD     R1,(R3)
+        ADC     R0
+        BCC     50$
+        MOV     R3,R1
+        ADD     #4.,R1
+48$:    INC     (R1)+
+        BNE     50$
+        CMP     (R5),R1                ; stop if past workspace end
+        BCS     50$
+        BR      48$
+50$:    ADD     R0,2.(R3)
+        BCC     54$
+        MOV     R3,R0
+        ADD     #4.,R0
+52$:    INC     (R0)+
+        BNE     54$
+        CMP     (R5),R0                ; stop if past workspace end
+        BCS     54$
+        BR      52$
+54$:    MOV     (SP)+,R1
+56$:    ADD     #2.,R1
+        DEC     R2
+        BNE     46$
+        TST     (SP)+
+        BNE     44$
+
+        ; second bit-255 fold pass (re-fold may have promoted new high words)
+58$:    BIT     #^X8000,30.(R4)
+        BEQ     64$
+        BIC     #^X8000,30.(R4)
+        ADD     #19.,(R4)
+        CMP     #19.,(R4)
+        BHI     60$
+        BR      58$
+60$:    MOV     #15.,R2
+        MOV     R4,R1
+        ADD     #2.,R1
+62$:    INC     (R1)+
+        BNE     58$
+        SOB     R2,62$
+        INC     32.(R4)
+        BR      58$
+
+        ; final canonical reduction (while value >= p)
+64$:    MOV     R4,R1
+        MOV     R5,R2
+        ADD     #2.,R2                   ; R2 = inline PRIME at R5+2
+        JSR     PC,MPCMP
+        CMP     R0,#0.
+        BLT     90$
+        MOV     R4,-(SP)
+        MOV     R4,R1
+        MOV     R5,R2
+        ADD     #2.,R2                   ; R2 = inline PRIME at R5+2
+        MOV     R4,R3
+        JSR     PC,MPSUB
+        MOV     (SP)+,R4
+        BR      64$
+
+        ; copy low 16 words to output
+90$:    MOV     R4,R1
+        MOV     38.(R5),R2
+        JSR     PC,MPCPY
+
+        ADD     #34.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; FLDSQR - field squaring modulo p = 2^255-19
+;
+; Inputs:
+;   R0 = caller-provided workspace pointer (FMXCSZ bytes, reentrant)
+;   R1 = pointer to a
+;   R3 = destination pointer
+;
+; Output:
+;   (R3) = a^2 mod p, canonical form [0, p-1]
+;   All registers preserved
+;----------------------------------------------------------------------
+FLDSQR::
+        .ENABL  LSB
+        MOV     R1,R2
+        JSR     PC,FLDMUL              ; FLDMUL returns here
+        RETURN
+
+;----------------------------------------------------------------------
+; FLDINV - field inverse by square-and-multiply (Fermat: a^(p-2) mod p)
+;
+; Inputs:
+;   R0 = caller-provided workspace pointer (FMXCSZ bytes, reentrant)
+;   R1 = pointer to input a
+;   R3 = destination pointer
+;
+; Output:
+;   (R3) = a^(p-2) mod p = a^-1 mod p
+;   All registers preserved
+;----------------------------------------------------------------------
+FLDINV::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+
+        ; t0=result at SP, t1=base at SP+32
+        SUB     #64.,SP
+        ; Stack frame after SUB #64.:
+        ;   SP+ 0..31  t0 (result accumulator, initialised to 1)
+        ;   SP+32..63  t1 (base, initialised to input)
+        ;   SP+64      saved R5
+        ;   SP+66      saved R4
+        ;   SP+68      saved R3  (dst)
+        ;   SP+70      saved R2
+        ;   SP+72      saved R1  (input pointer)
+        ;   SP+74      saved R0  (workspace pointer)
+
+        ; t0 = 1
+        MOV     SP,R1
+        JSR     PC,MPZER
+        MOV     #1.,(SP)
+
+        ; t1 = input
+        MOV     72.(SP),R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        JSR     PC,MPCPY
+
+        ; exponent = p-2 = 2^255-21; all bits 0..254 set except bits 2 and 4
+        CLR     R5
+10$:    CMP     R5,#2.
+        BEQ     20$
+        CMP     R5,#4.
+        BEQ     20$
+        MOV     SP,R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        MOV     SP,R3
+        MOV     74.(SP),R0
+        JSR     PC,FLDMUL
+
+20$:    MOV     SP,R1
+        ADD     #32.,R1
+        MOV     SP,R3
+        ADD     #32.,R3
+        MOV     74.(SP),R0
+        JSR     PC,FLDSQR
+
+        INC     R5
+        CMP     R5,#255.
+        BLO     10$
+
+        ; copy result out
+        MOV     SP,R1
+        MOV     68.(SP),R2
+        JSR     PC,MPCPY
+
+        ADD     #64.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .END

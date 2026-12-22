@@ -1,0 +1,127 @@
+;======================================================================
+;  TSTRNGF.MAC TSTRNF
+;  RNGET fail-closed tests.  Exit status reports what RN0: did:
+;    EX$SUC  entropy read and every check passed
+;    EX$ERR  read refused, and refused cleanly
+;    EX$SEV  a check failed
+;  TSTRNGF.CMD runs this normally and with RN0: redirected to NL:, where
+;  the directive is accepted but the read completes with an error.
+;======================================================================
+
+        .TITLE  TSTRNF - RNGET fail-closed tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXST$S
+
+LUN     =4
+EFN     =3
+C20IDX  =48.                    ; RNG context "initialized" byte
+FILL    =252                    ; output sentinel
+MARK    =123456                 ; R5 sentinel
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CTX:    .BLKB   RNGCSZ
+OUT:    .BLKB   32.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        ; --- LUN 0 must fail: there is no fallback source ---
+        CALL    SETUP
+        CLR     R3
+        CALL    GET
+        BCC     80$
+        TST     R3
+        BNE     80$
+        CALL    CHKNON
+        BCS     80$
+        .MSG    <"TSTRNGF: LUN 0 refused: PASS">
+
+        ; --- RN0: ---
+        CALL    SETUP
+        MOV     #LUN,R3
+        CALL    GET
+        BCS     50$
+        CMP     R3,#LUN
+        BNE     80$
+        CALL    CHKNON                  ; output must have changed
+        BCC     80$
+        CALL    GET                     ; an initialized context still works
+        BCS     80$
+        .MSG    <"TSTRNGF: RN0: read: PASS">
+        EXST$S  #EX$SUC
+50$:    CMP     R3,#LUN
+        BNE     80$
+        CALL    CHKNON
+        BCS     80$
+        .MSG    <"TSTRNGF: RN0: refused, nothing written: PASS">
+        EXST$S  #EX$ERR
+80$:    .MSG    <"TSTRNGF: FAIL">
+        EXST$S  #EX$SEV
+
+;----------------------------------------------------------------------
+; SETUP - zero the context and fill the output with the sentinel
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SETUP:
+        MOV     #CTX,R0
+        MOV     #RNGCSZ,R1
+10$:    CLRB    (R0)+
+        SOB     R1,10$
+        MOV     #OUT,R0
+        MOV     #32.,R1
+20$:    MOVB    #FILL,(R0)+
+        SOB     R1,20$
+        RETURN
+
+;----------------------------------------------------------------------
+; GET - RNGET 32 bytes with the LUN in R3.  C from RNGET; C is also set
+; if R4 or R5 is not preserved.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+GET:
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     #32.,R2
+        MOV     #EFN,R4
+        MOV     #MARK,R5
+        CALL    RNGET
+        BCS     20$
+        CMP     R4,#EFN
+        BNE     30$
+        CMP     R5,#MARK
+        BNE     30$
+        CLC
+        RETURN
+20$:    CMP     R4,#EFN
+        BNE     30$
+        CMP     R5,#MARK
+        BNE     30$
+        SEC
+        RETURN
+30$:    .MSG    <"TSTRNGF: FAIL registers">
+        EXST$S  #EX$SEV
+
+;----------------------------------------------------------------------
+; CHKNON - C clear if nothing was produced: output still the sentinel
+; and the context not marked initialized.  C set otherwise.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHKNON:
+        TSTB    CTX+C20IDX
+        BNE     80$
+        MOV     #OUT,R0
+        MOV     #32.,R1
+10$:    CMPB    #FILL,(R0)+
+        BNE     80$
+        SOB     R1,10$
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+
+        .END    START

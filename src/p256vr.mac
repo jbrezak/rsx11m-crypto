@@ -1,0 +1,331 @@
+;======================================================================
+;  P256VR.MAC P256VR
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  P-256 ECDSA verification over a caller-supplied SHA-256 digest.  Input
+;  signature is raw fixed-width r || s.
+;
+;  All state is caller-owned.  No data psect or static data tables are
+;  used.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   P256VR
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  P256VR - P-256 ECDSA verify
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN
+
+        .PSECT  CODE,I,RO
+
+VRSSW   = 0.                    ; P25SSZ scalar multiply / point workspace
+VRSCW   = 1528.                 ; 64-byte scalar arithmetic workspace
+VRP0    = 1592.                 ; affine point temporaries
+VRP1    = 1656.
+VRJ0    = 1720.                 ; Jacobian point temporaries
+VRJ1    = 1816.
+VRJ2    = 1912.
+VRE     = 2008.                 ; message representative e
+VRX     = 2040.                 ; reduced x
+VRT0    = 2072.                 ; scalar temporaries
+VRT1    = 2104.
+VRT2    = 2136.
+VREND   = 2168.
+
+        .IF GT, <VREND-P25VSZ>
+        .ERROR ; P-256 verify context size mismatch
+        .ENDC
+
+;----------------------------------------------------------------------
+; VRONE -- set scalar/field element to one
+;
+; Input:
+;   R1 = destination
+;----------------------------------------------------------------------
+VRONE:
+        .ENABL  LSB
+        JSR     PC,MPZER
+        MOV     #1.,-32.(R1)
+        RETURN
+
+;----------------------------------------------------------------------
+; VRCPB -- copy bytes
+;
+; Inputs:
+;   R1 = source
+;   R2 = destination
+;   R3 = byte count
+;----------------------------------------------------------------------
+VRCPB:
+        .ENABL  LSB
+        TST     R3
+        BEQ     20$
+10$:    MOVB    (R1)+,(R2)+
+        DEC     R3
+        BNE     10$
+20$:    RETURN
+
+;----------------------------------------------------------------------
+; VRISZ -- constant-work scalar zero test
+;
+; Input:
+;   R1 = scalar
+;
+; Output:
+;   R0 = 1 if zero, 0 otherwise
+;----------------------------------------------------------------------
+VRISZ:
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        CLR     R3
+        MOV     #16.,R4
+10$:    BIS     (R1)+,R3
+        SOB     R4,10$
+        MOV     R3,R0
+        NEG     R0
+        BIS     R3,R0
+        ASL     R0
+        MOV     #0,R0
+        ADC     R0
+        MOV     #1.,R3
+        XOR     R3,R0
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; VREQ32 -- constant-work scalar equality test
+;
+; Inputs:
+;   R1 = scalar A
+;   R2 = scalar B
+;
+; Output:
+;   R0 = 1 if equal, 0 otherwise
+;----------------------------------------------------------------------
+VREQ32:
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        CLR     R3
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R4
+        MOV     (R2)+,R0
+        XOR     R0,R4
+        BIS     R4,R3
+        SOB     R5,10$
+        MOV     R3,R0
+        NEG     R0
+        BIS     R3,R0
+        ASL     R0
+        MOV     #0,R0
+        ADC     R0
+        MOV     #1.,R3
+        XOR     R3,R0
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; VRJAC1 -- write affine X/Y plus Z=1 as Jacobian output
+;
+; Inputs:
+;   R1 = affine point
+;   R2 = Jacobian destination
+;----------------------------------------------------------------------
+VRJAC1:
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        JSR     PC,MPCPY
+        MOV     2.(SP),R1
+        ADD     #32.,R1
+        MOV     (SP),R2
+        ADD     #32.,R2
+        JSR     PC,MPCPY
+        MOV     (SP),R1
+        ADD     #64.,R1
+        JSR     PC,VRONE
+        ADD     #4.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; VRREDN -- reduce a 256-bit value modulo n when value < 2n
+;
+; Inputs:
+;   R4 = P256VR workspace
+;   R1 = input
+;   R2 = output
+;----------------------------------------------------------------------
+VRREDN:
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R4,R1
+        ADD     #VRT2,R1
+        JSR     PC,MPZER
+        MOV     R4,R0
+        ADD     #VRSCW,R0
+        MOV     2.(SP),R1
+        MOV     R4,R2
+        ADD     #VRT2,R2
+        MOV     (SP),R3
+        JSR     PC,SCALADD
+        ADD     #4.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; VRHLE -- convert SHA-256 digest bytes to little-endian scalar e
+;
+; Inputs:
+;   R1 = SHA-256 digest, big-endian
+;   R2 = output scalar
+;----------------------------------------------------------------------
+VRHLE:
+        .ENABL  LSB
+        MOV     #32.,R3
+        JSR     PC,VRCPB
+        MOV     R2,R1
+        SUB     #32.,R1
+        JSR     PC,BREV32
+        RETURN
+
+;----------------------------------------------------------------------
+; P256VR -- ECDSA-P256-SHA256 raw signature verification
+;
+; Inputs:
+;   R0 = P25VSZ-byte caller workspace
+;   R1 = affine public key Q, 64 bytes
+;   R2 = SHA-256 digest, 32-byte big-endian
+;   R3 = raw signature r || s, 64 bytes, little-endian scalars
+;
+; Output:
+;   R0 = 1 if valid, 0 otherwise
+;----------------------------------------------------------------------
+P256VR::
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     R0,R4
+
+        MOV     4.(SP),R1
+        ADD     #32.,R1
+        JSR     PC,VRISZ
+        MOV     R0,R5
+        MOV     4.(SP),R1
+        JSR     PC,VRISZ
+        BIS     R0,R5
+        MOV     #1.,R0
+        XOR     R0,R5                  ; R5 = r and s are nonzero
+
+        MOV     R4,R0
+        ADD     #VRSCW,R0
+        MOV     4.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R3
+        ADD     #VRT2,R3
+        JSR     PC,SCALINV             ; w = s^-1
+
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #VRE,R2
+        JSR     PC,VRHLE
+
+        MOV     R4,R0
+        ADD     #VRSCW,R0
+        MOV     R4,R1
+        ADD     #VRE,R1
+        MOV     R4,R2
+        ADD     #VRT2,R2
+        MOV     R4,R3
+        ADD     #VRT0,R3
+        JSR     PC,SCALMUL             ; u1 = e*w
+
+        MOV     R4,R0
+        ADD     #VRSCW,R0
+        MOV     4.(SP),R1
+        MOV     R4,R2
+        ADD     #VRT2,R2
+        MOV     R4,R3
+        ADD     #VRT1,R3
+        JSR     PC,SCALMUL             ; u2 = r*w
+
+        MOV     R4,R0
+        ADD     #VRSSW,R0
+        MOV     R4,R1
+        ADD     #VRT0,R1
+        MOV     R4,R3
+        ADD     #VRP0,R3
+        JSR     PC,P25SCG
+
+        MOV     R4,R0
+        ADD     #VRSSW,R0
+        MOV     R4,R1
+        ADD     #VRT1,R1
+        MOV     8.(SP),R2
+        MOV     R4,R3
+        ADD     #VRP1,R3
+        JSR     PC,P25SCM
+
+        MOV     R4,R1
+        ADD     #VRP0,R1
+        MOV     R4,R2
+        ADD     #VRJ0,R2
+        JSR     PC,VRJAC1
+        MOV     R4,R1
+        ADD     #VRP1,R1
+        MOV     R4,R2
+        ADD     #VRJ1,R2
+        JSR     PC,VRJAC1
+
+        MOV     R4,R0
+        ADD     #VRSSW,R0
+        MOV     R4,R1
+        ADD     #VRJ0,R1
+        MOV     R4,R2
+        ADD     #VRJ1,R2
+        MOV     R4,R3
+        ADD     #VRJ2,R3
+        JSR     PC,P25JAD
+
+        MOV     R4,R0
+        ADD     #VRSSW,R0
+        MOV     R4,R1
+        ADD     #VRJ2,R1
+        MOV     R4,R2
+        ADD     #VRP0,R2
+        JSR     PC,P256AFF
+
+        MOV     R4,R1
+        ADD     #VRP0,R1
+        MOV     R4,R2
+        ADD     #VRX,R2
+        JSR     PC,VRREDN
+
+        MOV     R4,R1
+        ADD     #VRX,R1
+        MOV     4.(SP),R2
+        JSR     PC,VREQ32
+        MOV     R5,R1
+        NEG     R1
+        COM     R1
+        BIC     R1,R0
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        ADD     #6.,SP
+        RETURN
+
+        .END

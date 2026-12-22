@@ -1,0 +1,155 @@
+;======================================================================
+;  TSTRNC.MAC TSTRNC
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Known-state test of the RN0: output conditioning (RNCOND), run on a
+;  RAM copy of the unit block.  Expected values come from
+;  tools/rncond_model.py.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTRNC
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTRNC - RN0 conditioning test
+        .IDENT  /V01.00/
+        .ENABL  LC
+        .INCLUDE /rnpre.mac/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXST$S
+
+FUNC    =000400                 ; saved I/O function word under test
+
+        .PSECT  DATA,D,RW
+        .EVEN
+UCB:    .BLKB   UXEND
+
+        .PSECT  RODATA,D,RO
+        .EVEN
+XOUT1:
+        .WORD   062524,045062,076221,012765
+        .WORD   152634,114567,135420,060663
+        .WORD   064532,010770,021212,100151
+        .WORD   113460,004306,030677,035742
+XPL1:
+        .WORD   146673,055116,116116,124606
+        .WORD   111031,072151,070162,057410
+        .WORD   123772,071567,166466,040065
+        .WORD   052434,102727,020203,032123
+        .WORD   047535,063007,163222,174147
+        .WORD   152452,006043,126270,006150
+        .WORD   001241,060047,014377,013714
+        .WORD   106560,016431,021507,123315
+XOUT2:
+        .WORD   122314,054071,130003,047437
+        .WORD   045310,112603,070356,056132
+        .WORD   150275,017773,043567,152574
+        .WORD   155345,026533,017701,011665
+XPL2:
+        .WORD   164724,016337,164117,172614
+        .WORD   016175,016143,122461,064743
+        .WORD   152556,125355,132260,022102
+        .WORD   173650,023620,077764,143063
+        .WORD   124226,072221,017150,023453
+        .WORD   066007,063625,041225,131444
+        .WORD   167457,143154,017046,034464
+        .WORD   056505,150534,127021,074701
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        ; --- known state: pool byte i = 7*i+1, counters about to carry ---
+        MOV     #UCB,R5
+        MOV     R5,R0
+        ADD     #UXPL0,R0
+        MOV     #1,R1
+        MOV     #64.,R2
+10$:    MOVB    R1,(R0)+
+        ADD     #7,R1
+        SOB     R2,10$
+        MOV     #177777,UXGEN(R5)
+        CLR     UXGEN+2(R5)
+        MOV     #177776,UXNON(R5)
+        CLR     UXNON+2(R5)
+        MOV     #FUNC,UXFUNC(R5)
+
+        ; --- first transition ---
+        CALL    COND
+        MOV     #XOUT1,R0
+        MOV     #XPL1,R1
+        CALL    CHECK
+        BCS     80$
+        CMP     #0,UXGEN(R5)
+        BNE     80$
+        CMP     #1,UXGEN+2(R5)
+        BNE     80$
+        CMP     #0,UXNON(R5)
+        BNE     80$
+        CMP     #1,UXNON+2(R5)
+        BNE     80$
+
+        ; --- second transition continues from the retained state ---
+        CALL    COND
+        MOV     #XOUT2,R0
+        MOV     #XPL2,R1
+        CALL    CHECK
+        BCS     80$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXST$S  #EX$SUC
+80$:    .MSG    <"TSTRNC: TEST FAILED">
+        EXST$S  #EX$SEV
+
+;----------------------------------------------------------------------
+; COND - clear the status words and run one RNCOND on the block
+;
+; Inputs:
+;   R5 = block address
+;----------------------------------------------------------------------
+        .ENABL  LSB
+COND:
+        CLR     UXOUTN(R5)
+        CLR     UXBCRD(R5)
+        CALL    RNCOND
+        RETURN
+
+;----------------------------------------------------------------------
+; CHECK - compare staged output, pool and status after one transition
+;
+; Inputs:
+;   R0 = expected 32-byte output
+;   R1 = expected 64-byte pool
+;   R5 = block address
+;
+; Output:
+;   C clear if everything matches, else set.  R0-R3 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHECK:
+        CMP     #UCB,R5                 ; R5 preserved by RNCOND
+        BNE     80$
+        CMP     #RNBSZ,UXOUTN(R5)
+        BNE     80$
+        BIT     #UB.CHA,UXBCRD(R5)
+        BEQ     80$
+        MOV     R5,R2
+        ADD     #UXBUF,R2
+        MOV     #RNBSZ/2,R3
+10$:    CMP     (R0)+,(R2)+
+        BNE     80$
+        SOB     R3,10$
+        MOV     R5,R2
+        ADD     #UXPL0,R2
+        MOV     #32.,R3
+20$:    CMP     (R1)+,(R2)+
+        BNE     80$
+        SOB     R3,20$
+        CLC
+        RETURN
+80$:    SEC
+        RETURN
+        .DSABL  LSB
+
+        .END    START

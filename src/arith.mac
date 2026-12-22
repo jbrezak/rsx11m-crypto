@@ -1,0 +1,399 @@
+	.TITLE ARITH - Larger precision arithmetic
+	.IDENT	/X0.1/
+;+
+; (c) 2026 by Johnny Billquist
+;
+; X0.0	11-Feb-2026	Johnny Billquist
+;	Initial code.
+;
+; X0.1	14-Feb-2026	Johnny Billquist
+;	Rewritten $MULX to do work on a per-byte basis,
+;	using MUL.
+;-
+
+	.LIBRARY	/LB:[1,1]BQTMAC/
+	.MCALL	PUSH,POP
+
+	.PSECT	DATA,D,RW
+TMP:
+$ZEROX::	.WORD	0
+
+	.PSECT	CODE,I,RO
+;
+; MULL - Multiply unsigned with signed, 16-bit.
+;
+; In: R0 - Unsigned multiplicand (16-bit)
+;     R2 - Signed multiplicant (16-bit)
+;
+; Out: R0,R1 - Result
+;
+; Op: R0,R1 <- R0*R2
+;
+	.ENABL	LSB
+$MULL::
+	MUL	R2,R0
+	BPL	90$
+	ADD	R2,R0
+90$:	RETURN
+
+;
+; ADDX - Add n-bit numbers
+;
+; In: R0 - Points to dst
+;     R1 - Points to src
+;     R2 - Number of words
+;
+; No registers modified.
+;
+; Op: (R0) <- (R0) + (R1)
+;
+; Carry will be set if there was a carry in the end.
+;
+; $ZEROX will be zero if the result was zero and negave it result was negative
+;
+; Numbers are in memory in little-endian order.
+;
+	.ENABL	LSB
+$ADDX::	CALL	$SAVAL		; Save all registers.
+	CLR	R3		; Use R3 to store carry... (this also clears C)
+	CLR	R4		; Collect for Z check
+10$:	ADC	(R0)		; Add in carry.
+	ROL	R3		; Save possible set carry.
+	ADD	(R1)+,(R0)	; Add numbers
+	ADC	R3		; Combine carrys.
+	BIS	(R0)+,R4	; Collect for zero.
+	ROR	R3		; Place in carry.
+	SOB	R2,10$		; Loop.
+
+;
+; Set zerox up. R4 should have non-zero if result is non-zero,
+; and -(R0) should give high word.
+;
+	.ENABL	LSB
+SETZRO:	TST	R4		; Was value non-zero?
+	BEQ	10$		; No.
+	SEC			; Yes. Flag in carry.
+10$:	MOV	#0,R4		; Zero R4 while keeping carry.
+	ADC	R4		; Set R4 non-zero if it previously was.
+	BIS	-(R0),R4	; Next include bits that give negative.
+	MOV	R4,$ZEROX
+
+	RETURN
+;
+; SUBX - Subtract with arbitrary precision.
+;
+; In: R0 - Destination
+;     R1 - Source
+;     R2 - Size in words
+;
+; Op: (R0) <- (R0) - (R1)
+;
+; $ZEROX will be zero if the result was zero and negave it result was negative
+;
+	.ENABL	LSB
+$SUBX::	CALL	$SAVAL
+	CLR	R3		; R3 is used to store carry...
+	CLR	R4		; Collect for Z check
+10$:	SBC	(R0)		; Subtract carry.
+	ROL	R3		; Save carry.
+	SUB	(R1)+,(R0)	; Subtract numbers.
+	ADC	R3		; Combine carrys.
+	BIS	(R0)+,R4	; Collect for zero.
+	ROR	R3		; Get carry.
+	SOB	R2,10$		; And loop.
+
+	JMP	SETZRO
+
+;
+; MULX - Multiply with arbitrary precision.
+;
+; In: R0 - Multiplier
+;     R1 - Multiplicand
+;     R2 - Size in words
+;     R3 - Destination
+;
+; Op: (R3) <- (R0) * (R1)
+;
+	.ENABL	LSB
+$MULX::
+	.IF NE	0
+	CALL	$SAVAL
+	MOV	R0,R5		; Save R0
+	CALL	CPYX		; Copy R1 to new space, result in R0
+	MOV	R0,R4		; Save that in R4
+	MOV	R5,R1		; Get second value
+	CALL	CPYX		; Copy that.
+	MOV	R0,R1
+	MOV	R3,R0		; Get destination.
+	CALL	CLRX		; Clear result.
+	MOV	R4,R3
+	CLR	R4
+	MOV	R2,R5
+	ASH	#4,R5
+;
+; In the loop, we have:
+; R0 - Accumulated result.
+; R1 - Current multiplier.
+; R2 - Size
+; R3 - Multiplicand.
+; R4 - Status of result
+; R5 - Loop counter.
+;
+10$:	PUSH	R1		; Save result.
+	MOV	R3,R1		; Get multiplicand.
+	CALL	$RORX		; Rotate right.
+	POP	R1
+	PUSH	$ZEROX
+	BCC	20$		; Bit not set...
+	CALL	$ADDX		; Bit was set. Add in multiplicand.
+	TST	$ZEROX
+	BEQ	20$
+	MOV	#1,R4		; Tell that result is non-zero
+20$:	POP	$ZEROX		; Was multiplicand zero after this?
+	BEQ	90$		; Yes.
+	CALL	$ROLX		; No. Double multiplicand.
+	SOB	R5,10$		; Loop
+90$:	ASL	R2		; Double R2
+	ADD	R2,R0		; Point past result.
+	ASL	R2		; *4
+	ADD	R2,SP		; Adjust SP back.
+
+	JMP	SETZRO		; Set $ZEROX
+
+	.IFF
+;
+; Implementation using MUL instruction
+;
+	CALL	$SAVAL		; Save registers.
+	MOV	R3,R5
+	MOV	R2,R4
+10$:	CLR	(R5)+		; Clean out result.
+	SOB	R4,10$
+
+	ASL	R2		; Make R2 into byte count.
+	PUSH	R1		; Save argument 2.
+	PUSH	R2		; Save loop counter.
+;
+; In the outer loop we have:
+; R0 - Points to current byte processing in argument 1.
+; R1 - Points to argument 2
+; R2
+; R3 - Points to current byte processing in result
+; R4 - Current byte to multiply with
+; R5
+;
+; The stack is:
+; (SP) - Current loop counter
+; 2(SP) - Points to argument 2
+;
+20$:
+	MOV	(SP),-(SP)	; Duplicate byte count.
+	CLR	R4		; Get one byte from first argument.
+	BISB	(R0)+,R4
+	CLR	R2
+	BISB	(R3),R2		; Get current value for byte.
+;
+; In the inner loop we have:
+; R0 - Points to the current byte in argument 1
+; R1 - Points to the current byte in argument 2
+; R2 - Keeps the sum to be added to next byte
+; R3 - Points at the current byte in result
+; R4 - Current byte to multiply with
+; R5 - Used as accumulator for computations.
+;
+; Stack is:
+; (SP) - Loop counter
+;
+30$:	CLR	R5		; Get one byte from second argument.
+	BISB	(R1)+,R5
+	MUL	R4,R5		; Multiply them.
+	ADD	R2,R5		; Add in result from previous.
+	MOVB	R5,(R3)+	; Save resulting byte.
+	CLRB	R5		; Switch over high byte to low.
+	SWAB	R5
+	CLR	R2
+	BISB	(R3),R2		; Get next byte.
+	ADD	R5,R2		; Add in part from this step.
+	DEC	(SP)		; Do loop.
+	BNE	30$
+	TST	(SP)+		; Clean off loop counter.
+;
+; Inner loop done. Now we backup argument 2, and move result back to next
+; byte for end result...
+; And of course, process the loop counter...
+;
+	MOV	2(SP),R1	; Restore argument 2.
+	DEC	(SP)		; Decrement outer loop counter
+	BEQ	90$		; Done.
+	SUB	(SP),R3		; Back dst.
+	BR	20$		; Loop.
+;
+; Outer loop done. Clean up stack. We're done.
+;
+90$:	CMP	(SP)+,(SP)+
+	RETURN			; Done.
+
+	.ENDC
+
+;
+; RORX - Rotate (R1) right (ie. / 2)
+;
+; In: R1 - Pointer to value.
+;     R2 - Size of integer in words
+;     C - Input high bit
+;
+; Out: Carry from low bit
+;      $ZEROX if result was zero.
+;
+; Op: (R1) <- (R1) / 2
+;
+	.ENABL	LSB
+$RORX::	CALL	$SAVAL
+	ROL	-(SP)
+	ADD	R2,R1		; Point past value.
+	ADD	R2,R1
+	CLR	$ZEROX
+	ROR	(SP)+
+10$:	ROR	-(R1)		; Rotate...
+	BIS	(R1),$ZEROX	; Collect zero...
+	SOB	R2,10$
+	RETURN			; Done.
+;
+; ROLX - Rotate (R1) left (ie. * 2)
+;
+; In: R1 - Pointer to value.
+;     R2 - Size of integer in words
+;     C - input low bit
+;
+; Out: Carry from high bit
+;      $ZEROX if result was zero.
+;
+; Op: (R1) <- (R1) * 2
+;
+	.ENABL	LSB
+$ROLX::	CALL	$SAVAL
+	MOV	#0,$ZEROX	; Do not affect carry...
+10$:	ROL	(R1)		; Rotate...
+	BIS	(R1)+,$ZEROX	; Collect zero...
+	SOB	R2,10$
+	RETURN			; Done.
+;
+; CPYX - Copy X sized integer from (R1) to stack, leaving R0 pointing at it.
+;
+; In: R1 - Source
+;     R2 - Size
+;
+; Op: R0 <- -(SP) <- (R1)
+;
+	.ENABL	LSB
+CPYX:	MOV	(SP)+,TMP
+	MOV	R2,R0
+	ADD	R2,R1
+	ADD	R2,R1
+10$:	MOV	-(R1),-(SP)
+	SOB	R0,10$
+	MOV	SP,R0
+	JMP	@TMP
+;
+; CLRX - Clear X sized integer
+;
+; In: R0 - Pointer to integer
+;     R2 - Size
+;
+; Op: (R0) <- 0
+;
+	.ENABL	LSB
+CLRX:	PUSH	R2		; Save size.
+	ADD	R2,R0		; Point past end of area.
+	ADD	R2,R0
+10$:	CLR	-(R0)		; Clear it all.
+	SOB	R2,10$
+	POP	R2
+	RETURN
+;
+; CMPX - Compare two large integers
+;
+; In: R0 - Second argument
+;     R1 - First argument
+;     R2 - Size
+;
+; Out: $ZEROX reflexts result.
+;
+; Function essentially does a CMP (R0),(R1), but R2 giving the
+; size of the integers.
+;
+	.ENABL	LSB
+$CMPX::	CALL	$SAVAL
+	CLR	$ZEROX
+	ADD	R2,R0
+	ADD	R2,R0
+	ADD	R2,R1
+	ADD	R2,R1
+10$:	CMP	-(R0),-(R1)
+	BNE	20$
+	SOB	R2,10$
+	RETURN
+20$:	BGT	90$
+	BIS	#100000,$ZEROX
+90$:	INC	$ZEROX
+	RETURN
+
+;
+; DIVX - Divide arbitrary size integers
+;
+; In: R0 - Dividend
+;     R1 - Divisor
+;     R2 - Size
+;     R3 - Destination for result
+;     R4 - Destination for remainder
+;
+; Op: (R3) <- (R0) / (R1)
+;     (R4) <- (R0) % (R1)
+;
+	.ENABL	LSB
+$DIVX::	CALL	$SAVAL
+	MOV	R1,R5		; Save divisor
+	PUSH	R0		; Save dividend
+	MOV	R3,R0		; Clear result
+	CALL	CLRX
+	MOV	R4,R0		; Clear reminder
+	CALL	CLRX
+	POP	R1		; Get dividend
+	CALL	CPYX		; Duplicate dividend
+	PUSH	R4		; Save remainder
+	MOV	R0,R4		; Dividend in R4
+	POP	R0		; Remainder in R0
+	MOV	R3,R1		; Result in R1
+	MOV	R5,R3		; Divisor in R3
+	MOV	R2,R5		; Get word count
+	ASH	#4,R5		; Convert to bitcount
+;
+; In the loop, we have:
+;
+; R0 - Dividend (eventual remainder)
+; R1 - Destination
+; R2 - Size
+; R3 - Divisor
+; R4 - Dividend (unprocessed bits)
+; R5 - Size in bits (loop counter)
+;
+10$:	PUSH	R1
+	MOV	R4,R1		; Shift one bit up from dividend to remainder
+	CALL	$ROLX
+	MOV	R0,R1
+	CALL	$ROLX
+	MOV	R3,R1
+	CALL	$CMPX		; Compare reminder to divisor
+	TST	$ZEROX		; Reminder larger?
+	BMI	20$		; No.
+	CALL	$SUBX		; Yes. Subtract divisor.
+	SEC			; Set bit to shift into result.
+20$:	POP	R1		; Shift in one bit of result.
+	CALL	$ROLX
+	SOB	R5,10$		; Loop.
+	ASL	R2		; Clean up stack (we have 1 temp)
+	ADD	R2,SP
+	RETURN
+
+	.DSABL	LSB
+	.END

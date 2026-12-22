@@ -1,0 +1,377 @@
+;======================================================================
+;  TSTCURVE.MAC TSTCURV
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements the TSTCURV harness and its verification
+;  routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTCURV
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTCURV - X25519 RFC 7748 Test Driver
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$
+        .MCALL  RETURN, PUSH, POP, MOVL, ADDL, SUBL, TSTL
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+LABK1:  .ASCIZ  /X25519 scalar9 u9/
+        .EVEN
+LABK2:  .ASCIZ  /X25519 alice pub/
+        .EVEN
+LABK3:  .ASCIZ  /X25519 bob pub/
+        .EVEN
+LABK4:  .ASCIZ  /X25519 alice shared/
+        .EVEN
+LABK5:  .ASCIZ  /X25519 bob shared/
+        .EVEN
+LABHK:  .ASCIZ  /SHA256(K_PQ || K_CL) = /
+        .EVEN
+
+EX1:    .ASCII  /422C8E7A6227D7BCA1350B3E2BB7279F/
+        .ASCIZ  /7897B87BB6854B783C60E80311AE3079/
+        .EVEN
+EXAP:   .ASCII  /8520F0098930A754748B7DDCB43EF75A/
+        .ASCIZ  /0DBF3A0D26381AF4EBA4A98EAA9B4E6A/
+        .EVEN
+EXBP:   .ASCII  /DE9EDB7D7B7DC1B4D35B61C2ECE43537/
+        .ASCIZ  /3F8343C85B78674DADFC7E146F882B4F/
+        .EVEN
+EXSH:   .ASCII  /4A5D9D5BA4CE2DE1728E3BF480350F25/
+        .ASCIZ  /E07E21C947D19E3376F09B3C1E161742/
+        .EVEN
+EXHK:   .ASCII  /EFBCE5977B6384B51AE1A14956DD9ECF/
+        .ASCIZ  /A338C4EF7CF823996F2C433FC105A82E/
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+
+SCA09:  .BYTE   ^X09,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+
+BASPT:  .BYTE   ^X09,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+
+SCAAL:  .BYTE   ^X77,^X07,^X6D,^X0A,^X73,^X18,^X0A5,^X7D
+        .BYTE   ^X3C,^X16,^X0C1,^X72,^X51,^X0B2,^X66,^X45
+        .BYTE   ^X0DF,^X4C,^X2F,^X87,^X0EB,^X0C0,^X99,^X2A
+        .BYTE   ^X0B1,^X77,^X0FB,^X0A5,^X1D,^X0B9,^X2C,^X2A
+
+SCABO:  .BYTE   ^X5D,^X0AB,^X08,^X7E,^X62,^X4A,^X8A,^X4B
+        .BYTE   ^X79,^X0E1,^X7F,^X8B,^X83,^X80,^X0E,^X0E6
+        .BYTE   ^X6F,^X3B,^X0B1,^X29,^X26,^X18,^X0B6,^X0FD
+        .BYTE   ^X1C,^X2F,^X8B,^X27,^X0FF,^X88,^X0E0,^X0EB
+
+PUBAL:  .BLKB   32.
+PUBBO:  .BLKB   32.
+SHAAL:  .BLKB   32.
+SHABO:  .BLKB   32.
+OUT01:  .BLKB   32.
+KCLBUF: .BLKB   32.
+KCTX:   .BLKB   SH2CSZ
+KOUT:   .BLKB   32.
+
+HYBPQ:  .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+
+TMPSC:  .BLKB   32.
+TMPPU:  .BLKB   32.
+
+HXBUF:  .BLKB   65.
+HXBUF2: .BLKB   65.
+        .EVEN
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TIKLO:  .BLKW   1.
+TIKHI:  .BLKW   1.
+TPS:    .BLKW   1.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+MAIN::
+        ; Test 1: X25519(9,9)
+        MOV     #SCA09,R1
+        MOV     #BASPT,R2
+        MOV     #OUT01,R3
+        JSR     PC,X25SHR
+
+        MOV     #OUT01,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABK1,R0
+        MOV     #EX1,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+
+        MOV     #EX1,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     10$
+        JMP     FAIL
+10$:
+
+        ; Test 2: Alice keygen
+        MOV     #SCAAL,R1
+        MOV     #TMPSC,R2
+        JSR     PC,CPY32
+        MOV     #TMPSC,R1
+        MOV     #PUBAL,R2
+        JSR     PC,X25KEY
+
+        MOV     #PUBAL,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABK2,R0
+        MOV     #EXAP,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+        MOV     #EXAP,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     20$
+        JMP     FAIL
+20$:
+
+        ; Test 3: Bob keygen
+        MOV     #SCABO,R1
+        MOV     #TMPSC,R2
+        JSR     PC,CPY32
+        MOV     #TMPSC,R1
+        MOV     #PUBBO,R2
+        JSR     PC,X25KEY
+
+        MOV     #PUBBO,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABK3,R0
+        MOV     #EXBP,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+        MOV     #EXBP,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     30$
+        JMP     FAIL
+30$:
+
+        ; Alice shared = X25519(alice, bobpub)
+        MOV     #SCAAL,R1
+        MOV     #PUBBO,R2
+        MOV     #SHAAL,R3
+        JSR     PC,X25SHR
+
+        MOV     #SHAAL,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABK4,R0
+        MOV     #EXSH,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+        MOV     #EXSH,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     40$
+        JMP     FAIL
+40$:
+
+        ; Bob shared = X25519(bob, alicepub)
+        MOV     #SCABO,R1
+        MOV     #PUBAL,R2
+        MOV     #SHABO,R3
+        JSR     PC,X25SHR
+
+        MOV     #SHABO,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABK5,R0
+        MOV     #EXSH,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+        MOV     #EXSH,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     50$
+        JMP     FAIL
+50$:
+
+        ; Shared equality check
+        MOV     #SHAAL,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #SHABO,R0
+        MOV     #HXBUF2,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #HXBUF,R1
+        MOV     #HXBUF2,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     60$
+        JMP     FAIL
+60$:
+
+        ; RFC 10042 K_CL is the fixed-size big-endian integer value.
+        MOV     #SHAAL,R1
+        ADD     #32.,R1
+        MOV     #KCLBUF,R2
+        MOV     #32.,R0
+70$:
+        MOVB    -(R1),(R2)+
+        SOB     R0,70$
+
+        ; Verify SHA-256(K_PQ || K_CL) against Python reference.
+        MOV     #KCTX,R0
+        JSR     PC,SHAINI
+        MOV     #KCTX,R0
+        MOV     #HYBPQ,R1
+        MOV     #32.,R2
+        JSR     PC,SHAUPD
+        MOV     #KCTX,R0
+        MOV     #KCLBUF,R1
+        MOV     #32.,R2
+        JSR     PC,SHAUPD
+        MOV     #KCTX,R0
+        MOV     #KOUT,R1
+        JSR     PC,SHAFIN
+        MOV     #KOUT,R0
+        MOV     #HXBUF,R1
+        MOV     #64.,R2
+        JSR     PC,HEXENC
+        MOV     #LABHK,R0
+        MOV     #EXHK,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+        MOV     #EXHK,R1
+        MOV     #HXBUF,R2
+        JSR     PC,CMPSZ
+        TST     R0
+        BEQ     80$
+        JMP     FAIL
+80$:
+
+        ; Timing: KEYGEN
+        MOV     #SCAAL,R1
+        MOV     #TMPSC,R2
+        JSR     PC,CPY32
+
+        DIR$    #GTIMB
+        MOV     #TMPSC,R1
+        MOV     #TMPPU,R2
+        JSR     PC,X25KEY
+        DIR$    #GTIME
+
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: KEYGEN ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        ; Timing: SHARED
+        DIR$    #GTIMB
+        MOV     #SCAAL,R1
+        MOV     #PUBBO,R2
+        MOV     #OUT01,R3
+        JSR     PC,X25SHR
+        DIR$    #GTIME
+
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     TMEND+G.TICP,TPS
+        .MSG    <"INFO: SHARED ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+FAIL:   .MSG    <"FAIL">
+        EXIT$S
+
+; ---------------------------------------------------------------------
+; CPY32: copy 32 bytes
+; In: R1 src, R2 dst
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+CPY32:
+        MOV     #32.,R0
+10$:    MOVB    (R1)+,(R2)+
+        SOB     R0,10$
+        RETURN
+
+; ---------------------------------------------------------------------
+; CMPSZ: compare ASCIZ strings
+; In: R1 expected, R2 actual
+; Out: R0=0 equal, R0=1 different
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+CMPSZ:
+10$:    MOVB    (R1)+,R3
+        MOVB    (R2)+,R4
+        CMP     R3,R4
+        BNE     20$
+        TSTB    R3
+        BNE     10$
+        CLR     R0
+        RETURN
+20$:    MOV     #1.,R0
+        RETURN
+
+; ---------------------------------------------------------------------
+; PRFTIM - Return elapsed GTIM$ ticks in R1:R0.
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R2,R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3,R2>
+        RETURN
+
+        .END MAIN

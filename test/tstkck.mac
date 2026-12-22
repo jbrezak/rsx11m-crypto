@@ -1,0 +1,85 @@
+;======================================================================
+; TSTKCK -- XKCP Keccak-f[1600] permutation oracle gate.
+;======================================================================
+
+        .TITLE  TSTKCK - Keccak permutation test
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /kckvec.inc/
+LABK0:  .ASCIZ  /zero state/
+        .EVEN
+LABK1:  .ASCIZ  /ascending-byte state/
+        .EVEN
+LABK2:  .ASCIZ  /affine-byte state/
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+WORK:   .BLKB   200.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        MOV     #KCKI0,R0
+        MOV     #KCKO0,R1
+        MOV     #LABK0,R2
+        JSR     PC,TSTVEC
+        TST     R0
+        BNE     80$
+
+        MOV     #KCKI1,R0
+        MOV     #KCKO1,R1
+        MOV     #LABK1,R2
+        JSR     PC,TSTVEC
+        TST     R0
+        BNE     80$
+
+        MOV     #KCKI2,R0
+        MOV     #KCKO2,R1
+        MOV     #LABK2,R2
+        JSR     PC,TSTVEC
+        TST     R0
+        BNE     80$
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: TEST FAILED">
+90$:    EXIT$S
+
+; TSTVEC: copy input, run KCKPRM, and compare all 200 output bytes.
+; In: R0=input fixture, R1=expected fixture, R2=label.
+        .ENABL  LSB
+TSTVEC:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R3
+        MOV     R1,R4
+        MOV     R2,R5
+        MOV     #WORK,R1
+        MOV     #200.,R2
+10$:    MOVB    (R3)+,R0
+        MOVB    R0,(R1)+
+        SOB     R2,10$
+
+        MOV     #WORK,R0
+        JSR     PC,KCKPRM
+
+        MOV     #WORK,R1
+        MOV     R4,R2
+        MOV     #200.,R3
+20$:    MOVB    (R1)+,R0
+        CMPB    (R2)+,R0
+        BNE     80$
+        SOB     R3,20$
+        .MSG    <"PASS: %I">,R5
+        CLR     R0
+        BR      90$
+80$:    .MSG    <"FAIL: %I">,R5
+        MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+        .END    START

@@ -1,0 +1,53 @@
+name: Build crypto.dsk.gz
+
+on:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install Python dependencies
+        run: pip install puremagic
+
+      - name: Build release tree
+        run: |
+          mkdir -p /tmp/release
+          python3 tools/releasegen.py --release-root /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target crypto --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target crpssh,crpshd --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target crpsmb --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target crptls --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target rndrv,rngcli --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --target dnsupd --outputRoot /tmp/release --model rsx11m.build.json
+          python3 tools/mkegen.py --outputRoot /tmp/release --model rsx11m.build.json
+          mv /tmp/release/crypto/makefile /tmp/release/crypto/makefile.xxx
+
+      - name: Create ODS-1 disk image
+        run: python3 tools/ods1_create.py --size 20m --label CRYPTO /tmp/release /tmp/crypto.dsk
+
+      - name: Package and generate hashes
+        run: |
+          rm -rf /tmp/release
+          gzip /tmp/crypto.dsk
+          md5sum /tmp/crypto.dsk.gz > /tmp/crypto.dsk.gz.md5
+          sha256sum /tmp/crypto.dsk.gz > /tmp/crypto.dsk.gz.sha256
+          ls -l /tmp/crypto.dsk.*
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-dsk
+          path: |
+            /tmp/crypto.dsk.gz
+            /tmp/crypto.dsk.gz.md5
+            /tmp/crypto.dsk.gz.sha256

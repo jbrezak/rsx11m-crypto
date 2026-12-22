@@ -1,0 +1,254 @@
+;======================================================================
+;  RNGFIL.MAC RNGFIL
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Seed file access through FCS for the RNGCLI commands.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGFIL
+;  VERSION:  1.01
+;======================================================================
+
+        .TITLE  RNGFIL
+        .IDENT  /V01.01/
+        .ENABL  LC
+
+        .MCALL  FDAT$R, FDRC$R, FDOP$R, FDBF$R
+        .MCALL  OPEN$W, OPEN$R, OPEN$M, PUT$, PUT$R, GET$, CLOSE$
+        .MCALL  PFCS$S, RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SFPARS - Parse a filespec and attach it to the context FDB
+;
+; Closes any open file, then clears the FDB so that nothing left by an
+; earlier open (such as a filename block) affects the next one.
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context
+;
+; Output:
+;   C clear on success, C set on a parse error.  R0-R4 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFPARS::
+        CALL    SFCLOS
+        MOV     R5,R2
+        MOV     #<S.FDB/2>,R3
+10$:    CLR     (R2)+
+        SOB     R3,10$
+        MOV     R5,R2
+        ADD     #RX.NAM,R2
+        MOV     R5,R3
+        ADD     #RX.NSZ,R3
+        MOV     R5,R4
+        ADD     #RX.PRS,R4
+        PFCS$S  ,,#FSLUN,R0,R1,R2,#FNBFL,R3,R4,#PRSSZ,,,#0
+        BCS     90$
+        MOV     RX.PRS+O$DEVS(R5),RX.DSD(R5)
+        MOV     RX.PRS+O$DEVA(R5),RX.DSD+2(R5)
+        MOV     RX.PRS+O$DIRS(R5),RX.DSD+4(R5)
+        MOV     RX.PRS+O$DIRA(R5),RX.DSD+6(R5)
+        MOV     RX.PRS+O$NAMS(R5),RX.DSD+10(R5)
+        ADD     RX.PRS+O$TYPS(R5),RX.DSD+10(R5)
+        ADD     RX.PRS+O$VERS(R5),RX.DSD+10(R5)
+        MOV     RX.PRS+O$NAMA(R5),RX.DSD+12(R5)
+        MOV     R5,R2
+        ADD     #RX.DSD,R2
+        FDOP$R  R5,#FSLUN,R2
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; SFPUT - Store the 32-byte seed in the seed file
+;
+; An existing seed file is rewritten in place: no new version, and the
+; previous seed is overwritten on disk.  Its protection is unchanged.
+; A missing file is created, as is a new version when the latest one is
+; not a seed file, so that other data is never overwritten.
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context with the seed in RX.SD
+;
+; Output:
+;   C clear on success.  R0-R4 clobbered.
+;
+; Errors:
+;   C set on parse, open, write or close failure.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFPUT::
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        CALL    SFUPD
+        BCS     10$
+        BR      80$
+10$:    TST     R0
+        BNE     90$
+        MOV     2(SP),R0
+        MOV     (SP),R1
+        CALL    SFNEW
+        BCS     90$
+80$:    ADD     #4,SP                   ; drop the saved filespec
+        CLC
+        RETURN
+90$:    ADD     #4,SP
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; SFUPD - Rewrite the record of an existing seed file
+;
+; Inputs:  as for SFPUT.
+;
+; Output:
+;   C clear if rewritten.  Else C set with R0 = 0 when SFNEW should
+;   create a version (no file, or not a seed file) and nonzero on
+;   failure.  R1-R4 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFUPD:
+        CALL    SFPARS
+        BCS     90$
+        MOV     R5,R2
+        ADD     #RX.SD,R2
+        FDRC$R  R5,#FD.RAN,R2,#SEEDSZ
+        FDBF$R  R5,#FSEFN,,#1
+        OPEN$M  R5,,,,,,60$
+        INC     RX.OPN(R5)
+        CMPB    #R.FIX,F.RTYP(R5)
+        BNE     50$
+        CMP     #SEEDSZ,F.RSIZ(R5)
+        BNE     50$
+        TST     F.EFBK(R5)              ; end of file must be at byte 32
+        BNE     50$                     ; of block 1: one record only
+        CMP     #1,F.EFBK+2(R5)
+        BNE     50$
+        CMP     #SEEDSZ,F.FFBY(R5)
+        BNE     50$
+        PUT$R   R5,R2,#SEEDSZ,#1,#0,70$
+        CALL    SFCLOS
+        BCS     90$
+        RETURN
+50$:    CALL    SFCLOS
+        BCS     90$
+        BR      65$
+60$:    TST     (SP)+                   ; FCS calls the error routine
+        CMPB    #IE.NSF,F.ERR(R5)
+        BNE     90$
+65$:    CLR     R0
+        SEC
+        RETURN
+70$:    TST     (SP)+
+90$:    CALL    SFCLOS
+        MOV     #1,R0
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; SFNEW - Create a protected file version holding the seed
+;
+; One fixed-length record, protection 177400 (system and owner full
+; access, group and world none).
+;
+; Inputs, output and errors as for SFPUT.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFNEW:
+        CALL    SFPARS
+        BCS     90$
+        MOV     R5,R2
+        ADD     #RX.SD,R2
+        FDAT$R  R5,#R.FIX,#0,#SEEDSZ
+        FDRC$R  R5,#0,R2,#SEEDSZ
+        FDBF$R  R5,#FSEFN,#SEEDSZ,#1,#FD.WBH
+        MOV     #177400,R1              ; S:F,O:F,G:X,W:X
+        CALL    .WDFFP
+        OPEN$W  R5,,,,,,70$
+        INC     RX.OPN(R5)
+        PUT$    R5,R2,#SEEDSZ,70$
+        CALL    SFCLOS
+        BCS     90$
+        CLC
+        RETURN
+70$:    TST     (SP)+                   ; FCS calls the error routine
+90$:    CALL    SFCLOS
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; SFGET - Read a seed file: exactly one 32-byte record, then EOF
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context
+;
+; Output:
+;   C clear on success with the record in RX.SD.  R0-R4 clobbered.
+;
+; Errors:
+;   C set if the file cannot be read, the record is not 32 bytes or a
+;   second record follows.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFGET::
+        CALL    SFPARS
+        BCS     90$
+        MOV     R5,R2
+        ADD     #RX.SD,R2
+        FDAT$R  R5,#R.FIX,#0,#SEEDSZ
+        FDRC$R  R5,#0,R2,#SEEDSZ
+        FDBF$R  R5,#FSEFN,#SEEDSZ,#1,#FD.RAH
+        OPEN$R  R5,,,,,,70$
+        INC     RX.OPN(R5)
+        GET$    R5,,,70$
+        CMP     #SEEDSZ,F.NRBD(R5)
+        BNE     90$
+        GET$    R5,,,30$
+        BR      90$                     ; a second record is oversized input
+30$:    TST     (SP)+
+        CMPB    #IE.EOF,F.ERR(R5)
+        BNE     90$
+        CALL    SFCLOS
+        BCS     90$
+        CLC
+        RETURN
+70$:    TST     (SP)+
+90$:    CALL    SFCLOS
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; SFCLOS - Close the context FDB if it is open
+;
+; Inputs:
+;   R5 = context
+;
+; Output:
+;   C set if CLOSE$ failed.  RX.OPN cleared.  R0 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SFCLOS::
+        TST     RX.OPN(R5)
+        BEQ     80$
+        CLOSE$  R5
+        BCS     90$
+        CLR     RX.OPN(R5)
+80$:    CLC
+        RETURN
+90$:    CLR     RX.OPN(R5)
+        SEC
+        RETURN
+
+        .END

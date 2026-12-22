@@ -1,0 +1,752 @@
+;======================================================================
+;  TSTSLH.MAC TSTSLH
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  SLH-DSA ADRS, WOTS, XMSS, and FORS verification against PQClean vectors.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTSLH
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTSLH - SLH-DSA ADRS/WOTS/XMSS/FORS
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+SLWADO = SLHN+SLHN+SH2CSZ+SH2CSZ+32.+36.
+SLXCUO = 1544.
+SLXSTO = 1576.
+SLXTDO = 1688.
+
+.MACRO TVFY LBL, ACT, EXP, LEN, ?VFYOK, ?VFYDN
+        MOV     #ACT,R0
+        MOV     #EXP,R1
+        MOV     #LEN,R2
+        JSR     PC,VFYCHK
+        BEQ     VFYOK
+        MOV     #EXP,R0
+        MOV     #HEXEXP,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #ACT,R0
+        MOV     #HEXACT,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #FL'LBL',R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      VFYDN
+VFYOK:
+        MOV     #OK'LBL',R0
+        JSR     PC,MSGOUT
+VFYDN:
+.ENDM
+
+        .PSECT  SLH1DT,RO,D
+
+        .INCLUDE /slh1vec.inc/
+        .INCLUDE /slh2vec.inc/
+        .INCLUDE /slh3vec.inc/
+        .INCLUDE /slh4vec.inc/
+        .INCLUDE /slh4sig.inc/
+
+OKA00:  .ASCIZ  /ADR0 ZERO: PASS/
+FLA00:  .ASCIZ  /ADR0 ZERO: FAIL/
+OKA01:  .ASCIZ  /ADR1 LAYER: PASS/
+FLA01:  .ASCIZ  /ADR1 LAYER: FAIL/
+OKA02:  .ASCIZ  /ADR2 TREE: PASS/
+FLA02:  .ASCIZ  /ADR2 TREE: FAIL/
+OKA03:  .ASCIZ  /ADR3 TYPE: PASS/
+FLA03:  .ASCIZ  /ADR3 TYPE: FAIL/
+OKA04:  .ASCIZ  /ADR4 KP: PASS/
+FLA04:  .ASCIZ  /ADR4 KP: FAIL/
+OKA05:  .ASCIZ  /ADR5 CHAIN: PASS/
+FLA05:  .ASCIZ  /ADR5 CHAIN: FAIL/
+OKA06:  .ASCIZ  /ADR6 HASH: PASS/
+FLA06:  .ASCIZ  /ADR6 HASH: FAIL/
+OKA07:  .ASCIZ  /ADR7 SUBTREE: PASS/
+FLA07:  .ASCIZ  /ADR7 SUBTREE: FAIL/
+OKA08:  .ASCIZ  /ADR8 KEYPAIR: PASS/
+FLA08:  .ASCIZ  /ADR8 KEYPAIR: FAIL/
+OKA09:  .ASCIZ  /ADR9 THGT: PASS/
+FLA09:  .ASCIZ  /ADR9 THGT: FAIL/
+OKA10:  .ASCIZ  /ADR10 TIDX: PASS/
+FLA10:  .ASCIZ  /ADR10 TIDX: FAIL/
+OKG01:  .ASCIZ  /GET LAYER: PASS/
+FLG01:  .ASCIZ  /GET LAYER: FAIL/
+OKG02:  .ASCIZ  /GET TREE: PASS/
+FLG02:  .ASCIZ  /GET TREE: FAIL/
+OKG03:  .ASCIZ  /GET TYPE: PASS/
+FLG03:  .ASCIZ  /GET TYPE: FAIL/
+OKG04:  .ASCIZ  /GET KP: PASS/
+FLG04:  .ASCIZ  /GET KP: FAIL/
+OKG05:  .ASCIZ  /GET CHAIN: PASS/
+FLG05:  .ASCIZ  /GET CHAIN: FAIL/
+OKG06:  .ASCIZ  /GET HASH: PASS/
+FLG06:  .ASCIZ  /GET HASH: FAIL/
+OKG07:  .ASCIZ  /GET THGT: PASS/
+FLG07:  .ASCIZ  /GET THGT: FAIL/
+OKG08:  .ASCIZ  /GET TIDX: PASS/
+FLG08:  .ASCIZ  /GET TIDX: FAIL/
+OKW01:  .ASCIZ  /WOTS LENGTHS: PASS/
+FLW01:  .ASCIZ  /WOTS LENGTHS: FAIL/
+OKW02:  .ASCIZ  /WOTS PRF: PASS/
+FLW02:  .ASCIZ  /WOTS PRF: FAIL/
+OKW03:  .ASCIZ  /WOTS THASH: PASS/
+FLW03:  .ASCIZ  /WOTS THASH: FAIL/
+OKW04:  .ASCIZ  /WOTS THASH3: PASS/
+FLW04:  .ASCIZ  /WOTS THASH3: FAIL/
+OKW05:  .ASCIZ  /WOTS THASH3I: PASS/
+FLW05:  .ASCIZ  /WOTS THASH3I: FAIL/
+OKW06:  .ASCIZ  /WOTS TH3 CTXADR: PASS/
+FLW06:  .ASCIZ  /WOTS TH3 CTXADR: FAIL/
+OKW07:  .ASCIZ  /WOTS CHAIN1: PASS/
+FLW07:  .ASCIZ  /WOTS CHAIN1: FAIL/
+OKW08:  .ASCIZ  /WOTS THASH4I: PASS/
+FLW08:  .ASCIZ  /WOTS THASH4I: FAIL/
+OKW09:  .ASCIZ  /WOTS CHAIN: PASS/
+FLW09:  .ASCIZ  /WOTS CHAIN: FAIL/
+OKW10:  .ASCIZ  /WOTS PKF: PASS/
+FLW10:  .ASCIZ  /WOTS PKF: FAIL/
+OKW11:  .ASCIZ  /WOTS CHAIN1 ADR: PASS/
+FLW11:  .ASCIZ  /WOTS CHAIN1 ADR: FAIL/
+OKW12:  .ASCIZ  /WOTS CHAIN ADR: PASS/
+FLW12:  .ASCIZ  /WOTS CHAIN ADR: FAIL/
+OKX01:  .ASCIZ  /XMSS LEAF: PASS/
+FLX01:  .ASCIZ  /XMSS LEAF: FAIL/
+OKX02:  .ASCIZ  /XMSS ROOT: PASS/
+FLX02:  .ASCIZ  /XMSS ROOT: FAIL/
+OKX03:  .ASCIZ  /XMSS SIGN: PASS/
+FLX03:  .ASCIZ  /XMSS SIGN: FAIL/
+OKX04:  .ASCIZ  /XMSS SIGN ROOT: PASS/
+FLX04:  .ASCIZ  /XMSS SIGN ROOT: FAIL/
+OKX05:  .ASCIZ  /XMSS PKF: PASS/
+FLX05:  .ASCIZ  /XMSS PKF: FAIL/
+OKX06:  .ASCIZ  /XMSS NODE1: PASS/
+FLX06:  .ASCIZ  /XMSS NODE1: FAIL/
+OKX07:  .ASCIZ  /XMSS NODE2: PASS/
+FLX07:  .ASCIZ  /XMSS NODE2: FAIL/
+OKX08:  .ASCIZ  /XMSS NODE3: PASS/
+FLX08:  .ASCIZ  /XMSS NODE3: FAIL/
+OKX09:  .ASCIZ  /XMSS ROT RET: PASS/
+OKX10:  .ASCIZ  /XMSS ROOT BUF: PASS/
+FLX10:  .ASCIZ  /XMSS ROOT BUF: FAIL/
+OKX11:  .ASCIZ  /XMSS ROOT ADR: PASS/
+FLX11:  .ASCIZ  /XMSS ROOT ADR: FAIL/
+OKX12:  .ASCIZ  /XMSS ROOT STK: PASS/
+FLX12:  .ASCIZ  /XMSS ROOT STK: FAIL/
+OKF01:  .ASCIZ  /FORS MSG INDEX 0: PASS/
+FLF01:  .ASCIZ  /FORS MSG INDEX 0: FAIL/
+OKF02:  .ASCIZ  /FORS PRF: PASS/
+FLF02:  .ASCIZ  /FORS PRF: FAIL/
+OKF03:  .ASCIZ  /FORS LEAF: PASS/
+FLF03:  .ASCIZ  /FORS LEAF: FAIL/
+OKF04:  .ASCIZ  /FORS SIG TREE0: PASS/
+FLF04:  .ASCIZ  /FORS SIG TREE0: FAIL/
+OKF05:  .ASCIZ  /FORS SIG TREE1: PASS/
+FLF05:  .ASCIZ  /FORS SIG TREE1: FAIL/
+OKF06:  .ASCIZ  /FORS MSG INDEX 1: PASS/
+FLF06:  .ASCIZ  /FORS MSG INDEX 1: FAIL/
+OKF07:  .ASCIZ  /FORS SIGNATURE: PASS/
+FLF07:  .ASCIZ  /FORS SIGNATURE: FAIL/
+OKF08:  .ASCIZ  /FORS SIGN PK: PASS/
+FLF08:  .ASCIZ  /FORS SIGN PK: FAIL/
+OKF09:  .ASCIZ  /FORS PK FROM SIG: PASS/
+FLF09:  .ASCIZ  /FORS PK FROM SIG: FAIL/
+
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+GLYV:   .BYTE   ^X12
+GTYV:   .BYTE   ^X01
+GKPV:   .BYTE   ^X34
+GCHV:   .BYTE   ^X56
+GHAV:   .BYTE   ^X78
+GTHV:   .BYTE   ^X9A
+        .EVEN
+
+        .PSECT  SLH1WK,D,RW
+NFAIL:  .WORD   0
+CTXSLH: .BLKB   SLDCSZ
+ADRA:   .BLKB   SLHADZ
+ADRB:   .BLKB   SLHADZ
+TREEO:  .BLKB   8.
+TIDXO:  .BLKB   4.
+GETB:   .BLKB   1.
+WLENA:  .BLKB   SLHWLN
+WOUT:   .BLKB   SLHN
+WPKA:   .BLKB   SLHWBZ
+XLEAF:  .BLKB   SLHN
+XROOT:  .BLKB   SLHN
+XSIGA:  .BLKB   SLHXSZ
+        .EVEN
+; FORS test buffers
+FMSG:   .BLKB   SLHFMZ              ; FORS message (25 bytes)
+FADR:   .BLKB   SLHADZ              ; FORS address (32 bytes)
+FPKOUT: .BLKB   SLHN                ; FORS public key output (16 bytes)
+FSIGOUT:.BLKB   SLHFSZ              ; FORS signature output (3696 bytes)
+HEXSIG: .BLKB   7393.
+        .EVEN
+HEXEXP: .BLKB   2049.
+HEXACT: .BLKB   2049.
+
+        .PSECT  SLH1TS,RO,I
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        .MSG    <"STEP: ADR0 ZERO">
+        MOV     #ADRA,R0
+        MOV     #^X5A,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,FILBY
+        MOV     #ADRA,R0
+        JSR     PC,SLAZRO
+        TVFY    A00, ADRA, ADR0, SLHADZ
+
+        .MSG    <"STEP: ADR1 LAYER">
+        MOV     #ADRA,R0
+        MOV     #^X12,R1
+        JSR     PC,SLASLY
+        TVFY    A01, ADRA, ADR1, SLHADZ
+
+        .MSG    <"STEP: ADR2 TREE">
+        MOV     #ADRA,R0
+        MOV     #TREEIN,R1
+        JSR     PC,SLASTR
+        TVFY    A02, ADRA, ADR2, SLHADZ
+
+        .MSG    <"STEP: ADR3 TYPE">
+        MOV     #ADRA,R0
+        MOV     #SLATWP,R1
+        JSR     PC,SLASTY
+        TVFY    A03, ADRA, ADR3, SLHADZ
+
+        .MSG    <"STEP: ADR4 KEYPAIR">
+        MOV     #ADRA,R0
+        MOV     #^X234,R1
+        JSR     PC,SLASKP
+        TVFY    A04, ADRA, ADR4, SLHADZ
+
+        .MSG    <"STEP: ADR5 CHAIN">
+        MOV     #ADRA,R0
+        MOV     #^X56,R1
+        JSR     PC,SLASCH
+        TVFY    A05, ADRA, ADR5, SLHADZ
+
+        .MSG    <"STEP: ADR6 HASH">
+        MOV     #ADRA,R0
+        MOV     #^X78,R1
+        JSR     PC,SLASHA
+        TVFY    A06, ADRA, ADR6, SLHADZ
+
+        .MSG    <"STEP: GETTERS BASE">
+        MOV     #ADRA,R0
+        JSR     PC,SLAGLY
+        MOVB    R0,GETB
+        TVFY    G01, GETB, GLYV, 1.
+
+        MOV     #ADRA,R0
+        MOV     #TREEO,R1
+        JSR     PC,SLAGTR
+        TVFY    G02, TREEO, TREEIN, 8.
+
+        MOV     #ADRA,R0
+        JSR     PC,SLAGTY
+        MOVB    R0,GETB
+        TVFY    G03, GETB, GTYV, 1.
+
+        MOV     #ADRA,R0
+        JSR     PC,SLAGKP
+        MOVB    R0,GETB
+        TVFY    G04, GETB, GKPV, 1.
+
+        MOV     #ADRA,R0
+        JSR     PC,SLAGCH
+        MOVB    R0,GETB
+        TVFY    G05, GETB, GCHV, 1.
+
+        MOV     #ADRA,R0
+        JSR     PC,SLAGHA
+        MOVB    R0,GETB
+        TVFY    G06, GETB, GHAV, 1.
+
+        .MSG    <"STEP: ADR7 SUBTREE COPY">
+        MOV     #ADRB,R0
+        MOV     #^X0A5,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,FILBY
+        MOV     #ADRB,R0
+        MOV     #ADRA,R1
+        JSR     PC,SLACST
+        TVFY    A07, ADRB, ADR7, SLHADZ
+
+        .MSG    <"STEP: ADR8 KEYPAIR COPY">
+        MOV     #ADRB,R0
+        MOV     #^X0A5,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,FILBY
+        MOV     #ADRB,R0
+        MOV     #ADRA,R1
+        JSR     PC,SLACKP
+        TVFY    A08, ADRB, ADR8, SLHADZ
+
+        .MSG    <"STEP: ADR9 TREE HEIGHT">
+        MOV     #ADRA,R0
+        MOV     #^X9A,R1
+        JSR     PC,SLASTH
+        TVFY    A09, ADRA, ADR9, SLHADZ
+
+        .MSG    <"STEP: ADR10 TREE INDEX">
+        MOV     #ADRA,R0
+        MOV     #TIDXIN,R1
+        JSR     PC,SLASTI
+        TVFY    A10, ADRA, ADR10, SLHADZ
+
+        .MSG    <"STEP: GETTERS TREE INDEX">
+        MOV     #ADRA,R0
+        JSR     PC,SLAGTH
+        MOVB    R0,GETB
+        TVFY    G07, GETB, GTHV, 1.
+
+        MOV     #ADRA,R0
+        MOV     #TIDXO,R1
+        JSR     PC,SLAGTI
+        TVFY    G08, TIDXO, TIDXIN, 4.
+
+        .MSG    <"STEP: WOTS INIT">
+        MOV     #CTXSLH,R0
+        MOV     #PUBSEED,R1
+        MOV     #SKSEED,R2
+        JSR     PC,SLHINI
+
+        .MSG    <"STEP: WOTS LENGTHS">
+        MOV     #WLENA,R0
+        MOV     #WMSG0,R1
+        JSR     PC,SLWCLN
+        TVFY    W01, WLENA, WLEN0, SLHWLN
+
+        .MSG    <"STEP: WOTS PRF">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WADR0,R2
+        JSR     PC,SLHPRF
+        TVFY    W02, WOUT, WPRF0, SLHN
+
+        .MSG    <"STEP: WOTS THASH">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WIN00,R2
+        MOV     #1.,R3
+        MOV     #WADR0,R4
+        JSR     PC,SLHTH1
+        TVFY    W03, WOUT, WTH10, SLHN
+
+        .MSG    <"STEP: WOTS THASH HASH=3">
+        MOV     #ADRB,R0
+        MOV     #WADR0,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,CPYBY
+        MOV     #ADRB,R0
+        MOV     #^X03,R1
+        JSR     PC,SLASHA
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WIN00,R2
+        MOV     #1.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    W04, WOUT, WCHS3, SLHN
+
+        .MSG    <"STEP: WOTS THASH HASH=3 IN-PLACE">
+        MOV     #WOUT,R0
+        MOV     #WIN00,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WOUT,R2
+        MOV     #1.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    W05, WOUT, WCHS3, SLHN
+
+        .MSG    <"STEP: WOTS THASH HASH=3 CTX ADR">
+        MOV     #WOUT,R0
+        MOV     #WIN00,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #<CTXSLH+SLWADO>,R0
+        MOV     #WADR0,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,CPYBY
+        MOV     #<CTXSLH+SLWADO>,R0
+        MOV     #^X03,R1
+        JSR     PC,SLASHA
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WOUT,R2
+        MOV     #1.,R3
+        MOV     #<CTXSLH+SLWADO>,R4
+        JSR     PC,SLHTH1
+        TVFY    W06, WOUT, WCHS3, SLHN
+
+        .MSG    <"STEP: WOTS CHAIN STEP1">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WIN00,R2
+        MOV     #3.,R3
+        MOV     #1.,R4
+        MOV     #WADR0,R5
+        JSR     PC,SLWCHN
+        TVFY    W07, WOUT, WCHS3, SLHN
+        MOV     #ADRB,R0
+        MOV     #WADR0,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,CPYBY
+        MOV     #ADRB,R0
+        MOV     #^X03,R1
+        JSR     PC,SLASHA
+        TVFY    W11, <CTXSLH+SLWADO>, ADRB, SLHADZ
+
+        .MSG    <"STEP: WOTS THASH HASH=4 IN-PLACE">
+        MOV     #WOUT,R0
+        MOV     #WCHS3,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #ADRB,R0
+        MOV     #WADR0,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,CPYBY
+        MOV     #ADRB,R0
+        MOV     #^X04,R1
+        JSR     PC,SLASHA
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WOUT,R2
+        MOV     #1.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    W08, WOUT, WCHS4, SLHN
+
+        .MSG    <"STEP: WOTS CHAIN">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #WIN00,R2
+        MOV     #3.,R3
+        MOV     #5.,R4
+        MOV     #WADR0,R5
+        JSR     PC,SLWCHN
+        TVFY    W09, WOUT, WCHN0, SLHN
+        MOV     #ADRB,R0
+        MOV     #WADR0,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,CPYBY
+        MOV     #ADRB,R0
+        MOV     #^X07,R1
+        JSR     PC,SLASHA
+        TVFY    W12, <CTXSLH+SLWADO>, ADRB, SLHADZ
+
+        .MSG    <"STEP: WOTS PK FROM SIG">
+        MOV     #CTXSLH,R0
+        MOV     #WPKA,R1
+        MOV     #WSIG0,R2
+        MOV     #WMSG0,R3
+        MOV     #WADR0,R4
+        JSR     PC,SLWPKF
+        TVFY    W10, WPKA, WPKF0, SLHWBZ
+
+        .MSG    <"STEP: XMSS LEAF">
+        MOV     #CTXSLH,R0
+        MOV     #XLEAF,R1
+        MOV     #XMSG0,R2
+        MOV     #5.,R3
+        MOV     #XADR0,R4
+        JSR     PC,SLXLEF
+        TVFY    X01, XLEAF, XLEF0, SLHN
+
+        .MSG    <"STEP: XMSS ROOT">
+        MOV     #ADRB,R0
+        JSR     PC,SLAZRO
+        MOV     #ADRB,R0
+        MOV     #XADR0,R1
+        JSR     PC,SLACST
+        MOV     #ADRB,R0
+        MOV     #SLATHT,R1
+        JSR     PC,SLASTY
+        MOV     #ADRB,R0
+        MOV     #1.,R1
+        JSR     PC,SLASTH
+        MOV     #TIDXO,R0
+        CLR     R1
+        MOV     #4.,R2
+        JSR     PC,FILBY
+        MOV     #TIDXO+3,R0
+        MOVB    #^X02,(R0)
+        MOV     #ADRB,R0
+        MOV     #TIDXO,R1
+        JSR     PC,SLASTI
+        MOV     #XSIGA,R0
+        MOV     #XAUT0,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #<XSIGA+SLHN>,R0
+        MOV     #XLEAF,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #CTXSLH,R0
+        MOV     #XROOT,R1
+        MOV     #XSIGA,R2
+        MOV     #2.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    X06, XROOT, XND10, SLHN
+
+        MOV     #ADRB,R0
+        MOV     #2.,R1
+        JSR     PC,SLASTH
+        MOV     #TIDXO,R0
+        CLR     R1
+        MOV     #4.,R2
+        JSR     PC,FILBY
+        MOV     #TIDXO+3,R0
+        MOVB    #^X01,(R0)
+        MOV     #ADRB,R0
+        MOV     #TIDXO,R1
+        JSR     PC,SLASTI
+        MOV     #XSIGA,R0
+        MOV     #XND10,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #<XSIGA+SLHN>,R0
+        MOV     #<XAUT0+SLHN>,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #CTXSLH,R0
+        MOV     #XROOT,R1
+        MOV     #XSIGA,R2
+        MOV     #2.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    X07, XROOT, XND20, SLHN
+
+        MOV     #ADRB,R0
+        MOV     #3.,R1
+        JSR     PC,SLASTH
+        MOV     #TIDXO,R0
+        CLR     R1
+        MOV     #4.,R2
+        JSR     PC,FILBY
+        MOV     #ADRB,R0
+        MOV     #TIDXO,R1
+        JSR     PC,SLASTI
+        MOV     #XSIGA,R0
+        MOV     #<XAUT0+32.>,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #<XSIGA+SLHN>,R0
+        MOV     #XND20,R1
+        MOV     #SLHN,R2
+        JSR     PC,CPYBY
+        MOV     #CTXSLH,R0
+        MOV     #XROOT,R1
+        MOV     #XSIGA,R2
+        MOV     #2.,R3
+        MOV     #ADRB,R4
+        JSR     PC,SLHTH1
+        TVFY    X08, XROOT, XROT0, SLHN
+
+        MOV     #CTXSLH,R0
+        MOV     #XROOT,R1
+        MOV     #XLEAF,R2
+        MOV     #5.,R3
+        MOV     #XAUT0,R4
+        MOV     #XADR0,R5
+        JSR     PC,SLXROT
+        MOV     #OKX09,R0
+        JSR     PC,MSGOUT
+        TVFY    X10, <CTXSLH+SLXCUO>, XSIGA, <SLHN+SLHN>
+        TVFY    X11, <CTXSLH+SLXTDO>, ADRB, SLHADZ
+        TVFY    X12, <CTXSLH+SLXSTO>, XND20, SLHN
+        TVFY    X02, XROOT, XROT0, SLHN
+
+        .MSG    <"STEP: XMSS SIGN">
+        MOV     #CTXSLH,R0
+        MOV     #XSIGA,R1
+        MOV     #XROOT,R2
+        MOV     #XMSG0,R3
+        MOV     #5.,R4
+        MOV     #XADR0,R5
+        JSR     PC,SLXSGN
+        TVFY    X03, XSIGA, XSGN0, SLHXSZ
+        TVFY    X04, XROOT, XROT0, SLHN
+
+        .MSG    <"STEP: XMSS PK FROM SIG">
+        MOV     #CTXSLH,R0
+        MOV     #XROOT,R1
+        MOV     #XSGN0,R2
+        MOV     #XMSG0,R3
+        MOV     #5.,R4
+        MOV     #XADR0,R5
+        JSR     PC,SLXPKF
+        TVFY    X05, XROOT, XROT0, SLHN
+
+        .MSG    <"STEP: FORS MESSAGE INDEX EXTRACTION">
+        MOV     #CTXSLH,R0
+        MOV     #0.,R1
+        MOV     #FMSG0,R2
+        JSR     PC,SLFM2I
+        CMP     #32.,R0
+        BNE     10$
+        MOV     #OKF01,R0
+        JSR     PC,MSGOUT
+        BR      20$
+10$:
+        MOV     #FLF01,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+20$:
+
+        MOV     #CTXSLH,R0
+        MOV     #1.,R1
+        MOV     #FMSG0,R2
+        JSR     PC,SLFM2I
+        CMP     #4.,R0
+        BNE     30$
+        MOV     #OKF06,R0
+        JSR     PC,MSGOUT
+        BR      40$
+30$:
+        MOV     #FLF06,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+40$:
+
+        .MSG    <"STEP: FORS PRF">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #FSKA0,R2
+        JSR     PC,SLHPRF
+        TVFY    F02, WOUT, FSKV0, SLHN
+
+        .MSG    <"STEP: FORS LEAF">
+        MOV     #CTXSLH,R0
+        MOV     #WOUT,R1
+        MOV     #FSKV0,R2
+        MOV     #1.,R3
+        MOV     #FLFA0,R4
+        JSR     PC,SLHTH1
+        TVFY    F03, WOUT, FLFV0, SLHN
+
+        .MSG    <"STEP: FORS SIGN (oracle test)">
+        MOV     #CTXSLH,R0
+        MOV     #FSIGOUT,R1
+        MOV     #FPKOUT,R2
+        MOV     #FMSG0,R3
+        MOV     #FADR0,R4
+        JSR     PC,SLFSGN
+
+        TVFY    F04, FSIGOUT, FSIG0, 112.
+        TVFY    F05, <FSIGOUT+112.>, FSIG1, 112.
+
+        MOV     #FSIGOUT,R0
+        MOV     #HEXSIG,R1
+        MOV     #7392.,R2
+        JSR     PC,HEXENC
+        MOV     #HEXSIG,R0
+        MOV     #FSIGHX,R1
+        MOV     #7392.,R2
+        JSR     PC,VFYCHK
+        BEQ     50$
+        MOV     #FLF07,R0
+        JSR     PC,MSGOUT
+        INC     NFAIL
+        BR      60$
+50$:
+        MOV     #OKF07,R0
+        JSR     PC,MSGOUT
+60$:
+        TVFY    F08, FPKOUT, FPKV0, SLHN
+
+        .MSG    <"STEP: FORS PK FROM SIG (oracle test)">
+        MOV     #CTXSLH,R0
+        MOV     #FPKOUT,R1
+        MOV     #FSIGOUT,R2
+        MOV     #FMSG0,R3
+        MOV     #FADR0,R4
+        JSR     PC,SLFPKF
+
+        TVFY    F09, FPKOUT, FPKV0, SLHN
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        BR      95$
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+95$:
+        EXIT$S
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+; FILBY -- fill R0 buffer with low byte of R1 for R2 bytes.
+        .ENABL  LSB
+FILBY:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        MOVB    R1,(R0)+
+        SOB     R3,10$
+        MOV     (SP)+,R3
+        RETURN
+
+; CPYBY -- copy R2 bytes from R1 to R0.
+        .ENABL  LSB
+CPYBY:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+        MOV     (SP)+,R3
+        RETURN
+
+; VFYCHK -- byte comparison (R0=actual, R1=expected, R2=length)
+        .ENABL  LSB
+VFYCHK:
+        MOV     R3,-(SP)
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     20$
+        MOVB    (R0)+,R2
+        CMPB    R2,(R1)+
+        BNE     30$
+        DEC     R3
+        BR      10$
+20$:
+        CLR     R0
+        BR      90$
+30$:
+        MOV     #1.,R0
+90$:
+        MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .END    START

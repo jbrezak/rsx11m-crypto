@@ -1,0 +1,210 @@
+;======================================================================
+;  RNGCORE.MAC RNGCORE
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  ChaCha20 random generator with fast key erasure and periodic reseeding
+;  from RN0:.  RNGET is the only entry point.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGCORE
+;  VERSION:  3.00
+;======================================================================
+
+        .TITLE  RNGCORE - ChaCha20 RNG Core
+	.IDENT	/V03.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+
+; ============================================================
+; RNGCORE - Reentrant ChaCha20-based RNG core
+;
+; The caller supplies a context (CTX) of RNGCSZ bytes, word
+; aligned and zero before the first RNGET call.
+;
+;   CTX+0    ChaCha state: key (32), counter (4), nonce (12)
+;   CTX+48   64-byte block buffer; byte 0 is the buffer index
+;   CTX+112  seed from RN0: (32), erased after use
+;   CTX+144  nonce (12) until first seeding, then the count of
+;            blocks generated since the last seed
+;
+; Fast key erasure: the first 32 bytes of each block become the
+; next key and only the other 32 are output.  The old key is
+; overwritten and each output byte is erased as it is delivered,
+; so the context cannot reproduce output already returned.
+;
+; Every RSLIM blocks (4 KB of output) 32 fresh bytes from RN0:
+; are XORed into the key.  If that read fails the existing key is
+; kept and the read is retried RSRTRY blocks later.
+; ============================================================
+
+; ===== Context layout (byte offsets) =====
+C20BUF  = 48.              ; 64-byte buffer; byte 0 overlays index
+C20IDX  = C20BUF           ; 0 = not seeded, else 32.-64.
+OUTOF   = 32.              ; first output byte of a block
+ENTROF  = CH20CSZ          ; seed offset
+NONCOF  = ENTROF+32.       ; initial nonce
+RSCNT   = NONCOF           ; blocks since seed (CH20IN has copied the nonce)
+RSLIM   = 128.             ; blocks between reseeds
+RSRTRY  = 16.              ; blocks before retrying a failed reseed
+RNCXSZ  = 78.              ; total context size in words (112 + 44 bytes)
+RNCXSB  = RNCXSZ*2         ; total context size in bytes (156)
+
+        .IF NE, <RNCXSB-RNGCSZ>
+        .ERROR ; RNG context size mismatch
+        .ENDC
+
+; ============================================================
+; RNGET - Fill output buffer with R2 bytes of random data
+;
+; Inputs:
+;   R0 = CTX
+;   R1 = output buffer
+;   R2 = number of bytes to produce
+;   R3 = RN lun
+;   R4 = EFN for QIOW for RN
+;
+; R3 and R4 must be valid on every call: any call may read RN0:.
+;
+; Output:
+;   C clear: R2 bytes written.
+;   C set:   the context was never seeded and RN0: could not be read.
+;            The output buffer is not written and the context stays
+;            unseeded.  Callers MUST test C.  A seeded context never
+;            fails.
+;   R3-R5 preserved; R0-R2 clobbered.
+; ============================================================
+        .ENABL  LSB
+RNGET::
+        PUSH    <R3,R4,R5>
+        MOV     R0,R3                   ; R3 = context from here on
+        TSTB    C20IDX(R3)
+        BNE     10$
+
+        ; First use: seed or fail
+        PUSH    <R1,R2>
+        MOV     R3,R0
+        MOV     8.(SP),R1               ; lun
+        MOV     6.(SP),R2               ; efn
+        CALL    RNMIX
+        BCS     80$
+        MOV     R3,R4                   ; CH20IN takes the context in R4
+        MOV     R3,R0
+        ADD     #ENTROF,R0              ; key
+        MOV     R3,R1
+        ADD     #NONCOF,R1
+        CLR     R2                      ; counter
+        CLR     R3
+        CALL    CH20IN
+        MOV     R4,R3
+        CALL    RNWIPE
+        CLR     RSCNT(R3)
+        MOVB    #64.,C20IDX(R3)         ; buffer empty
+        POP     <R2,R1>
+
+10$:    CLR     R4
+        BISB    C20IDX(R3),R4           ; R4 = index
+        MOV     R3,R5
+        ADD     #C20BUF,R5
+        ADD     R4,R5                   ; R5 = next unused byte
+20$:    TST     R2
+        BEQ     90$
+        CMP     R4,#64.
+        BLO     30$
+        CALL    RNREFL
+30$:    MOVB    (R5),(R1)+
+        CLRB    (R5)+                   ; erase delivered output
+        INC     R4
+        DEC     R2
+        BR      20$
+
+90$:    MOVB    R4,C20IDX(R3)
+        POP     <R5,R4,R3>
+        CLC
+        RETURN
+
+80$:    POP     <R2,R1>
+        POP     <R5,R4,R3>
+        SEC
+        RETURN
+
+; ============================================================
+; RNREFL - Produce the next block, reseeding when due
+;
+; Called only from RNGET, whose saved registers give the lun and
+; efn: after the PUSH below, efn is 10.(SP) and lun is 12.(SP).
+;
+; Inputs:
+;   R3 = context
+;
+; Output:
+;   R4 = 32. (index), R5 = address of the first output byte;
+;   R0-R3 preserved.
+; ============================================================
+        .ENABL  LSB
+RNREFL:
+        PUSH    <R0,R1,R2>
+        CMP     RSCNT(R3),#RSLIM
+        BLO     30$
+        MOV     R3,R0
+        MOV     12.(SP),R1              ; lun
+        MOV     10.(SP),R2              ; efn
+        CALL    RNMIX
+        BCC     10$
+        MOV     #RSLIM-RSRTRY,RSCNT(R3) ; keep the key, retry later
+        BR      30$
+10$:    MOV     R3,R0                   ; key ^= seed
+        MOV     R3,R1
+        ADD     #ENTROF,R1
+        MOV     #16.,R2
+20$:    MOV     (R1)+,R5
+        XOR     R5,(R0)+
+        SOB     R2,20$
+        CALL    RNWIPE
+        CLR     RSCNT(R3)
+
+30$:    MOV     R3,R4
+        MOV     R3,R5
+        ADD     #C20BUF,R5
+        CALL    CH20BL
+        MOV     R3,R0                   ; first half is the next key
+        MOV     R5,R1
+        MOV     #16.,R2
+40$:    MOV     (R1),(R0)+
+        CLR     (R1)+
+        SOB     R2,40$
+        CLR     (R0)+                   ; block counter stays zero
+        CLR     (R0)
+        INC     RSCNT(R3)
+        MOV     R1,R5                   ; second half is the output
+        MOV     #OUTOF,R4
+        POP     <R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; RNWIPE - erase the 32-byte seed copy in the context
+;
+; Inputs:
+;   R3 = context
+;
+; Output:
+;   R0, R5 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNWIPE:
+        MOV     R3,R0
+        ADD     #ENTROF,R0
+        MOV     #16.,R5
+10$:    CLR     (R0)+
+        SOB     R5,10$
+        RETURN
+
+        .DSABL  LSB
+
+        .END

@@ -1,0 +1,183 @@
+;======================================================================
+;  TSTP253.MAC TSTP253
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Phase 3 gate tests for P-256 scalar arithmetic modulo n.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTP253
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTP253 - P-256 Phase 3 Gate Tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+
+OKADD:  .ASCIZ  /SCALADD (n-1)+1 = 0: PASS/
+FLADD:  .ASCIZ  /SCALADD (n-1)+1 = 0: FAIL/
+OKSUB:  .ASCIZ  /SCALSUB 0-1 = n-1: PASS/
+FLSUB:  .ASCIZ  /SCALSUB 0-1 = n-1: FAIL/
+OKMUL:  .ASCIZ  /SCALMUL A*B: PASS/
+FLMUL:  .ASCIZ  /SCALMUL A*B: FAIL/
+OKHAF:  .ASCIZ  /SCALMUL 2*HALF = 1: PASS/
+FLHAF:  .ASCIZ  /SCALMUL 2*HALF = 1: FAIL/
+OKINV:  .ASCIZ  /SCALINV 2 = HALF: PASS/
+FLINV:  .ASCIZ  /SCALINV 2 = HALF: FAIL/
+FLCLO:  .ASCIZ  /P256 SCALAR CANARY LO: FAIL/
+FLCHI:  .ASCIZ  /P256 SCALAR CANARY HI: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+ZRO:    .WORD   0,0,0,0,0,0,0,0
+        .WORD   0,0,0,0,0,0,0,0
+ONE:    .WORD   1.,0,0,0,0,0,0,0
+        .WORD   0,0,0,0,0,0,0,0
+TWO:    .WORD   2.,0,0,0,0,0,0,0
+        .WORD   0,0,0,0,0,0,0,0
+NM1:    .WORD   022520,176143,145302,171671
+        .WORD   117204,123427,175255,136346
+        .WORD   177777,177777,177777,177777
+        .WORD   000000,000000,177777,177777
+HALF:   .WORD   111251,077061,162541,074734
+        .WORD   147502,151613,076526,157163
+        .WORD   177777,177777,177777,077777
+        .WORD   000000,100000,177777,077777
+SCA:    .WORD   003410,002406,001404,000402
+        .WORD   167760,146736,125674,104632
+        .WORD   063570,042526,021464,000422
+        .WORD   157360,115274,053170,011064
+SCB:    .WORD   004410,005412,006414,007416
+        .WORD   020420,041462,062524,103566
+        .WORD   124630,145672,166734,007776
+        .WORD   041441,103545,145651,007755
+SCAB:   .WORD   054532,022650,145700,000531
+        .WORD   020105,142272,143766,052027
+        .WORD   121040,050445,047713,172762
+        .WORD   034775,170376,153034,053103
+CANLO:  .WORD   052652
+CANHI:  .WORD   125125
+
+        .PSECT  DATA,D,RW
+NFAIL:  .WORD   0
+WLO:    .WORD   0
+WORK:   .BLKB   FLDWSZ
+WHI:    .WORD   0
+RES:    .BLKW   16.
+
+        .PSECT  CODE,I,RO
+
+.MACRO  TVFY OK, FL, EXP, ?VFYOK, ?VFYDN
+        MOV     #RES,R1
+        MOV     #EXP,R2
+        JSR     PC,CMP32
+        BEQ     VFYOK
+        MOV     #FL,R0
+        JSR     PC,FAIL
+        BR      VFYDN
+VFYOK:  MOV     #OK,R0
+        .MSG    <"%I">,R0
+VFYDN:
+.ENDM
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        MOV     #NM1,R1
+        MOV     #ONE,R2
+        MOV     #RES,R3
+        JSR     PC,INICAN
+        JSR     PC,SCALADD
+        JSR     PC,CHKC
+        TVFY    OKADD,FLADD,ZRO
+
+        MOV     #ZRO,R1
+        MOV     #ONE,R2
+        MOV     #RES,R3
+        JSR     PC,INICAN
+        JSR     PC,SCALSUB
+        JSR     PC,CHKC
+        TVFY    OKSUB,FLSUB,NM1
+
+        MOV     #WORK,R0
+        MOV     #SCA,R1
+        MOV     #SCB,R2
+        MOV     #RES,R3
+        JSR     PC,INICAN
+        JSR     PC,SCALMUL
+        JSR     PC,CHKC
+        TVFY    OKMUL,FLMUL,SCAB
+
+        MOV     #WORK,R0
+        MOV     #TWO,R1
+        MOV     #HALF,R2
+        MOV     #RES,R3
+        JSR     PC,INICAN
+        JSR     PC,SCALMUL
+        JSR     PC,CHKC
+        TVFY    OKHAF,FLHAF,ONE
+
+        MOV     #WORK,R0
+        MOV     #TWO,R1
+        MOV     #RES,R3
+        JSR     PC,INICAN
+        JSR     PC,SCALINV
+        JSR     PC,CHKC
+        TVFY    OKINV,FLINV,HALF
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        .MSG    <"%I">,R0
+        BR      95$
+90$:    MOV     #MSGFAL,R0
+        .MSG    <"%I">,R0
+95$:    EXIT$S
+
+        .ENABL  LSB
+INICAN:
+        MOV     CANLO,WLO
+        MOV     CANHI,WHI
+        RETURN
+
+        .ENABL  LSB
+CHKC:
+        CMP     WLO,CANLO
+        BEQ     10$
+        MOV     #FLCLO,R0
+        JSR     PC,FAIL
+10$:    CMP     WHI,CANHI
+        BEQ     20$
+        MOV     #FLCHI,R0
+        JSR     PC,FAIL
+20$:    RETURN
+
+        .ENABL  LSB
+CMP32:
+        MOV     R3,-(SP)
+        MOV     #16.,R3
+10$:    CMP     (R1)+,(R2)+
+        BNE     20$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+20$:    MOV     #1.,R0
+90$:    MOV     (SP)+,R3
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"%I">,R0
+        INC     NFAIL
+        RETURN
+
+        .END    START

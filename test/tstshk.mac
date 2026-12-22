@@ -1,0 +1,191 @@
+;======================================================================
+; TSTSHK -- SHAKE-128/256 absorb and squeeze known-answer tests.
+;======================================================================
+
+        .TITLE  TSTSHK - SHAKE tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /shakevec.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CTX:    .BLKB   KCKCSZ
+OUT:    .BLKB   200.
+EXPPTR: .BLKW   1
+OUTLEN: .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4>
+        MOV     #168.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        MOV     #32.,R3
+        MOV     #SK128E,R4
+        JSR     PC,TSTVEC
+        TST     R0
+        BEQ     10$
+        JMP     80$          ; long failure path          ; long failure path
+10$:
+
+        MOV     #136.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        MOV     #32.,R3
+        MOV     #SK256E,R4
+        JSR     PC,TSTVEC
+        TST     R0
+        BEQ     15$
+        JMP     80$          ; long failure path          ; long failure path
+15$:
+
+        MOV     #168.,R0
+        MOV     #SKABC,R1
+        MOV     #3.,R2
+        MOV     #32.,R3
+        MOV     #SK128A,R4
+        JSR     PC,TSTVEC
+        TST     R0
+        BEQ     20$
+        JMP     80$          ; long failure path          ; long failure path
+20$:
+
+        MOV     #168.,R0
+        MOV     #SK200,R1
+        MOV     #200.,R2
+        MOV     #32.,R3
+        MOV     #SK128M,R4
+        JSR     PC,TSTVEC
+        TST     R0
+        BEQ     25$
+        JMP     80$          ; long failure path          ; long failure path
+25$:
+
+        MOV     #136.,R0
+        MOV     #SKEMP,R1
+        CLR     R2
+        MOV     #200.,R3
+        MOV     #SK256X,R4
+        JSR     PC,TSTVEC
+        TST     R0
+        BEQ     30$
+        JMP     80$          ; long failure path          ; long failure path
+30$:
+
+        ; Absorb the 200-byte SHAKE-128 input in two calls.
+        MOV     #CTX,R0
+        MOV     #168.,R1
+        JSR     PC,SHKINI
+        MOV     #CTX,R0
+        MOV     #SK200,R1
+        MOV     #100.,R2
+        JSR     PC,SHKABS
+        MOV     #CTX,R0
+        MOV     #SK200,R1
+        ADD     #100.,R1
+        MOV     #100.,R2
+        JSR     PC,SHKABS
+        MOV     #CTX,R0
+        JSR     PC,SHKFIN
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     #32.,R2
+        JSR     PC,SHKSQZ
+        MOV     #SK128M,R1
+        MOV     #32.,R2
+        JSR     PC,CHKOUT
+        TST     R0
+        BEQ     35$
+        JMP     80$          ; long failure path          ; long failure path
+35$:
+
+        ; Split a 200-byte SHAKE-128 squeeze across two calls.
+        MOV     #CTX,R0
+        MOV     #168.,R1
+        JSR     PC,SHKINI
+        MOV     #CTX,R0
+        JSR     PC,SHKFIN
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     #75.,R2
+        JSR     PC,SHKSQZ
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        ADD     #75.,R1
+        MOV     #125.,R2
+        JSR     PC,SHKSQZ
+        MOV     #SK128X,R1
+        MOV     #200.,R2
+        JSR     PC,CHKOUT
+        TST     R0
+        BEQ     40$
+        JMP     80$          ; long failure path          ; long failure path
+40$:
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: TEST FAILED">
+90$:    POP     <R4,R3>
+        EXIT$S
+
+; TSTVEC: one-shot SHAKE; rate/input/count/output/expected in R0-R4.
+        .ENABL  LSB
+TSTVEC:
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R4,EXPPTR
+        MOV     R3,OUTLEN
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,R3
+        MOV     #CTX,R0
+        MOV     R5,R1
+        JSR     PC,SHKINI
+        MOV     #CTX,R0
+        MOV     R4,R1
+        MOV     R3,R2
+        JSR     PC,SHKABS
+        MOV     #CTX,R0
+        JSR     PC,SHKFIN
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     OUTLEN,R2
+        JSR     PC,SHKSQZ
+        MOV     #OUT,R1
+        MOV     EXPPTR,R2
+        MOV     OUTLEN,R3
+10$:
+        MOVB    (R1)+,R0
+        CMPB    (R2)+,R0
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+; CHKOUT: compare R2 bytes from R1 against OUT.
+        .ENABL  LSB
+CHKOUT:
+        PUSH    <R1,R2,R3,R4>
+        MOV     R1,R4
+        MOV     R2,R3
+        MOV     #OUT,R1
+10$:
+        MOVB    (R1)+,R0
+        CMPB    (R4)+,R0
+        BNE     80$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R4,R3,R2,R1>
+        RETURN
+
+        .END    START

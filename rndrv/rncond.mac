@@ -1,0 +1,114 @@
+;======================================================================
+;  RNCOND.MAC RNCOND
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Output conditioning for the RN0 entropy driver: derive one staged
+;  32-byte output from the hidden state, erase it from the state, and
+;  advance the state.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNCOND
+;  VERSION:  2.00
+;----------------------------------------------------------------------
+;  Separate from RNDRV.MAC so that TSTRNC can run it on a RAM copy of
+;  the unit block.  TOOLS/RNCOND_MODEL.PY is the reference model.
+;======================================================================
+
+        .TITLE  RNCOND
+        .IDENT  /V02.00/
+        .ENABL  LC
+        .INCLUDE /rnpre.mac/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNCOND - produce one 32-byte output and then advance hidden state
+;
+; UXGEN, UXNON, and UXFUNC are absorbed into the final four 32-bit state
+; words with an output-domain tag.  After the first 20-round permutation
+; the first 32 bytes are copied to UXBUF, and those bytes of the state are
+; overwritten with the "expand 32-byte k" constant and 16 zero bytes.
+; Only the unexported half is carried forward, with a rekey-domain tag and
+; a new nonce value, through a second 20-round permutation.
+;
+; The permutation is invertible, so the erasure is what stops a later
+; reader of the state from recovering output already delivered.  The
+; staged output in UXBUF is not yet delivered and remains readable.
+;
+; Inputs:
+;   R5 = UCB address
+;
+; Output:
+;   UXBUF = 32 bytes staged, UXOUTN = 32; UXGEN and UXNON advanced;
+;   R5 preserved; R0-R2 clobbered.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNCOND::
+        MOV     #UP.CHA,UXPHAS(R5)
+        INC     UXGEN(R5)
+        BNE     10$
+        INC     UXGEN+2(R5)
+10$:    INC     UXNON(R5)
+        BNE     20$
+        INC     UXNON+2(R5)
+20$:    MOV     UXGEN(R5),R0
+        XOR     R0,UXPL0+48.(R5)
+        MOV     UXGEN+2(R5),R0
+        XOR     R0,UXPL0+50.(R5)
+        MOV     UXNON(R5),R0
+        XOR     R0,UXPL0+52.(R5)
+        MOV     UXNON+2(R5),R0
+        XOR     R0,UXPL0+54.(R5)
+        MOV     UXFUNC(R5),R0
+        XOR     R0,UXPL0+56.(R5)
+        MOV     #^X524E,R0              ; RN output-domain tag
+        XOR     R0,UXPL0+58.(R5)
+        MOV     #^X4F55,R0              ; OU
+        XOR     R0,UXPL0+60.(R5)
+        MOV     #^X5450,R0              ; TP
+        XOR     R0,UXPL0+62.(R5)
+        CALL    CHA20
+
+        MOV     R5,R0
+        ADD     #UXPL0,R0
+        MOV     R5,R1
+        ADD     #UXBUF,R1
+        MOV     #RNBSZ/2,R2
+30$:    MOV     (R0)+,(R1)+
+        SOB     R2,30$
+        MOV     #RNBSZ,UXOUTN(R5)
+
+; Erase the exported half: constant, then zeros.
+        MOV     R5,R0
+        ADD     #UXPL0,R0
+        MOV     #^X7865,(R0)+           ; "ex"
+        MOV     #^X6170,(R0)+           ; "pa"
+        MOV     #^X646E,(R0)+           ; "nd"
+        MOV     #^X3320,(R0)+           ; " 3"
+        MOV     #^X2D32,(R0)+           ; "2-"
+        MOV     #^X7962,(R0)+           ; "by"
+        MOV     #^X6574,(R0)+           ; "te"
+        MOV     #^X6B20,(R0)+           ; " k"
+        MOV     #<RNBSZ-16.>/2,R2
+40$:    CLR     (R0)+
+        SOB     R2,40$
+
+        INC     UXNON(R5)
+        BNE     50$
+        INC     UXNON+2(R5)
+50$:    MOV     UXNON(R5),R0
+        XOR     R0,UXPL0+52.(R5)
+        MOV     UXNON+2(R5),R0
+        XOR     R0,UXPL0+54.(R5)
+        MOV     #^X524B,R0              ; RK rekey-domain tag
+        XOR     R0,UXPL0+60.(R5)
+        MOV     #^X4559,R0              ; EY
+        XOR     R0,UXPL0+62.(R5)
+        CALL    CHA20
+        BIS     #UB.CHA,UXBCRD(R5)
+        RETURN
+        .DSABL  LSB
+
+        .END

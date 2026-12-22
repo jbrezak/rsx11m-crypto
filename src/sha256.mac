@@ -1,0 +1,782 @@
+;======================================================================
+;  SHA256.MAC SHA256
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements SHA256 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SHA256
+;  VERSION:  1.02
+;----------------------------------------------------------------------
+;  Performance notes (SMB2 signing):
+;    - Every rotate is two ASHC on a register pair.  The low word of
+;      (H:L) shifted right by n <= 15 is the low word of ROTR32(x,n),
+;      and of (L:H) the high word.  No masks, loops or data-dependent
+;      shift counts.
+;    - Rounds are unrolled eight at a time and the roles a..h rotate
+;      through eight stack slots, so no variable is moved.
+;    - K[t] is added into W[t] with immediates before the rounds.
+;    - SHAUPD compresses whole even-aligned blocks from the source.
+;======================================================================
+
+    .TITLE  SHA256 Algorithm
+	.IDENT	/V01.02/
+
+    .INCLUDE /crypto.inc/
+
+    .LIBRARY /LB:[1,1]BQTMAC/
+    .LIBRARY /CRYPTO/
+    .MCALL  ADD32,MOV32
+    .MCALL  RETURN, PUSH, POP
+
+
+;
+;----------------------------------------------------------------------
+;  CONTEXT OFFSETS AND SIZE
+;----------------------------------------------------------------------
+LENOF6  =       32.             ; byte count (32 bits)
+IDXOF6  =       36.             ; buffer index (0-63)
+BUFOF6  =       38.             ; 64-byte buffer
+W0OF6   =       136.            ; W[0..63] (LSW first)
+
+        .IF NE, <W0OF6+256.>-SH2CSZ
+        .ERROR  ; SHA-256 context layout differs from SH2CSZ
+        .ENDC
+
+; SHA2CR stack frame: eight working-variable slots, counter, context.
+SS0     =       0.
+SS1     =       4.
+SS2     =       8.
+SS3     =       12.
+SS4     =       16.
+SS5     =       20.
+SS6     =       24.
+SS7     =       28.
+SCNT    =       32.
+SCTX    =       34.
+SFRSZ   =       36.
+
+;
+;----------------------------------------------------------------------
+;  SHA-256 Initial Hash Values (H0-H7)
+;  From FIPS PUB 180-4, Section 5.3.3
+;----------------------------------------------------------------------
+;
+H0INIL = ^X0E667                  ; H0 = 0x6a09e667
+H0INIH = ^X6A09
+H1INIL = ^X0AE85                  ; H1 = 0xbb67ae85
+H1INIH = ^X0BB67
+H2INIL = ^X0F372                  ; H2 = 0x3c6ef372
+H2INIH = ^X3C6E
+H3INIL = ^X0F53A                  ; H3 = 0xa54ff53a
+H3INIH = ^X0A54F
+H4INIL = ^X527F                   ; H4 = 0x510e527f
+H4INIH = ^X510E
+H5INIL = ^X688C                   ; H5 = 0x9b05688c
+H5INIH = ^X9B05
+H6INIL = ^X0D9AB                  ; H6 = 0x1f83d9ab
+H6INIH = ^X1F83
+H7INIL = ^X0CD19                  ; H7 = 0x5be0cd19
+H7INIH = ^X5BE0
+
+;
+;----------------------------------------------------------------------;
+;  SHA-256 ROUND CONSTANTS K[ 0..15 ] - First 16 of 64                ;
+;  From FIPS PUB 180-4, Section 4.2.2                                 ;
+;----------------------------------------------------------------------;
+
+K00L = ^X2F98    ; K[ 0] = 0x428A2F98
+K00H = ^X428A
+K01L = ^X4491    ; K[ 1] = 0x71374491
+K01H = ^X7137
+K02L = ^X0FBCF   ; K[ 2] = 0xB5C0FBCF
+K02H = ^X0B5C0
+K03L = ^X0DBA5   ; K[ 3] = 0xE9B5DBA5
+K03H = ^X0E9B5
+K04L = ^X0C25B   ; K[ 4] = 0x3956C25B
+K04H = ^X3956
+K05L = ^X11F1    ; K[ 5] = 0x59F111F1
+K05H = ^X59F1
+K06L = ^X82A4    ; K[ 6] = 0x923F82A4
+K06H = ^X923F
+K07L = ^X5ED5    ; K[ 7] = 0xAB1C5ED5
+K07H = ^X0AB1C
+K08L = ^X0AA98   ; K[ 8] = 0xD807AA98
+K08H = ^X0D807
+K09L = ^X5B01    ; K[ 9] = 0x12835B01
+K09H = ^X1283
+K10L = ^X85BE    ; K[10] = 0x243185BE
+K10H = ^X2431
+K11L = ^X7DC3    ; K[11] = 0x550C7DC3
+K11H = ^X550C
+K12L = ^X5D74    ; K[12] = 0x72BE5D74
+K12H = ^X72BE
+K13L = ^X0B1FE   ; K[13] = 0x80DEB1FE
+K13H = ^X80DE
+K14L = ^X06A7    ; K[14] = 0x9BDC06A7
+K14H = ^X9BDC
+K15L = ^X0F174   ; K[15] = 0xC19BF174
+K15H = ^X0C19B
+
+;
+;----------------------------------------------------------------------;
+;  SHA-256 ROUND CONSTANTS K[16..31] - Second block                   ;
+;----------------------------------------------------------------------;
+
+K16L = ^X69C1    ; K[16] = 0xE49B69C1
+K16H = ^X0E49B
+K17L = ^X4786    ; K[17] = 0xEFBE4786
+K17H = ^X0EFBE
+K18L = ^X9DC6    ; K[18] = 0x0FC19DC6
+K18H = ^X0FC1
+K19L = ^X0A1CC   ; K[19] = 0x240CA1CC
+K19H = ^X240C
+K20L = ^X2C6F    ; K[20] = 0x2DE92C6F
+K20H = ^X2DE9
+K21L = ^X84AA    ; K[21] = 0x4A7484AA
+K21H = ^X4A74
+K22L = ^X0A9DC   ; K[22] = 0x5CB0A9DC
+K22H = ^X5CB0
+K23L = ^X88DA    ; K[23] = 0x76F988DA
+K23H = ^X76F9
+K24L = ^X5152    ; K[24] = 0x983E5152
+K24H = ^X983E
+K25L = ^X0C66D   ; K[25] = 0xA831C66D
+K25H = ^X0A831
+K26L = ^X27C8    ; K[26] = 0xB00327C8
+K26H = ^X0B003
+K27L = ^X7FC7    ; K[27] = 0xBF597FC7
+K27H = ^X0BF59
+K28L = ^X0BF3    ; K[28] = 0xC6E00BF3
+K28H = ^X0C6E0
+K29L = ^X9147    ; K[29] = 0xD5A79147
+K29H = ^X0D5A7
+K30L = ^X6351    ; K[30] = 0x06CA6351
+K30H = ^X06CA
+K31L = ^X2967    ; K[31] = 0x14292967
+K31H = ^X1429
+
+;
+;----------------------------------------------------------------------;
+;  SHA-256 ROUND CONSTANTS K[32..47] - Third block                    ;
+;----------------------------------------------------------------------;
+
+K32L = ^X0A85    ; K[32] = 0x27B70A85
+K32H = ^X27B7
+K33L = ^X2138    ; K[33] = 0x2E1B2138
+K33H = ^X2E1B
+K34L = ^X6DFC    ; K[34] = 0x4D2C6DFC
+K34H = ^X4D2C
+K35L = ^X0D13    ; K[35] = 0x53380D13
+K35H = ^X5338
+K36L = ^X7354    ; K[36] = 0x650A7354
+K36H = ^X650A
+K37L = ^X0ABB    ; K[37] = 0x766A0ABB
+K37H = ^X766A
+K38L = ^X0C92E   ; K[38] = 0x81C2C92E
+K38H = ^X81C2
+K39L = ^X2C85    ; K[39] = 0x92722C85
+K39H = ^X9272
+K40L = ^X0E8A1   ; K[40] = 0xA2BFE8A1
+K40H = ^X0A2BF
+K41L = ^X664B    ; K[41] = 0xA81A664B
+K41H = ^X0A81A
+K42L = ^X8B70    ; K[42] = 0xC24B8B70
+K42H = ^X0C24B
+K43L = ^X51A3    ; K[43] = 0xC76C51A3
+K43H = ^X0C76C
+K44L = ^X0E819   ; K[44] = 0xD192E819
+K44H = ^X0D192
+K45L = ^X0624    ; K[45] = 0xD6990624
+K45H = ^X0D699
+K46L = ^X3585    ; K[46] = 0xF40E3585
+K46H = ^X0F40E
+K47L = ^X0A070   ; K[47] = 0x106AA070
+K47H = ^X106A
+
+;
+;----------------------------------------------------------------------;
+;  SHA-256 ROUND CONSTANTS K[48..63] - Final block                    ;
+;----------------------------------------------------------------------;
+
+K48L = ^X0C116   ; K[48] = 0x19A4C116
+K48H = ^X19A4
+K49L = ^X6C08    ; K[49] = 0x1E376C08
+K49H = ^X1E37
+K50L = ^X774C    ; K[50] = 0x2748774C
+K50H = ^X2748
+K51L = ^X0BCB5   ; K[51] = 0x34B0BCB5
+K51H = ^X34B0
+K52L = ^X0CB3    ; K[52] = 0x391C0CB3
+K52H = ^X391C
+K53L = ^X0AA4A   ; K[53] = 0x4ED8AA4A
+K53H = ^X4ED8
+K54L = ^X0CA4F   ; K[54] = 0x5B9CCA4F
+K54H = ^X5B9C
+K55L = ^X6FF3    ; K[55] = 0x682E6FF3
+K55H = ^X682E
+K56L = ^X82EE    ; K[56] = 0x748F82EE
+K56H = ^X748F
+K57L = ^X636F    ; K[57] = 0x78A5636F
+K57H = ^X78A5
+K58L = ^X7814    ; K[58] = 0x84C87814
+K58H = ^X84C8
+K59L = ^X0208    ; K[59] = 0x8CC70208
+K59H = ^X8CC7
+K60L = ^X0FFFA   ; K[60] = 0x90BEFFFA
+K60H = ^X90BE
+K61L = ^X6CEB    ; K[61] = 0xA4506CEB
+K61H = ^X0A450
+K62L = ^X0A3F7   ; K[62] = 0xBEF9A3F7
+K62H = ^X0BEF9
+K63L = ^X78F2    ; K[63] = 0xC67178F2
+K63H = ^X0C671
+
+
+;======================================================================
+;  Round macros.  A variable slot holds the low word at +0, high at +2.
+;======================================================================
+
+; R5 = one 16-bit half of a big sigma.  P,Q are the offsets of the high
+; and low words for the low half of the result (swapped for the high
+; half).  Rotations are N1, N1+D2 and N3+16.  Clobbers R0-R3.
+        .MACRO  BSIGH   P,Q,N1,D2,N3
+        MOV     P(SP),R0
+        MOV     Q(SP),R1
+        ASHC    #-N1,R0
+        MOV     R1,R5
+        ASHC    #-D2,R0
+        XOR     R1,R5
+        MOV     Q(SP),R2
+        MOV     P(SP),R3
+        ASHC    #-N3,R2
+        XOR     R3,R5
+        .ENDM
+
+; h += Sigma(x).  Clobbers R0-R3,R5.
+        .MACRO  BSIG    X,HH,N1,D2,N3
+        BSIGH   X+2,X,N1,D2,N3
+        ADD     R5,HH(SP)
+        ADC     HH+2(SP)
+        BSIGH   X,X+2,N1,D2,N3
+        ADD     R5,HH+2(SP)
+        .ENDM
+
+; R0 = one half of Ch(e,f,g) = g ^ (e & (f ^ g)).
+        .MACRO  CHH     E,F,G
+        MOV     F(SP),R0
+        MOV     G(SP),R2
+        XOR     R2,R0
+        MOV     E(SP),R1
+        COM     R1
+        BIC     R1,R0
+        XOR     R2,R0
+        .ENDM
+
+; R0 = one half of Maj(a,b,c) = b ^ ((a ^ b) & (b ^ c)).
+        .MACRO  MAJH    A,B,C
+        MOV     A(SP),R0
+        MOV     B(SP),R1
+        XOR     R1,R0
+        MOV     C(SP),R2
+        XOR     R1,R2
+        COM     R2
+        BIC     R2,R0
+        XOR     R1,R0
+        .ENDM
+
+;----------------------------------------------------------------------
+;  RND - one SHA-256 round; R4 + KW addresses K[t]+W[t].
+;    h += K+W + Ch(e,f,g) + Sigma1(e)     (T1)
+;    d += h                               (new e)
+;    h += Sigma0(a) + Maj(a,b,c)          (new a)
+;----------------------------------------------------------------------
+        .MACRO  RND     A,B,C,D,E,F,G,H,KW
+        ADD     KW(R4),H(SP)
+        ADC     H+2(SP)
+        ADD     KW+2(R4),H+2(SP)
+        CHH     E,F,G
+        ADD     R0,H(SP)
+        ADC     H+2(SP)
+        CHH     E+2,F+2,G+2
+        ADD     R0,H+2(SP)
+        BSIG    E,H,6.,5.,9.
+        ADD     H(SP),D(SP)
+        ADC     D+2(SP)
+        ADD     H+2(SP),D+2(SP)
+        BSIG    A,H,2.,11.,6.
+        MAJH    A,B,C
+        ADD     R0,H(SP)
+        ADC     H+2(SP)
+        MAJH    A+2,B+2,C+2
+        ADD     R0,H+2(SP)
+        .ENDM
+
+; W[t] += K[t]; N = 4*t, R4 = &W[0].
+        .MACRO  KADD    N,KL,KH
+        ADD     #KL,N(R4)
+        ADC     N+2(R4)
+        ADD     #KH,N+2(R4)
+        .ENDM
+
+        .PSECT  CODE,I,RO
+;
+;======================================================================
+;  ENTRY: SHAINIT
+;  R0 = CTX (base address of context buffer)
+;----------------------------------------------------------------------
+;  Initializes SHA-256 context:
+;    - Loads initial hash values H0-H7
+;    - Clears message length and buffer index
+;    - Zeroes 64-byte input buffer
+;======================================================================
+
+    .ENABL  LSB
+SHAINI::
+    PUSH    <R1,R2,R3,R4,R5>
+
+    ; Load initial hash values into context
+    MOV32   2.(R0),  0.(R0),  #H0INIH, #H0INIL
+    MOV32   6.(R0),  4.(R0),  #H1INIH, #H1INIL
+    MOV32   10.(R0), 8.(R0),  #H2INIH, #H2INIL
+    MOV32   14.(R0), 12.(R0), #H3INIH, #H3INIL
+    MOV32   18.(R0), 16.(R0), #H4INIH, #H4INIL
+    MOV32   22.(R0), 20.(R0), #H5INIH, #H5INIL
+    MOV32   26.(R0), 24.(R0), #H6INIH, #H6INIL
+    MOV32   30.(R0), 28.(R0), #H7INIH, #H7INIL
+
+    ; Clear message length (32-bit) and buffer index
+    CLR     32.(R0)                  ; Length word 0
+    CLR     34.(R0)                  ; Length word 1
+    CLR     36.(R0)                  ; Buffer index
+
+    ; Clear 64-byte input buffer (32 words)
+    MOV     R0,R1                   ; R1 = CTX
+    ADD     #38.,R1                  ; R1 = buffer base
+    MOV     #32.,R2                  ; R2 = word count
+10$:
+    CLR     (R1)+                   ; Zero buffer word
+    SOB     R2,10$                  ; Loop 32 times
+
+    POP     <R5,R4,R3,R2,R1>
+    RETURN                          ; Return to caller
+    .DSABL  LSB
+;======================================================================
+;  ENTRY: SHACOM
+;  R0 = CTX (base address of context buffer)
+;----------------------------------------------------------------------
+;  Performs SHA-256 compression on the 64-byte block in the context
+;  buffer.  All registers are preserved.
+;======================================================================
+
+        .ENABL  LSB
+SHACOM::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R1
+        ADD     #BUFOF6,R1
+        JSR     PC,SHA2LD
+        JSR     PC,SHA2CR
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; SHA2LD - load one big-endian block into W[0..15].
+;
+; Inputs:
+;   R0 = CTX
+;   R1 = block, word aligned
+;
+; Output:
+;   R1 advanced by 64; R3,R4,R5 clobbered
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SHA2LD:
+        MOV     R0,R3
+        ADD     #W0OF6,R3
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R4
+        SWAB    R4
+        MOV     R4,2(R3)        ; high word = bytes 0,1
+        MOV     (R1)+,R4
+        SWAB    R4
+        MOV     R4,(R3)         ; low word = bytes 2,3
+        ADD     #4.,R3
+        SOB     R5,10$
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; SHA2CR - expand W[0..15] and run the 64 rounds into H0..H7.
+;
+; FIPS 180-4 section 6.2.2.  W is overwritten.  Constant time: the only
+; branches are public loop counters.
+;
+; Inputs:
+;   R0 = CTX (W[0..15] filled)
+;
+; Output:
+;   H0..H7 updated; R0-R5 clobbered
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SHA2CR:
+        SUB     #SFRSZ,SP
+        MOV     R0,SCTX(SP)
+
+        ; --- W[t] = s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16] ---
+        MOV     R0,R4
+        ADD     #W0OF6+64.,R4           ; R4 = &W[16]
+        MOV     #48.,SCNT(SP)
+10$:    MOV     -64.(R4),(R4)
+        MOV     -62.(R4),2(R4)
+        ADD32   2(R4),(R4),-26.(R4),-28.(R4)
+        ; s0(x) = ROTR7 ^ ROTR18 ^ SHR3 of x = W[t-15]
+        MOV     -58.(R4),R0             ; low half
+        MOV     -60.(R4),R1
+        ASHC    #-3.,R0
+        MOV     R1,R5
+        ASHC    #-4.,R0
+        XOR     R1,R5
+        MOV     -60.(R4),R2
+        MOV     -58.(R4),R3
+        ASHC    #-2.,R2
+        XOR     R3,R5
+        ADD     R5,(R4)
+        ADC     2(R4)
+        MOV     -60.(R4),R0             ; high half
+        MOV     -58.(R4),R1
+        ASHC    #-3.,R0
+        MOV     R1,R5
+        BIC     #160000,R5              ; SHR3 brings in no low bits
+        ASHC    #-4.,R0
+        XOR     R1,R5
+        MOV     -58.(R4),R0
+        MOV     -60.(R4),R1
+        ASHC    #-2.,R0
+        XOR     R1,R5
+        ADD     R5,2(R4)
+        ; s1(x) = ROTR17 ^ ROTR19 ^ SHR10 of x = W[t-2]
+        MOV     -8.(R4),R0              ; low half
+        MOV     -6.(R4),R1
+        ASHC    #-1.,R0
+        MOV     R1,R5
+        ASHC    #-2.,R0
+        XOR     R1,R5
+        MOV     -6.(R4),R2
+        MOV     -8.(R4),R3
+        ASHC    #-10.,R2
+        XOR     R3,R5
+        ADD     R5,(R4)
+        ADC     2(R4)
+        MOV     -6.(R4),R0              ; high half
+        MOV     -8.(R4),R1
+        ASHC    #-1.,R0
+        MOV     R1,R5
+        ASHC    #-2.,R0
+        XOR     R1,R5
+        CLR     R0
+        MOV     -6.(R4),R1
+        ASHC    #-10.,R0
+        XOR     R1,R5
+        ADD     R5,2(R4)
+        ADD     #4.,R4
+        DEC     SCNT(SP)
+        BEQ     20$
+        JMP     10$
+
+        ; --- W[t] += K[t] ---
+20$:    MOV     SCTX(SP),R4
+        ADD     #W0OF6,R4
+        KADD    0.,K00L,K00H
+        KADD    4.,K01L,K01H
+        KADD    8.,K02L,K02H
+        KADD    12.,K03L,K03H
+        KADD    16.,K04L,K04H
+        KADD    20.,K05L,K05H
+        KADD    24.,K06L,K06H
+        KADD    28.,K07L,K07H
+        KADD    32.,K08L,K08H
+        KADD    36.,K09L,K09H
+        KADD    40.,K10L,K10H
+        KADD    44.,K11L,K11H
+        KADD    48.,K12L,K12H
+        KADD    52.,K13L,K13H
+        KADD    56.,K14L,K14H
+        KADD    60.,K15L,K15H
+        KADD    64.,K16L,K16H
+        KADD    68.,K17L,K17H
+        KADD    72.,K18L,K18H
+        KADD    76.,K19L,K19H
+        KADD    80.,K20L,K20H
+        KADD    84.,K21L,K21H
+        KADD    88.,K22L,K22H
+        KADD    92.,K23L,K23H
+        KADD    96.,K24L,K24H
+        KADD    100.,K25L,K25H
+        KADD    104.,K26L,K26H
+        KADD    108.,K27L,K27H
+        KADD    112.,K28L,K28H
+        KADD    116.,K29L,K29H
+        KADD    120.,K30L,K30H
+        KADD    124.,K31L,K31H
+        KADD    128.,K32L,K32H
+        KADD    132.,K33L,K33H
+        KADD    136.,K34L,K34H
+        KADD    140.,K35L,K35H
+        KADD    144.,K36L,K36H
+        KADD    148.,K37L,K37H
+        KADD    152.,K38L,K38H
+        KADD    156.,K39L,K39H
+        KADD    160.,K40L,K40H
+        KADD    164.,K41L,K41H
+        KADD    168.,K42L,K42H
+        KADD    172.,K43L,K43H
+        KADD    176.,K44L,K44H
+        KADD    180.,K45L,K45H
+        KADD    184.,K46L,K46H
+        KADD    188.,K47L,K47H
+        KADD    192.,K48L,K48H
+        KADD    196.,K49L,K49H
+        KADD    200.,K50L,K50H
+        KADD    204.,K51L,K51H
+        KADD    208.,K52L,K52H
+        KADD    212.,K53L,K53H
+        KADD    216.,K54L,K54H
+        KADD    220.,K55L,K55H
+        KADD    224.,K56L,K56H
+        KADD    228.,K57L,K57H
+        KADD    232.,K58L,K58H
+        KADD    236.,K59L,K59H
+        KADD    240.,K60L,K60H
+        KADD    244.,K61L,K61H
+        KADD    248.,K62L,K62H
+        KADD    252.,K63L,K63H
+
+        ; --- a..h = H0..H7 (same layout) ---
+        MOV     SCTX(SP),R0
+        MOV     SP,R1
+        MOV     #16.,R2
+30$:    MOV     (R0)+,(R1)+
+        SOB     R2,30$
+
+        ; --- 64 rounds, eight per pass ---
+        MOV     #8.,SCNT(SP)
+40$:
+        RND     SS0,SS1,SS2,SS3,SS4,SS5,SS6,SS7,0.
+        RND     SS7,SS0,SS1,SS2,SS3,SS4,SS5,SS6,4.
+        RND     SS6,SS7,SS0,SS1,SS2,SS3,SS4,SS5,8.
+        RND     SS5,SS6,SS7,SS0,SS1,SS2,SS3,SS4,12.
+        RND     SS4,SS5,SS6,SS7,SS0,SS1,SS2,SS3,16.
+        RND     SS3,SS4,SS5,SS6,SS7,SS0,SS1,SS2,20.
+        RND     SS2,SS3,SS4,SS5,SS6,SS7,SS0,SS1,24.
+        RND     SS1,SS2,SS3,SS4,SS5,SS6,SS7,SS0,28.
+        ADD     #32.,R4
+        DEC     SCNT(SP)
+        BEQ     50$
+        JMP     40$
+
+        ; --- H += a..h ---
+50$:    MOV     SCTX(SP),R0
+        ADD32   2.(R0),0.(R0),SS0+2(SP),SS0(SP)
+        ADD32   6.(R0),4.(R0),SS1+2(SP),SS1(SP)
+        ADD32   10.(R0),8.(R0),SS2+2(SP),SS2(SP)
+        ADD32   14.(R0),12.(R0),SS3+2(SP),SS3(SP)
+        ADD32   18.(R0),16.(R0),SS4+2(SP),SS4(SP)
+        ADD32   22.(R0),20.(R0),SS5+2(SP),SS5(SP)
+        ADD32   26.(R0),24.(R0),SS6+2(SP),SS6(SP)
+        ADD32   30.(R0),28.(R0),SS7+2(SP),SS7(SP)
+
+        ; The working variables are derived from the message: clear them.
+        MOV     SP,R1
+        MOV     #SFRSZ/2,R2
+60$:    CLR     (R1)+
+        SOB     R2,60$
+        ADD     #SFRSZ,SP
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: SHAUPDT
+;  R0 = CTX (base address of context buffer)
+;  R1 = PTR (pointer to input data)
+;  R2 = LEN (length of input in bytes)
+;----------------------------------------------------------------------
+;  Updates SHA-256 context with input data:
+;    - Buffers partial blocks
+;    - Calls SHACOMP on full 64-byte blocks
+;    - Updates 64-bit message length
+;======================================================================
+
+        .ENABL  LSB
+SHAUPD::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        MOV     R2, R5                  ; Save original length in R5
+
+10$:    ; Check if input length is zero
+        TST     R2
+        BEQ     90$
+
+        ; Load buffer index
+        MOV     36.(R0), R3              ; R3 = buffer index (0-63)
+
+        ; Whole block, empty buffer, even source: skip the byte copy
+        BNE     15$
+        CMP     R2, #64.
+        BLO     15$
+        BIT     #1, R1
+        BNE     15$
+        PUSH    <R0,R2>
+        JSR     PC, SHA2LD              ; R1 += 64
+        PUSH    <R1>
+        JSR     PC, SHA2CR
+        POP     <R1>
+        POP     <R2,R0>
+        ADD     #64., 32.(R0)
+        ADC     34.(R0)
+        SUB     #64., R2
+        BR      10$
+15$:
+
+        ; Compute space left in buffer
+        MOV     #64., R4
+        SUB     R3, R4                  ; R4 = space = 64 - index
+
+        ; Determine how many bytes to copy this round
+        CMP     R2, R4
+        BLO     20$
+        MOV     R4, R4                  ; copy = min(R2, space)
+        BR      30$
+20$:    MOV     R2, R4
+30$:
+
+        ; Update buffer index
+        ADD     R4, R3
+        MOV     R3, 36.(R0)
+
+        ; Update total byte count (32-bit)
+        ADD     R4, 32.(R0)
+        ADC     34.(R0)
+
+        ; Copy R4 bytes from R1 to buffer at old index
+        MOV     36.(R0), R3
+        SUB     R4, R3                  ; R3 = old index
+        MOV     R0, R5
+        ADD     #38., R5                 ; buffer base
+        ADD     R3, R5                  ; buffer + old index
+        TST     R4                      ; Any bytes to copy?
+        BEQ     50$                     ; Skip if zero
+        PUSH    R4                      ; Save count
+40$:    MOVB    (R1)+, (R5)+
+        SOB     R4, 40$
+        POP     R4                      ; Restore count
+50$:
+
+        ; If buffer full, compress it
+        CMP     36.(R0), #64.
+        BNE     60$
+        JSR     PC, SHACOM
+        CLR     36.(R0)                  ; reset buffer index
+60$:
+
+        ; Subtract copied bytes
+        SUB     R4, R2
+        BR      10$
+
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;
+;======================================================================
+;  ENTRY: SHAFINL
+;  R0 = CTX (base address of context buffer)
+;  R1 = OUT (pointer to 32-byte digest buffer)
+;----------------------------------------------------------------------
+;  Finalizes SHA-256 hash:
+;    - Appends 0x80 and zero-padding
+;    - Appends 64-bit message length (big-endian)
+;    - Compresses final block(s)
+;    - Outputs digest in big-endian format
+;======================================================================
+
+        .ENABL  LSB
+SHAFIN::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        ; Load buffer index
+        MOV     36.(R0), R2             ; R2 = index (0-63)
+
+        ; Append 0x80 byte
+        MOV     R0, R3
+        ADD     #38., R3
+        ADD     R2, R3
+        MOVB    #^X80, (R3)
+        INC     R2
+
+        ; Pad to 56 bytes mod 64
+10$:    CMP     R2, #56.
+        BEQ     30$                     ; Exactly at 56, ready for length
+
+        CMP     R2, #64.
+        BLO     20$
+
+        ; Buffer is full, compress and reset index
+        JSR     PC, SHACOM
+        CLR     R2
+        BR      10$
+
+20$:    MOV     R0, R3
+        ADD     #38., R3
+        ADD     R2, R3
+        CLRB    (R3)
+        INC     R2
+        BR      10$
+
+30$:    ; Append 64-bit message length in bits, big-endian
+        ; Length is at 32.(R0):34.(R0) - little-endian bytes
+        ; Convert to bits (*8) and big-endian, then store at buffer[56..63]
+
+        ; Zero bytes 56-59 (bits 32-63)
+        CLR     94.(R0)                 ; buffer[56..57]
+        CLR     96.(R0)                 ; buffer[58..59]
+
+        ; Load length in bytes
+        MOV     34.(R0), R2             ; high word
+        MOV     32.(R0), R3             ; low word
+        
+        ; Convert bytes to bits (*8)
+        ASHC    #3, R2                  ; R2:R3 = bits (high 16, low 16)
+
+        ; Big-endian bits 16-31
+        MOV     R2, R4
+        SWAB    R4
+        MOV     R4, 98.(R0)             ; buffer[60..61]
+
+        ; Big-endian bits 0-15
+        MOV     R3, R4
+        SWAB    R4
+        MOV     R4, 100.(R0)             ; buffer[62..63]
+
+        ; Compress final block
+        JSR     PC, SHACOM
+
+        ; Output digest: H0-H7 -> OUT[0..31] (big-endian words/bytes)
+        MOV     R1, R3
+        .REPT   8.
+            MOV     2(R0), R4        ; Load High Word (bits 16-31)
+            SWAB    R4               ; Big-endian (bits 24-31, 16-23)
+            MOV     R4, (R3)+
+            MOV     (R0), R4         ; Load Low Word (bits 0-15)
+            SWAB    R4               ; Big-endian (bits 8-15, 0-7)
+            MOV     R4, (R3)+
+            ADD     #4, R0
+        .ENDR
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+        .END

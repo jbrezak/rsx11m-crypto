@@ -1,0 +1,55 @@
+;======================================================================
+; DNSNET -- BQTCP/IP UDP transport
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSNET
+        .IDENT  /V01.00/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  ALUN$S,QIOW$S,CALL,RETURN,PUSH,POP
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DNET -- one UDP exchange using BQTCP/IP UD:.
+; Contract: Uses PKT and ENDP; C clear with RESP/RESLEN.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DNET::
+        ALUN$S  #UDLUN,#"UD,#0
+        BCC     500$
+        JMP     90$
+500$:
+        QIOW$S  #IO.CEP,#UDLUN,#UDEFN,,#IOSB,,<,#1>
+        BCC     505$
+        JMP     90$
+505$:
+        TSTB    IOSB
+        BMI     80$
+        MOV     PKTLEN,R2
+        QIOW$S  #IO.XMT,#UDLUN,#UDEFN,,#IOSB,,<#PKT,R2,#ENDP>
+        BCS     80$
+        TSTB    IOSB
+        BMI     80$
+        CMP     IOSB+2,PKTLEN
+        BNE     80$
+        QIOW$S  #IO.RCV,#UDLUN,#UDEFN,,#IOSB,,<#RESP,#PKTSZ,#RCVEP,#10.>
+        BCS     80$
+        TSTB    IOSB
+        BMI     80$
+        MOV     IOSB+2,RESLEN
+        ; The six endpoint bytes are binary data. Compare them exactly;
+        ; DNS name case folding would accept a different IP or port.
+        MOV     #ENDP,R1
+        MOV     #RCVEP,R2
+        MOV     #6,R3
+10$:    CMPB    (R1)+,(R2)+
+        BNE     80$
+        SOB     R3,10$
+        QIOW$S  #IO.CLN,#UDLUN,#UDEFN
+        CLC
+        RETURN
+80$:    QIOW$S  #IO.CLN,#UDLUN,#UDEFN
+90$:    SEC
+        RETURN
+
+        .END

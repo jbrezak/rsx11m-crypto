@@ -1,0 +1,170 @@
+;======================================================================
+;  TSTP256.MAC TSTP256
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Phase 6 gate tests for HMAC_DRBG and RFC6979 nonce generation.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTP256
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTP256 - P-256 Phase 6 Gate Tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+
+OKDRB:  .ASCIZ  /HMAC_DRBG generate: PASS/
+FLDRB:  .ASCIZ  /HMAC_DRBG generate: FAIL/
+OKR69:  .ASCIZ  /RFC6979 P-256 sample k: PASS/
+FLR69:  .ASCIZ  /RFC6979 P-256 sample k: FAIL/
+FLCLO:  .ASCIZ  /P256 PHASE6 CANARY LO: FAIL/
+FLCHI:  .ASCIZ  /P256 PHASE6 CANARY HI: FAIL/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+
+SEED:   .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .BYTE   ^X20,^X21,^X22,^X23,^X24,^X25,^X26,^X27
+        .BYTE   ^X28,^X29,^X2A,^X2B,^X2C,^X2D,^X2E,^X2F
+        .EVEN
+
+EXPDRB: .BYTE   ^X0F,^X0FB,^X80,^X87,^X5A,^X3E,^X90,^X22
+        .BYTE   ^X0A4,^X94,^X1A,^X3F,^X0A1,^X0B0,^X0D3,^X61
+        .BYTE   ^X1D,^X0F1,^X4E,^X1C,^X0F6,^X51,^X0A7,^X3C
+        .BYTE   ^X0E9,^X22,^X9B,^X9F,^X3A,^X0D5,^X68,^X87
+        .BYTE   ^X68,^X04,^X28,^X84,^X57,^X10,^X28,^X8E
+        .BYTE   ^X0A4,^X39,^X1C,^X0A6,^X0F2,^X1D,^X0F8,^X0CD
+        .BYTE   ^X88,^X0B7,^X0B2,^X7A,^X8D,^X0FC,^X16,^X55
+        .BYTE   ^X95,^X40,^X73,^X97,^X59,^X48,^X0C,^X16
+        .EVEN
+
+R69D:   .WORD   063441,011017,061053,075612
+        .WORD   115422,033350,141733,047120
+        .WORD   153223,063661,020527,065534
+        .WORD   072426,042672,124730,144657
+
+R69H:   .BYTE   ^X0AF,^X2B,^X0DB,^X0E1,^X0AA,^X9B,^X6E,^X0C1
+        .BYTE   ^X0E2,^X0AD,^X0E1,^X0D6,^X94,^X0F4,^X1F,^X0C7
+        .BYTE   ^X1A,^X83,^X1D,^X02,^X68,^X0E9,^X89,^X15
+        .BYTE   ^X62,^X11,^X3D,^X8A,^X62,^X0AD,^X0D1,^X0BF
+        .EVEN
+
+R69K:   .WORD   126540,036612,024511,046541
+        .WORD   130362,031602,125207,035427
+        .WORD   156514,101525,034071,004145
+        .WORD   137220,150032,142575,123343
+
+CANLO:  .WORD   052652
+CANHI:  .WORD   125125
+
+        .PSECT  DATA,D,RW
+NFAIL:  .WORD   0
+WLO:    .WORD   0
+CTX:    .BLKB   HDBCSZ
+OUT:    .BLKB   64.
+WHI:    .WORD   0
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        JSR     PC,INICAN
+        MOV     #CTX,R0
+        MOV     #SEED,R1
+        MOV     #48.,R2
+        JSR     PC,DRBGINIT
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        MOV     #64.,R2
+        JSR     PC,DRBGGEN
+        JSR     PC,CHKC
+        MOV     #OUT,R1
+        MOV     #EXPDRB,R2
+        MOV     #64.,R3
+        JSR     PC,CMPBYT
+        BEQ     10$
+        MOV     #FLDRB,R0
+        JSR     PC,FAIL
+        BR      20$
+10$:    MOV     #OKDRB,R0
+        .MSG    <"%I">,R0
+
+20$:    JSR     PC,INICAN
+        MOV     #CTX,R0
+        MOV     #R69D,R1
+        MOV     #R69H,R2
+        MOV     #OUT,R3
+        JSR     PC,RFC6979K
+        JSR     PC,CHKC
+        MOV     #OUT,R1
+        MOV     #R69K,R2
+        MOV     #32.,R3
+        JSR     PC,CMPBYT
+        BEQ     30$
+        MOV     #FLR69,R0
+        JSR     PC,FAIL
+        BR      40$
+30$:    MOV     #OKR69,R0
+        .MSG    <"%I">,R0
+
+40$:    TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        .MSG    <"%I">,R0
+        BR      95$
+90$:    MOV     #MSGFAL,R0
+        .MSG    <"%I">,R0
+95$:    EXIT$S
+
+        .ENABL  LSB
+INICAN:
+        MOV     CANLO,WLO
+        MOV     CANHI,WHI
+        RETURN
+
+        .ENABL  LSB
+CHKC:
+        CMP     WLO,CANLO
+        BEQ     10$
+        MOV     #FLCLO,R0
+        JSR     PC,FAIL
+10$:    CMP     WHI,CANHI
+        BEQ     20$
+        MOV     #FLCHI,R0
+        JSR     PC,FAIL
+20$:    RETURN
+
+        .ENABL  LSB
+CMPBYT:
+        TST     R3
+        BEQ     20$
+10$:    CMPB    (R1)+,(R2)+
+        BNE     30$
+        DEC     R3
+        BNE     10$
+20$:    CLR     R0
+        TST     R0
+        RETURN
+30$:    MOV     #1.,R0
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"%I">,R0
+        INC     NFAIL
+        RETURN
+
+        .END    START

@@ -1,0 +1,265 @@
+;======================================================================
+; DNSWIR -- DNS UPDATE request encoding
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSWIR
+        .IDENT  /V01.01/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  CALL,RETURN,PUSH,POP
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DAPP -- append R1 bytes from R0 to packet, bounded by 512.
+; Contract: R0 source, R1 length; C clear with PKTP advanced.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DAPP::
+        MOV     PKTP,R2
+        ADD     R1,R2
+        CMP     R2,#PKT+PKTSZ
+        BLOS    500$
+        JMP     90$
+500$:
+        MOV     PKTP,R2
+        CALL    DCOPY
+        MOV     R2,PKTP
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DVAPP -- append R1 bytes from R0 to TSIG variable buffer.
+; Contract: R0 source, R1 length; C clear with VARLEN advanced.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DVAPP::
+        MOV     VARLEN,R2
+        ADD     R1,R2
+        CMP     R2,#512.
+        BLOS    500$
+        JMP     90$
+500$:
+        MOV     #VARB,R2
+        ADD     VARLEN,R2
+        CALL    DCOPY
+        MOV     R2,R0
+        SUB     #VARB,R0
+        MOV     R0,VARLEN
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DVAR -- request TSIG variables, assembled in canonical byte order.
+; Contract: Uses request TSIG fields; C clear with VARB.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DVAR:
+        CLR     VARLEN
+        MOV     #KEYW,R0
+        MOV     KEYWL,R1
+        CALL    DVAPP
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     #TVCL,R0
+        MOV     #6,R1
+        CALL    DVAPP
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     #ALGW,R0
+        MOV     #ALGWL,R1
+        CALL    DVAPP
+        BCC     510$
+        JMP     90$
+510$:
+        MOV     #TVAR,R0
+        MOV     #12.,R1
+        CALL    DVAPP
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DBUILD -- RFC 2136 update, TSIG request MAC and final RR.
+; Contract: Uses configuration/key/time; C clear with signed PKT.
+; Error: C set for rejection or malformed input where applicable, or
+;        when RNGET cannot seed from RN0:.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DBUILD::
+        MOV     #PKT,R0
+        MOV     #6,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$
+        MOV     #RNGCTX,R0
+        MOV     #PKT,R1
+        MOV     #2,R2
+        MOV     #RNLUN,R3
+        MOV     #RNEFN,R4
+        CALL    RNGET          ; random message ID
+        BCC     20$
+        JMP     90$            ; no entropy: build nothing
+20$:
+        MOVB    #40.,PKT+2     ; opcode 5 (UPDATE) in high flag octet
+        MOVB    #1,PKT+5       ; zone count
+        MOVB    #2,PKT+9.      ; update count
+        MOV     #PKT+12.,PKTP
+        MOV     #ZONW,R0
+        MOV     ZONWL,R1
+        CALL    DAPP
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     #ZSUF,R0
+        MOV     #4,R1
+        CALL    DAPP
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     #FQW,R0
+        MOV     FQWL,R1
+        CALL    DAPP
+        BCC     510$
+        JMP     90$
+510$:
+        MOV     #DSUF,R0
+        MOV     #10.,R1
+        CALL    DAPP
+        BCC     515$
+        JMP     90$
+515$:
+        MOV     #FQW,R0
+        MOV     FQWL,R1
+        CALL    DAPP
+        BCC     520$
+        JMP     90$
+520$:
+        MOV     #ASUF,R0
+        MOV     #10.,R1
+        CALL    DAPP
+        BCC     525$
+        JMP     90$
+525$:
+        MOV     #MYIP,R0
+        MOV     #4,R1
+        CALL    DAPP
+        BCC     530$
+        JMP     90$
+530$:
+        MOV     PKTP,R0
+        SUB     #PKT,R0
+        MOV     R0,PKTLEN      ; unsigned length for HMAC
+        MOV     #TIMB,R0
+        MOV     #TVAR,R2
+        MOV     #6,R1
+        CALL    DCOPY
+        MOV     #FUDGE,R0
+        MOV     #2,R1
+        CALL    DCOPY
+        CLR     (R2)+          ; Error = 0
+        CLR     (R2)+          ; Other Len = 0
+        CALL    DVAR
+        BCC     535$
+        JMP     90$
+535$:
+        MOV     #HCTX,R0
+        MOV     #KEYBIN,R1
+        MOV     KEYLEN,R2
+        CALL    HMACSI
+        MOV     #HCTX,R0
+        MOV     #PKT,R1
+        MOV     PKTLEN,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #VARB,R1
+        MOV     VARLEN,R2
+        CALL    HMACSU
+        MOV     #HCTX,R0
+        MOV     #REQMAC,R1
+        CALL    HMACSF
+        MOV     #KEYW,R0
+        MOV     KEYWL,R1
+        CALL    DAPP
+        BCC     540$
+        JMP     90$
+540$:
+        MOV     #THDR,R0
+        MOV     #8.,R1
+        CALL    DAPP
+        BCC     545$
+        JMP     90$
+545$:
+        MOV     PKTP,R0
+        MOV     R0,RDLPT
+        MOV     #ZERO4,R0
+        MOV     #2,R1
+        CALL    DAPP           ; RDLENGTH placeholder
+        BCC     550$
+        JMP     90$
+550$:
+        MOV     #ALGW,R0
+        MOV     #ALGWL,R1
+        CALL    DAPP
+        BCC     555$
+        JMP     90$
+555$:
+        MOV     #TIMB,R0
+        MOV     #6,R1
+        CALL    DAPP
+        BCC     560$
+        JMP     90$
+560$:
+        MOV     #FUDGE,R0
+        MOV     #2,R1
+        CALL    DAPP
+        BCC     565$
+        JMP     90$
+565$:
+        MOV     #MCSZ,R0
+        MOV     #2,R1
+        CALL    DAPP
+        BCC     570$
+        JMP     90$
+570$:
+        MOV     #REQMAC,R0
+        MOV     #32.,R1
+        CALL    DAPP
+        BCC     575$
+        JMP     90$
+575$:
+        MOV     #PKT,R0
+        MOV     #2,R1
+        CALL    DAPP           ; Original ID
+        BCC     580$
+        JMP     90$
+580$:
+        MOV     #ZERO4,R0
+        MOV     #4,R1
+        CALL    DAPP           ; Error, Other Len
+        BCC     585$
+        JMP     90$
+585$:
+        MOV     PKTP,R0
+        MOV     RDLPT,R1
+        SUB     R1,R0
+        SUB     #2,R0
+        MOVB    R0,1(R1)
+        SWAB    R0
+        MOVB    R0,(R1)
+        MOV     PKTP,R0
+        SUB     #PKT,R0
+        MOV     R0,PKTLEN
+        MOVB    #1,PKT+11.     ; TSIG is one additional RR
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+        .END

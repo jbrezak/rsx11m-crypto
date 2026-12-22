@@ -1,0 +1,370 @@
+;======================================================================
+;  RNGCLI.MAC RNGCLI
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  Command line front end of the RN0: seed utility.
+;  Commands:
+;    RNGCLI SAVE [file]    -- export 32 bytes from RN0: to a protected file
+;    RNGCLI RESTORE [file] -- absorb one exact 32-byte file into RN0:
+;    RNGCLI IMPORT file    -- absorb 64 hex digits of text into RN0:
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGCLI
+;  VERSION:  2.00
+;----------------------------------------------------------------------
+;  This module parses the command, reports the result and sets the exit
+;  status.  The work is done by RNGSAV, RNGRST and RNGIMP, which take a
+;  filespec and a caller-supplied context (see RNGCLI.INC).
+;======================================================================
+
+        .TITLE  RNGCLI
+        .IDENT  /V06.00/
+        .ENABL  LC
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+
+        .MCALL  FSRSZ$, FINIT$
+        .MCALL  GCMLB$, GCML$
+        .MCALL  EXST$S, GIN$S, ALUN$S
+        .MCALL  ISTAT$, STATE$, TRAN$
+        .MCALL  CALL, RETURN, .MSG
+        .INCLUDE /rngcli.inc/
+
+CMDLUN  =4
+FNSIZ   =96.
+
+FSRSZ$  1
+
+        .PSECT  FDB,D,RW
+MCL:    GCMLB$  2,RNG,,CMDLUN,,128.
+
+        .PSECT  DATA,D,RW
+CTX:    .BLKB   RXCSZ                 ; work context for the commands
+        .EVEN
+FILLEN: .WORD   0
+FILBAD: .WORD   0
+FILBUF: .BLKB   FNSIZ
+        .EVEN
+FUNC:   .WORD   0
+ARGP:   .WORD   0
+ARGS:   .BLKW   20
+GINBK:  .BLKB   128.
+        .EVEN
+
+DFSPEC: .ASCII  /SY:[1,54]RNGSEED.DAT/
+DFSLEN  =.-DFSPEC
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+;----------------------------------------------------------------------
+; CSTART - Program Entry Point
+;
+; Verifies RN0: exists, reads one command line, uppercases it, parses
+; it against the state table, and dispatches to DOSAVE, DORST or DOIMP.
+; Exits via CEXIT on any error or after the command completes.
+;
+; Inputs:  command line via GCML$ (see MCL block in .PSECT FDB)
+;
+; Output:  exits via EXST$S
+;----------------------------------------------------------------------
+	.ENABL	LSB
+CSTART::
+        .MSG    <"RNGCLI %R%R">,<R3,R4>
+        CALL    MEMINI
+        FINIT$
+        ALUN$S  #CMDLUN,#"TI,#0
+        BCC     10$
+        .MSG    <"RNGCLI: FAIL ALUN TI: DSW=%P">,<$DSW>
+        JMP     CFAIL
+10$:
+        CALL    DETRN
+        BCC     20$
+        .MSG    <"RNGCLI: FAIL GIN RN0: DSW=%P">,<$DSW>
+        JMP     CFAIL
+20$:
+        ALUN$S  #RNLUN,#"RN,#0
+        BCC     30$
+        .MSG    <"RNGCLI: FAIL ALUN RN0: DSW=%P">,<$DSW>
+        JMP     CFAIL
+30$:
+        GCML$   #MCL
+        TSTB    MCL+G.ERR
+        BEQ     40$
+        .MSG    <"RNGCLI: Exit">
+        JMP     CFAIL
+40$:
+
+        MOV     MCL+G.CMLD+2,R4
+        MOV     MCL+G.CMLD,R3
+        BNE     50$
+        .MSG    <"RNGCLI: FAIL empty command">
+        JMP     CFAIL
+50$:
+
+        MOV     #<3*400>,R1
+        MOV     #KTAB,R2
+        MOV     #CMDTOP,R5
+        CLR     FUNC
+        CLR     FILLEN
+        CLR     FILBAD
+        MOV     #ARGS,ARGP
+        CALL    UCLINE
+        CALL    .TPARS
+        BCC     60$
+        .MSG    <"RNGCLI: FAIL command parse">
+        JMP     CFAIL
+60$:
+        TST     FILBAD
+        BEQ     65$
+        .MSG    <"RNGCLI: FAIL filespec too long">
+        JMP     CFAIL
+65$:
+
+        TST     FUNC
+        BNE     70$
+        .MSG    <"RNGCLI: FAIL no command action">
+        JMP     CFAIL
+70$:
+        CALL    @FUNC
+        BCC     90$
+        JMP     CFAIL
+90$:
+        JMP     CEXIT
+
+;----------------------------------------------------------------------
+; UCLINE - Uppercase a Command Line Buffer In Place
+;
+; Inputs:
+;   R3 = byte count
+;   R4 = buffer address
+;
+; Output:
+;   Buffer uppercased in place; R3 and R4 preserved for .TPARS.
+;----------------------------------------------------------------------
+	.ENABL	LSB
+UCLINE:
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        TST     R3
+        BEQ     90$
+10$:
+        CALL    UCCHAR
+        INC     R4
+        SOB     R3,10$
+90$:    MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; UCCHAR - Uppercase One Character In Place
+;
+; Converts a lowercase ASCII or 8-bit-extended letter at (R4) to
+; uppercase by clearing bit 5.  Non-lowercase bytes are unchanged.
+;
+; Inputs:  (R4) = character to convert (not advanced)
+; Output:  (R4) uppercased in place; R0 clobbered.
+;----------------------------------------------------------------------
+	.ENABL	LSB
+UCCHAR:
+        MOVB    (R4),R0
+        CMPB    R0,#140
+        BLOS    90$
+        CMPB    R0,#172
+        BLOS    10$
+        CMPB    R0,#340
+        BLOS    90$
+10$:    BICB    #40,(R4)
+90$:    RETURN
+
+;----------------------------------------------------------------------
+; DOSAVE / DORST / DOIMP - Run a command and report the result
+;
+; Inputs:
+;   FILLEN, FILBUF = parsed filespec (optional for SAVE and RESTORE)
+;
+; Output:
+;   C clear on success; C set on failure.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DOSAVE:
+        CALL    FIGETS
+        MOV     #CTX,R5
+        CALL    RNGSAV
+        BCS     90$
+        .MSG    <"RNGCLI SAVE: protected 32-byte seed written">
+        CLC
+        RETURN
+90$:    CALL    DIAG
+        .MSG    <"RNGCLI SAVE: FAIL">
+        SEC
+        RETURN
+
+        .ENABL  LSB
+DORST:
+        CALL    FIGETS
+        MOV     #CTX,R5
+        CALL    RNGRST
+        BCS     90$
+        .MSG    <"RNGCLI RESTORE: exact 32-byte seed absorbed">
+        CLC
+        RETURN
+90$:    CALL    DIAG
+        .MSG    <"RNGCLI RESTORE: FAIL">
+        SEC
+        RETURN
+
+        .ENABL  LSB
+DOIMP:
+        TST     FILLEN                ; IMPORT never takes the default
+        BNE     10$
+        .MSG    <"RNGCLI: IMPORT needs a filespec">
+        BR      95$
+10$:    CALL    FIGETS
+        MOV     #CTX,R5
+        CALL    RNGIMP
+        BCS     90$
+        .MSG    <"RNGCLI IMPORT: 32-byte seed imported">
+        CLC
+        RETURN
+90$:    CALL    DIAG
+95$:    .MSG    <"RNGCLI IMPORT: FAIL">
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DIAG - Print the reason for a failed command
+;
+; Inputs:
+;   R0 = RXE.xx result code
+;   CTX = QIO status of the last RN0: transfer
+;
+; Output:
+;   Message written.  No seed or output bytes are printed.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DIAG:
+        CMP     R0,#RXE.QI
+        BNE     20$
+        TST     CTX+RX.DSW
+        BEQ     10$
+        .MSG    <"RNGCLI: RN0: QIO rejected DSW=%P">,<CTX+RX.DSW>
+        RETURN
+10$:    .MSG    <"RNGCLI: RN0: IOSB=%P count=%D">,<CTX+RX.IOS,CTX+RX.IOS+2>
+        RETURN
+20$:    CMP     R0,#RXE.FM
+        BNE     30$
+        .MSG    <"RNGCLI: seed must be exactly 64 hex digits">
+        RETURN
+30$:    CMP     R0,#RXE.CM
+        BNE     40$
+        .MSG    <"RNGCLI: RN0: output matches the seed">
+        RETURN
+40$:    .MSG    <"RNGCLI: seed file error">
+        RETURN
+
+;----------------------------------------------------------------------
+; FIGETS - Return the command filespec, or the default when omitted
+;
+; Output:
+;   R0 = ASCII filespec address
+;   R1 = length
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FIGETS:
+        TST     FILLEN
+        BNE     10$
+        MOV     #DFSPEC,R0
+        MOV     #DFSLEN,R1
+        RETURN
+10$:    MOV     #FILBUF,R0
+        MOV     FILLEN,R1
+        RETURN
+
+;----------------------------------------------------------------------
+; DETRN - Verify RN0: Device Exists
+;
+; Uses GI.DEV to probe the RADIX-50 device name "RN and unit 0.  The
+; device name and unit are separate GIN$ parameters; they are not an
+; ASCII device string.  GIN$ sets C clear on success (device found).
+;
+; Inputs:  GINBK = 128-byte GIN result buffer
+;
+; Output:  C clear if RN0: present, C set if absent.
+;----------------------------------------------------------------------
+	.ENABL	LSB
+DETRN:
+        GIN$S   #GI.DEV,#GINBK,#2,#"RN,#0
+        RETURN
+
+; SETFIL - copy an optional TPARS string into the filespec buffer.
+
+        .ENABL  LSB
+SETFIL:
+        MOV     .PSTCN,R0
+        BEQ     90$
+        CMP     R0,#FNSIZ
+        BLE     10$
+        INC     FILBAD
+        BR      90$
+10$:    MOV     R0,FILLEN
+        MOV     .PSTPT,R1
+        MOV     #FILBUF,R2
+20$:    MOVB    (R1)+,(R2)+
+        SOB     R0,20$
+90$:    RETURN
+
+; E.SPC/D.SPC retain embedded filespec punctuation as one !P.FILE match.
+
+        .ENABL  LSB
+E.SPC:
+        BIS     #1,.PFLAG
+        RETURN
+
+        .ENABL  LSB
+D.SPC:
+        BIC     #1,.PFLAG
+        RETURN
+
+	.ENABL	LSB
+CEXIT:
+        EXST$S  #EX$SUC
+	.ENABL	LSB
+CFAIL:
+        EXST$S  #EX$ERR
+
+        .DSABL  LSB
+
+        .PSECT  TXT,D,RO
+
+$RONLY=1
+        ISTAT$  STAB,KTAB
+
+        STATE$  CMDTOP
+        TRAN$   "SAVE",CMDSAV
+        TRAN$   "RESTORE",CMDRST
+        TRAN$   "IMPORT",CMDIMP
+
+        STATE$  CMDSAV
+        TRAN$   $EOS,$EXIT,,DOSAVE,FUNC
+        TRAN$   !P.FILE,$EXIT,SETFIL,DOSAVE,FUNC
+
+        STATE$  CMDRST
+        TRAN$   $EOS,$EXIT,,DORST,FUNC
+        TRAN$   !P.FILE,$EXIT,SETFIL,DORST,FUNC
+
+        STATE$  CMDIMP
+        TRAN$   !P.FILE,$EXIT,SETFIL,DOIMP,FUNC
+
+        STATE$  P.FILE
+        TRAN$   $LAMDA,,E.SPC
+        STATE$  F2
+        TRAN$   $ANY,F2
+        TRAN$   $LAMDA,$EXIT,D.SPC
+
+        STATE$
+
+        .END    CSTART

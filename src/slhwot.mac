@@ -1,0 +1,569 @@
+;======================================================================
+;  SLHWOT.MAC SLHWOT
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  SLH-DSA SHA2 WOTS+ support routines.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   SLHWOT
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  SLHWOT - SLH-DSA WOTS+ helpers
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Context layout (caller allocated, SLDCSZ bytes)
+;----------------------------------------------------------------------
+SLPUB   = 0.                    ; PUB.seed (16 bytes)
+SLSKD   = SLPUB+SLHN            ; SK.seed  (16 bytes)
+SLSHA   = SLSKD+SLHN            ; preseeded SHA-256 context
+SLTMP   = SLSHA+SH2CSZ          ; cloned SHA-256 context
+SLOUT   = SLTMP+SH2CSZ          ; 32-byte SHA-256 digest scratch
+SLLEN   = SLOUT+32.             ; WOTS chain lengths (35 bytes + 1 pad)
+SLADR   = SLLEN+36.             ; local ADRS copy (32 bytes)
+SLBUF   = SLADR+SLHADZ          ; 64-byte PUB.seed || zero block
+SLWSTP  = SLBUF+64.             ; chain steps remaining
+SLWSTR  = SLWSTP+2.             ; current chain index
+SLSHHW  = 19.                   ; live SHA words: H0-H7, len, idx (38 bytes)
+SLDMIN  = SLWSTR+2.
+
+        .IF GT, <SLDMIN-SLDCSZ>
+        .ERROR  ; SLH-DSA context too small for WOTS
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; SLHINI -- Initialize SLH context with seeds and preseeded SHA-256 state.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = PUB.seed (16 bytes)
+;   R2 = SK.seed (16 bytes) or 0 to clear the stored seed
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHINI::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R2,R4
+
+        MOV     R5,R0
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        TST     R4
+        BEQ     10$
+        MOV     R5,R0
+        ADD     #SLSKD,R0
+        MOV     R4,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        BR      20$
+10$:
+        MOV     R5,R0
+        ADD     #SLSKD,R0
+        MOV     #SLHN,R2
+        JSR     PC,SLWZRO
+20$:
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     #64.,R2
+        JSR     PC,SLWZRO
+        MOV     R5,R0
+        ADD     #SLBUF,R0
+        MOV     R5,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        MOV     R5,R0
+        ADD     #SLSHA,R0
+        JSR     PC,SHAINI
+        MOV     R5,R0
+        ADD     #SLSHA,R0
+        MOV     R5,R1
+        ADD     #SLBUF,R1
+        MOV     #64.,R2
+        JSR     PC,SHAUPD
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHSRS -- Restore the live preseeded SHA-256 header into SLTMP.
+;
+;   Copies only H0-H7, total length, and buffer index. The 64-byte
+;   buffer and working schedule do not need restoring because the
+;   preseeded state always has IDX=0 and subsequent updates overwrite
+;   the buffer before any compression reads it.
+;
+;   R0 = context (SLDCSZ)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHSRS:
+        PUSH    <R1,R2,R3>
+        MOV     R0,R3
+        ADD     #SLTMP,R3
+        MOV     R0,R1
+        ADD     #SLSHA,R1
+        MOV     #SLSHHW,R2
+10$:
+        MOV     (R1)+,(R3)+
+        SOB     R2,10$
+        POP     <R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHPRF -- Compute PRF_addr for the stored SK.seed and a caller ADRS.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output (16 bytes)
+;   R2 = ADRS (32 bytes; only first 22 bytes are hashed)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHPRF::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,R4
+        MOV     R2,R3
+
+        MOV     R5,R0
+        JSR     PC,SLHSRS
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R3,R1
+        MOV     #SLHAHZ,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLSKD,R1
+        MOV     #SLHN,R2
+        JSR     PC,SHAUPD
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     R4,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHTH1 -- Compute thash() for one or more WOTS input blocks.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output (16 bytes)
+;   R2 = input blocks (inblocks * 16 bytes)
+;   R3 = inblocks
+;   R4 = ADRS (32 bytes; only first 22 bytes are hashed)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHTH1::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R0,R5
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+
+        MOV     R5,R0
+        JSR     PC,SLHSRS
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R4,R1
+        MOV     #SLHAHZ,R2
+        JSR     PC,SHAUPD
+
+        CMP     #1.,R3
+        BNE     10$
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     (SP),R1
+        MOV     #SLHN,R2
+        JSR     PC,SHAUPD
+        BR      20$
+10$:
+        MOV     R3,R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        ASL     R2
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     (SP),R1
+        JSR     PC,SHAUPD
+20$:
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     2(SP),R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLHTB1 -- Internal thash() specialization for a single 16-byte block.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output (16 bytes)
+;   R2 = input block (16 bytes)
+;   R4 = ADRS (32 bytes; only first 22 bytes are hashed)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLHTB1:
+        PUSH    <R1,R2,R4,R5>
+        MOV     R0,R5
+
+        MOV     R5,R0
+        JSR     PC,SLHSRS
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     2(SP),R1
+        MOV     #SLHAHZ,R2
+        JSR     PC,SHAUPD
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     4.(SP),R1
+        MOV     #SLHN,R2
+        JSR     PC,SHAUPD
+
+        MOV     R5,R0
+        ADD     #SLTMP,R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        JSR     PC,SHAFIN
+
+        MOV     6.(SP),R0
+        MOV     R5,R1
+        ADD     #SLOUT,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+
+        POP     <R5,R4,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWCLN -- Compute WOTS chain lengths for a 16-byte message digest.
+;
+;   R0 = output lengths (35 bytes)
+;   R1 = message digest (16 bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWCLN::
+        PUSH    <R1,R2,R3,R4,R5>
+        CLR     R5                    ; checksum
+        MOV     #SLHN,R4
+10$:
+        MOVB    (R1)+,R2
+        BIC     #177400,R2
+        MOV     R2,R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        ASR     R3
+        BIC     #177760,R3
+        MOVB    R3,(R0)+
+        MOV     #15.,R2
+        SUB     R3,R2
+        ADD     R2,R5
+
+        MOVB    -1(R1),R2
+        BIC     #177760,R2
+        MOVB    R2,(R0)+
+        MOV     #15.,R3
+        SUB     R2,R3
+        ADD     R3,R5
+        SOB     R4,10$
+
+        ; Shift checksum so the unused low nibble becomes zero before base_w.
+        ASL     R5
+        ASL     R5
+        ASL     R5
+        ASL     R5
+
+        MOV     R5,R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        BIC     #177760,R2
+        MOVB    R2,(R0)+
+
+        MOV     R5,R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        BIC     #177760,R2
+        MOVB    R2,(R0)+
+
+        MOV     R5,R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        ASR     R2
+        BIC     #177760,R2
+        MOVB    R2,(R0)+
+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWCHN -- Compute one WOTS chain.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output (16 bytes)
+;   R2 = input (16 bytes)
+;   R3 = start index
+;   R4 = step count
+;   R5 = ADRS (32 bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWCHN::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,-(SP)
+        MOV     R0,-(SP)
+        MOV     2(SP),R0
+        MOV     R2,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        MOV     2(SP),R1
+
+        TST     R4
+        BEQ     90$
+        MOV     #16.,R2
+        SUB     R3,R2
+        BLE     90$
+        CMP     R2,R4
+        BHIS    10$
+        MOV     R2,R4
+10$:
+        MOV     (SP),R0
+        ADD     #SLADR,R0
+        MOV     R5,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+        MOV     2(SP),R1
+        MOV     (SP),R0
+        MOV     R4,SLWSTP(R0)
+        MOV     R3,SLWSTR(R0)
+        MOV     R0,R5
+        ADD     #SLADR,R5
+20$:
+        MOV     (SP),R0
+        TST     SLWSTP(R0)
+        BEQ     90$
+        MOV     SLWSTR(R0),R3
+        MOVB    R3,SLAOHA(R5)
+        MOV     (SP),R0
+        MOV     R1,R2
+        MOV     R5,R4
+        JSR     PC,SLHTB1
+        MOV     (SP),R0
+        INC     SLWSTR(R0)
+        DEC     SLWSTP(R0)
+        BR      20$
+90$:
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWCHX -- Compute one WOTS chain using a caller-owned mutable ADRS.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output (16 bytes)
+;   R2 = input (16 bytes)
+;   R3 = start index
+;   R4 = step count
+;   R5 = mutable ADRS (32 bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWCHX::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     R1,-(SP)
+        MOV     R0,-(SP)
+        MOV     2(SP),R0
+        MOV     R2,R1
+        MOV     #SLHN,R2
+        JSR     PC,SLWCPY
+        MOV     2(SP),R1
+
+        TST     R4
+        BEQ     90$
+        MOV     #16.,R2
+        SUB     R3,R2
+        BLE     90$
+        CMP     R2,R4
+        BHIS    10$
+        MOV     R2,R4
+10$:
+        MOV     2(SP),R1
+        MOV     (SP),R0
+        MOV     R4,SLWSTP(R0)
+        MOV     R3,SLWSTR(R0)
+20$:
+        MOV     (SP),R0
+        TST     SLWSTP(R0)
+        BEQ     90$
+        MOV     SLWSTR(R0),R3
+        MOVB    R3,SLAOHA(R5)
+        MOV     (SP),R0
+        MOV     R1,R2
+        MOV     R5,R4
+        JSR     PC,SLHTB1
+        MOV     (SP),R0
+        INC     SLWSTR(R0)
+        DEC     SLWSTP(R0)
+        BR      20$
+90$:
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWPKF -- Compute a WOTS public key from a signature and message digest.
+;
+;   R0 = context (SLDCSZ)
+;   R1 = output public key (560 bytes)
+;   R2 = WOTS signature (560 bytes)
+;   R3 = message digest (16 bytes)
+;   R4 = ADRS (32 bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWPKF::
+        PUSH    <R1,R2,R3,R4,R5>
+        MOV     #128.,-(SP)
+        MOV     R2,-(SP)
+        MOV     R1,-(SP)
+        MOV     R0,-(SP)
+        ADD     #SLLEN,R0
+        MOV     R3,R1
+        JSR     PC,SLWCLN
+        MOV     (SP),R0
+
+        ADD     #SLADR,R0
+        MOV     R4,R1
+        MOV     #SLHADZ,R2
+        JSR     PC,SLWCPY
+
+        CLR     R5
+10$:
+        DEC     6(SP)
+        BNE     20$
+        BPT
+20$:
+        CMP     R5,#SLHWLN
+        BHIS    90$
+        MOV     (SP),R0
+        MOVB    R5,<SLADR+SLAOCH>(R0)
+        CLRB    <SLADR+SLAOHA>(R0)
+        MOV     R0,R3
+        ADD     #SLLEN,R3
+        ADD     R5,R3
+        MOVB    (R3),R3
+        BIC     #177400,R3
+        MOV     #15.,R4
+        SUB     R3,R4
+        MOV     2(SP),R1
+        MOV     4(SP),R2
+        MOV     R5,-(SP)
+        MOV     R0,R5
+        ADD     #SLADR,R5
+        JSR     PC,SLWCHN
+        MOV     (SP)+,R5
+        MOV     2(SP),R1
+        ADD     #SLHN,R1
+        MOV     R1,2(SP)
+        MOV     4(SP),R2
+        ADD     #SLHN,R2
+        MOV     R2,4(SP)
+        INC     R5
+        BR      10$
+90$:
+        TST     (SP)+
+        TST     (SP)+
+        TST     (SP)+
+        TST     (SP)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWCPY -- Internal byte copy helper.
+;
+;   R0 = destination
+;   R1 = source
+;   R2 = byte count
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWCPY:
+        PUSH    <R3>
+        MOV     R2,R3
+        TST     R3
+        BEQ     90$
+10$:
+        MOVB    (R1)+,(R0)+
+        SOB     R3,10$
+90$:
+        POP     <R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; SLWZRO -- Internal byte clear helper.
+;
+;   R0 = destination
+;   R2 = byte count
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SLWZRO:
+        PUSH    <R1>
+        MOV     R2,R1
+        TST     R1
+        BEQ     90$
+10$:
+        CLRB    (R0)+
+        SOB     R1,10$
+90$:
+        POP     <R1>
+        RETURN
+
+        .END

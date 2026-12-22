@@ -1,0 +1,287 @@
+;======================================================================
+;  TSTAEADXR.MAC TSTAEXR
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTAEXR test harness and verification routines
+;  for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTAEXR
+;  VERSION:  1.00
+;----------------------------------------------------------------------
+;  Originally a direct port of the (now-removed) legacy test/tstaead.mac's
+;  RFC 8439 tests against AEXENC/AEXDEC (src/aeadxr.mac) instead of
+;  AEENCR/AEDECR; aeadxr.mac is now the only AEAD implementation. Proves
+;  the RFC 8439 ciphertext/tag and correctly rejects a tampered tag. See
+;  doc/tls-crypto.md.
+;======================================================================
+
+        .TITLE  TSTAEXR - AEAD-XR ChaCha20-Poly1305 RFC 8439 Tests
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+; Supervisor-safe AEAD argument-block call. Arguments are MACRO-11 source
+; operands, so callers use #SYMBOL for addresses and #VALUE for constants.
+.MACRO AECALL  ENTRY, CTX, KEY, NON, AAD, DAT, DLN, ALN
+        MOV     CTX,AEARG+AE.CTX
+        MOV     KEY,AEARG+AE.KEY
+        MOV     NON,AEARG+AE.NON
+        MOV     AAD,AEARG+AE.AAD
+        MOV     DAT,AEARG+AE.DAT
+        MOV     DLN,AEARG+AE.DLN
+        MOV     ALN,AEARG+AE.ALN
+        MOV     #AEARG,R0
+        JSR     PC,ENTRY
+.ENDM
+
+        .PSECT  CONST,D,RO
+LABE1:  .ASCIZ  /AEAD-XR vec1 encrypt (K=KEY1 N=NON1 AAD=AAD1 PT=PLTXT1)/
+        .EVEN
+LABE2:  .ASCIZ  /AEAD-XR vec1 decrypt (CT=EXCTAG -> PT=PLTXT1)/
+        .EVEN
+LABE3:  .ASCIZ  /AEAD-XR vec1 tampered tag (expect reject)/
+        .EVEN
+LABE4:  .ASCIZ  /AEAD-XR vec2 non16 roundtrip (AAD=5 PT=6)/
+        .EVEN
+
+KEY1:   .BYTE   ^X1C,^X92,^X40,^X0A5,^X0EB,^X55,^X0D3,^X8A
+        .BYTE   ^X0F3,^X33,^X88,^X86,^X04,^X0F6,^X0B5,^X0F0
+        .BYTE   ^X47,^X39,^X17,^X0C1,^X40,^X2B,^X80,^X09
+        .BYTE   ^X9D,^X0CA,^X5C,^X0BC,^X20,^X70,^X75,^X0C0
+        .EVEN
+
+NON1:   .BYTE   ^X00,^X00,^X00,^X00,^X01,^X02,^X03,^X04
+        .BYTE   ^X05,^X06,^X07,^X08
+        .EVEN
+
+AAD1:   .BYTE   ^X50,^X51,^X52,^X53,^X0C0,^X0C1,^X0C2,^X0C3
+        .BYTE   ^X0C4,^X0C5,^X0C6,^X0C7
+AADLN   = 12.
+        .EVEN
+
+PLTXT1: .ASCIZ  /Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it./
+PTLEN   = 114.
+CTLEN   = PTLEN+16.
+CTHX    = CTLEN*2
+        .EVEN
+
+EXCTAG: .ASCII  /61AF9619629B5FE123D030E198FC44F15A9F5CB37041F4CFF1406645C77580A4/
+        .ASCII  /5138E05E231B16BEFE9EC6476A4467F3BFA3A3317F010A46DEE43B75335594CD/
+        .ASCII  /322D8E466D4593808881B50BA24484C440B0022A078C22AC3EBCDCF4FC2EC745/
+        .ASCII  /9181E92BF5A2B861D69939022C244335624A3FA25BAE35839B3F4FB9AC7A9DE6/
+        .ASCIZ  /DCA6/
+        .EVEN
+
+SMAAD:  .BYTE   ^X01,^X02,^X03,^X04,^X05
+SMALN   = 5.
+        .EVEN
+SMTXT:  .ASCIZ  /PDP11!/
+SMLEN   = 6.
+        .EVEN
+
+        .PSECT  DATA,D,RW
+CTXA:   .BLKB   AEXCSZ
+AEARG:  .BLKB   AE.ASZ
+BUF1:   .BLKB   CTLEN
+BUF2:   .BLKB   CTLEN
+BUF3:   .BLKB   SMLEN+16.
+HXBUF:  .BLKB   CTHX+1
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+        ;--------------------------------------------------------------
+        ; Test 1: RFC 8439 encrypt vector
+        ;--------------------------------------------------------------
+        MOV     #PLTXT1,R0
+        MOV     #BUF1,R1
+        MOV     #PTLEN,R2
+        JSR     PC,CPYBY
+
+        AECALL  AEXENC,#CTXA,#KEY1,#NON1,#AAD1,#BUF1,#PTLEN,#AADLN
+
+        MOV     #BUF1,R0
+        MOV     #HXBUF,R1
+        MOV     #CTHX,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABE1,R0
+        MOV     #EXCTAG,R1
+        MOV     #HXBUF,R2
+        JSR     PC,VERIFY
+
+        ;--------------------------------------------------------------
+        ; Test 2: RFC 8439 decrypt vector
+        ;--------------------------------------------------------------
+        MOV     #LABE2,R0
+        .MSG    <"INFO: %I">,R0
+
+        MOV     #EXCTAG,R0
+        MOV     #BUF2,R1
+        MOV     #CTLEN,R2
+        JSR     PC,HXDEC
+
+        AECALL  AEXDEC,#CTXA,#KEY1,#NON1,#AAD1,#BUF2,#PTLEN,#AADLN
+
+        TST     R0
+        BEQ     10$
+        JMP     FAIL
+10$:
+        MOV     #BUF2,R0
+        MOV     #PLTXT1,R1
+        MOV     #PTLEN,R2
+        JSR     PC,CMPBY
+        TST     R0
+        BEQ     20$
+        JMP     FAIL
+20$:
+        .MSG    <"PASS">
+
+        ;--------------------------------------------------------------
+        ; Test 3: Tampered tag must fail
+        ;--------------------------------------------------------------
+        MOV     #LABE3,R0
+        .MSG    <"INFO: %I">,R0
+
+        MOV     #EXCTAG,R0
+        MOV     #BUF2,R1
+        MOV     #CTLEN,R2
+        JSR     PC,HXDEC
+
+        INCB    BUF2+PTLEN+15.
+
+        AECALL  AEXDEC,#CTXA,#KEY1,#NON1,#AAD1,#BUF2,#PTLEN,#AADLN
+
+        CMP     R0,#1.
+        BEQ     30$
+        JMP     FAIL
+30$:
+        .MSG    <"PASS">
+
+        ;--------------------------------------------------------------
+        ; Test 4: Non-16-byte roundtrip
+        ;--------------------------------------------------------------
+        MOV     #LABE4,R0
+        .MSG    <"INFO: %I">,R0
+
+        MOV     #SMTXT,R0
+        MOV     #BUF3,R1
+        MOV     #SMLEN,R2
+        JSR     PC,CPYBY
+
+        AECALL  AEXENC,#CTXA,#KEY1,#NON1,#SMAAD,#BUF3,#SMLEN,#SMALN
+        AECALL  AEXDEC,#CTXA,#KEY1,#NON1,#SMAAD,#BUF3,#SMLEN,#SMALN
+
+        TST     R0
+        BEQ     40$
+        JMP     FAIL
+40$:
+        MOV     #BUF3,R0
+        MOV     #SMTXT,R1
+        MOV     #SMLEN,R2
+        JSR     PC,CMPBY
+        TST     R0
+        BEQ     50$
+        JMP     FAIL
+50$:
+        .MSG    <"PASS">
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+FAIL:   .MSG    <"FAIL">
+        EXIT$S
+
+; ---------------------------------------------------------------------
+; CPYBY - Copy R2 bytes from R0 to R1
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+CPYBY:
+        TST     R2
+        BEQ     90$
+10$:
+        MOVB    (R0)+,(R1)+
+        DEC     R2
+        BNE     10$
+90$:    RETURN
+
+; ---------------------------------------------------------------------
+; CMPBY - Compare R2 bytes at R0 and R1
+; Out: R0 = 0 equal, 1 different
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+CMPBY:
+        PUSH    <R3>
+        MOV     R2,R3
+10$:
+        TST     R3
+        BEQ     90$
+        CMPB    (R0)+,(R1)+
+        BNE     95$
+        DEC     R3
+        BR      10$
+90$:    CLR     R0
+        POP     <R3>
+        RETURN
+95$:    MOV     #1.,R0
+        POP     <R3>
+        RETURN
+
+; ---------------------------------------------------------------------
+; HXNIB - Convert ASCII hex in R0 to nibble (0..15)
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+HXNIB:
+        BIC     #177400,R0
+        CMP     R0,#'9
+        BGT     10$
+        SUB     #'0,R0
+        RETURN
+10$:    CMP     R0,#'F
+        BGT     20$
+        SUB     #'A,R0
+        ADD     #10.,R0
+        RETURN
+20$:    SUB     #'a,R0
+        ADD     #10.,R0
+        RETURN
+
+; ---------------------------------------------------------------------
+; HXDEC - Decode ASCII hex string to binary
+; In : R0=hex ASCIZ, R1=dst, R2=byte count
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+HXDEC:
+        PUSH    <R3,R4,R5>
+        MOV     R0,R4
+10$:
+        TST     R2
+        BEQ     90$
+
+        MOVB    (R4)+,R0
+        JSR     PC,HXNIB
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        ASL     R0
+        MOV     R0,R3
+
+        MOVB    (R4)+,R0
+        JSR     PC,HXNIB
+        BIS     R0,R3
+        MOVB    R3,(R1)+
+
+        DEC     R2
+        BR      10$
+90$:    POP     <R5,R4,R3>
+        RETURN
+
+        .DSABL  LSB
+        .END    START

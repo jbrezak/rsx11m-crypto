@@ -1,0 +1,52 @@
+;======================================================================
+;  RNGRST.MAC RNGRST
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  RESTORE: absorb a 32-byte binary seed file into RN0:.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   RNGRST
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  RNGRST
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  RETURN, CALL
+        .INCLUDE /rngcli.inc/
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; RNGRST - Read the seed file and mix it into the RN0: pool
+;
+; Inputs:
+;   R0 = filespec address
+;   R1 = filespec length
+;   R5 = context (RNLUN assigned to RN0:)
+;
+; Output:
+;   C clear on success; else C set and R0 = RXE.xx.
+;   R1-R4 clobbered.  Seed buffers erased.
+;
+; Errors:
+;   RXE.FI  file is not one 32-byte record followed by EOF
+;   RXE.QI  RN0: write or read failed
+;   RXE.CM  RN0: output equals the seed
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RNGRST::
+        CALL    SFGET
+        BCS     80$
+        CALL    RNABS
+        BCS     90$
+        JMP     RNCLR                   ; returns with C clear
+80$:    MOV     #RXE.FI,R0
+90$:    CALL    RNCLR
+        SEC
+        RETURN
+
+        .END

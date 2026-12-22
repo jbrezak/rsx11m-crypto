@@ -1,0 +1,317 @@
+;======================================================================
+;  TSTAES256.MAC TSTAES
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  AES-256 core block test coverage using verified FIPS 197 and
+;  NIST SP 800-38A vectors.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTAES
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTAES - AES-256 core
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+.MACRO TVFY LBL, ACT, EXP, LEN, ?VFYOK, ?VFYDN
+        MOV     #ACT,R0
+        MOV     #EXP,R1
+        MOV     #LEN,R2
+        JSR     PC,CMPBY
+        BEQ     VFYOK
+        MOV     #EXP,R0
+        MOV     #HEXEXP,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #ACT,R0
+        MOV     #HEXACT,R1
+        MOV     #<LEN+LEN>,R2
+        JSR     PC,HEXENC
+        MOV     #FL'LBL',R0
+        MOV     #HEXEXP,R1
+        MOV     #HEXACT,R2
+        JSR     PC,VERIFY
+        INC     NFAIL
+        BR      VFYDN
+VFYOK:
+        MOV     #OK'LBL',R0
+        JSR     PC,MSGOUT
+VFYDN:
+.ENDM
+
+        .PSECT  AES$DAT,D,RO
+
+KEYINC: .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .EVEN
+KSCH1:  .BYTE   ^X0A5,^X73,^X0C2,^X9F,^X0A1,^X76,^X0C4,^X98
+        .BYTE   ^X0A9,^X7F,^X0CE,^X93,^X0A5,^X72,^X0C0,^X9C
+        .EVEN
+
+KEY256: .BYTE   ^X60,^X3D,^X0EB,^X10,^X15,^X0CA,^X71,^X0BE
+        .BYTE   ^X2B,^X73,^X0AE,^X0F0,^X85,^X7D,^X77,^X81
+        .BYTE   ^X1F,^X35,^X2C,^X07,^X3B,^X61,^X08,^X0D7
+        .BYTE   ^X2D,^X98,^X10,^X0A3,^X09,^X14,^X0DF,^X0F4
+        .EVEN
+
+PT1:    .BYTE   ^X6B,^X0C1,^X0BE,^X0E2,^X2E,^X40,^X9F,^X96
+        .BYTE   ^X0E9,^X3D,^X7E,^X11,^X73,^X93,^X17,^X2A
+        .EVEN
+CT1:    .BYTE   ^X0F3,^X0EE,^X0D1,^X0BD,^X0B5,^X0D2,^X0A0,^X3C
+        .BYTE   ^X06,^X4B,^X5A,^X7E,^X3D,^X0B1,^X81,^X0F8
+        .EVEN
+PT2:    .BYTE   ^X0AE,^X2D,^X8A,^X57,^X1E,^X03,^X0AC,^X9C
+        .BYTE   ^X9E,^X0B7,^X6F,^X0AC,^X45,^X0AF,^X8E,^X51
+        .EVEN
+CT2:    .BYTE   ^X59,^X1C,^X0CB,^X10,^X0D4,^X10,^X0ED,^X26
+        .BYTE   ^X0DC,^X5B,^X0A7,^X4A,^X31,^X36,^X28,^X70
+        .EVEN
+PT3:    .BYTE   ^X30,^X0C8,^X1C,^X46,^X0A3,^X5C,^X0E4,^X11
+        .BYTE   ^X0E5,^X0FB,^X0C1,^X19,^X1A,^X0A,^X52,^X0EF
+        .EVEN
+CT3:    .BYTE   ^X0B6,^X0ED,^X21,^X0B9,^X9C,^X0A6,^X0F4,^X0F9
+        .BYTE   ^X0F1,^X53,^X0E7,^X0B1,^X0BE,^X0AF,^X0ED,^X1D
+        .EVEN
+PT4:    .BYTE   ^X0F6,^X9F,^X24,^X45,^X0DF,^X4F,^X9B,^X17
+        .BYTE   ^X0AD,^X2B,^X41,^X7B,^X0E6,^X6C,^X37,^X10
+        .EVEN
+CT4:    .BYTE   ^X23,^X30,^X4B,^X7A,^X39,^X0F9,^X0F3,^X0FF
+        .BYTE   ^X06,^X7D,^X8D,^X8F,^X9E,^X24,^X0EC,^X0C7
+        .EVEN
+
+ZERO32: .BLKB   32.
+        .EVEN
+ZERO16: .BLKB   16.
+        .EVEN
+CTZRO:  .BYTE   ^X0DC,^X95,^X0C0,^X78,^X0A2,^X40,^X89,^X89
+        .BYTE   ^X0AD,^X48,^X0A2,^X14,^X92,^X84,^X20,^X87
+        .EVEN
+
+OKKEXP: .ASCIZ  /AES key schedule: PASS/
+FLKEXP: .ASCIZ  /AES key schedule: FAIL/
+OKECB1: .ASCIZ  /AES ECB block 1: PASS/
+FLECB1: .ASCIZ  /AES ECB block 1: FAIL/
+OKDEC1: .ASCIZ  /AES decrypt block 1: PASS/
+FLDEC1: .ASCIZ  /AES decrypt block 1: FAIL/
+OKECB2: .ASCIZ  /AES ECB block 2: PASS/
+FLECB2: .ASCIZ  /AES ECB block 2: FAIL/
+OKECB3: .ASCIZ  /AES ECB block 3: PASS/
+FLECB3: .ASCIZ  /AES ECB block 3: FAIL/
+OKECB4: .ASCIZ  /AES ECB block 4: PASS/
+FLECB4: .ASCIZ  /AES ECB block 4: FAIL/
+OKZERO: .ASCIZ  /AES zero vector: PASS/
+FLZERO: .ASCIZ  /AES zero vector: FAIL/
+OKRNDT: .ASCIZ  /AES in-place roundtrip: PASS/
+FLRNDT: .ASCIZ  /AES in-place roundtrip: FAIL/
+OKALTD: .ASCIZ  /AES alternating dispatch: PASS/
+FLALTD: .ASCIZ  /AES alternating dispatch: FAIL/
+MSGPAS: .ASCIZ  /PASS/
+MSGFAL: .ASCIZ  /FAIL/
+        .EVEN
+
+        .PSECT  AES$WRK,D,RW
+AESCTX: .BLKB   AESCSZ
+AESBLK: .BLKB   16.
+RKTMP:  .BLKB   16.             ; unsliced round key (UNSLK output)
+HEXEXP: .BLKB   65.
+HEXACT: .BLKB   65.
+NFAIL:  .BLKW   1
+        .EVEN
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        MOV     #KEYINC,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESINI
+        MOV     #AESCTX+32.,R0          ; round keys are stored sliced:
+        JSR     PC,UNSLK                ;   unslice to bytes into RKTMP
+        TVFY    KEXP, RKTMP, KSCH1, 16.
+
+        MOV     #KEY256,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESINI
+
+        MOV     #PT1,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ECB1, AESBLK, CT1, 16.
+
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESDEC
+        TVFY    DEC1, AESBLK, PT1, 16.
+
+        MOV     #PT2,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ECB2, AESBLK, CT2, 16.
+
+        MOV     #PT3,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ECB3, AESBLK, CT3, 16.
+
+        MOV     #PT4,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ECB4, AESBLK, CT4, 16.
+
+        MOV     #ZERO32,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESINI
+        MOV     #ZERO16,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ZERO, AESBLK, CTZRO, 16.
+
+        MOV     #KEY256,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESINI
+        MOV     #PT1,R0
+        MOV     #AESBLK,R1
+        MOV     #16.,R2
+        JSR     PC,CPYBY
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESDEC
+        TVFY    RNDT, AESBLK, PT1, 16.
+
+        MOV     #AESBLK,R0
+        MOV     #AESCTX,R4
+        JSR     PC,AESENC
+        TVFY    ALTD, AESBLK, CT1, 16.
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        JSR     PC,MSGOUT
+        EXIT$S
+90$:
+        MOV     #MSGFAL,R0
+        JSR     PC,MSGOUT
+        EXIT$S
+
+;----------------------------------------------------------------------
+; UNSLK - Convert one sliced round key (8 plane words) to 16 bytes
+;
+; Test helper, deliberately simple and NOT constant time.  Plane k holds
+; bit k of every byte; FIPS byte i sits in lane 4*(i mod 4) + i/4.
+;
+; Inputs:
+;   R0 = sliced round key
+; Output:
+;   RKTMP = the 16 key bytes.  All registers preserved.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+UNSLK:
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     #RKTMP,R1
+        CLR     R2                      ; R2 = byte index i
+10$:    MOV     R2,R3
+        BIC     #177774,R3
+        ASH     #2,R3                   ; 4*(i mod 4)
+        MOV     R2,R4
+        ASH     #-2,R4
+        ADD     R4,R3                   ; R3 = lane
+        NEG     R3                      ; right-shift count
+        CLR     R4                      ; byte being rebuilt
+        MOV     #7,R5                   ; plane k, 7 down to 0
+20$:    MOV     R5,-(SP)
+        ASL     R5
+        ADD     R0,R5
+        MOV     (R5),R5                 ; plane word
+        ASH     R3,R5
+        BIC     #177776,R5              ; this lane's bit
+        ASL     R4
+        BIS     R5,R4
+        MOV     (SP)+,R5
+        DEC     R5
+        BGE     20$
+        MOVB    R4,(R1)+
+        INC     R2
+        CMP     R2,#16.
+        BLO     10$
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .ENABL  LSB
+CPYBY:
+        TST     R2
+        BEQ     90$
+10$:
+        MOVB    (R0)+,(R1)+
+        SOB     R2,10$
+90$:
+        RETURN
+
+        .ENABL  LSB
+CMPBY:
+        TST     R2
+        BEQ     90$
+10$:
+        CMPB    (R0)+,(R1)+
+        BNE     95$
+        SOB     R2,10$
+90$:
+        CLR     R0
+        TST     R0
+        RETURN
+95$:
+        MOV     #1.,R0
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+MSGOUT:
+        .MSG    <"%I">,R0
+        RETURN
+
+        .DSABL  LSB
+        .END    START

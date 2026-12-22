@@ -1,0 +1,1810 @@
+;======================================================================
+;  P256SCM.MAC P256SCM
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  P-256 scalar multiply layer.  This module returns affine points because
+;  the ECDSA signing and verification paths need affine X coordinates.
+;
+;  P25SCM uses the Phase 5b fixed 256-iteration scalar ladder.  It avoids
+;  scalar-dependent dispatch, top-bit scans, and scalar-bit branches.
+;
+;  No data psect or static tables are used.  Constants are equates and
+;  are copied into caller-owned workspace with MOV instructions.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   P256SCM
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  P256CM - P-256 scalar multiply
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; P25SSZ workspace layout (1248. bytes total):
+;
+;   SCWPT  =    0. : P25CSZ sub-workspace for field/point operations
+;   SCJ0   =  768. : Jacobian ladder point R0 (X,Y,Z -- 3 x 32 bytes)
+;   SCJ1   =  864. : Jacobian ladder point R1 (X,Y,Z -- 3 x 32 bytes)
+;   SCJT   =  960. : Jacobian add result T (96 bytes)
+;   SCJD   = 1056. : Jacobian double scratch D (96 bytes)
+;   SCAF   = 1152. : affine base/output scratch (X,Y -- 2 x 32 bytes)
+;   SCTMP  = 1216. : scalar/field temp; word 0 = ladder swap-state flag
+;   SCEND  = 1248. : (sentinel -- total workspace size)
+;----------------------------------------------------------------------
+SCWPT   = 0.                    ; P25CSZ point workspace
+SCJ0    = 768.                  ; Jacobian ladder point R0
+SCJ1    = 864.
+SCJT    = 960.                  ; Jacobian ladder temporary
+SCJD    = 1056.                 ; Jacobian double temporary
+SCAF    = 1152.                 ; affine base/output scratch
+SCTMP   = 1216.                 ; scalar/field temp, first word is swap
+SCEND   = 1248.
+
+;======================================================================
+; P-256 scalar constants (little-endian, word 0 = least significant)
+;
+; N2M00-N2M15: n-1, the P-256 group order minus 1 (FIPS 186-5 Table D.1)
+;   Used by SCLNM1 to supply the n-1 endpoint scalar for the ladder.
+;
+; G2X00-G2X15: Gx, P-256 base point X coordinate (FIPS 186-5 Table D.1)
+; G2Y00-G2Y15: Gy, P-256 base point Y coordinate (FIPS 186-5 Table D.1)
+;   Loaded by SCLG into caller-supplied affine point buffer.
+;======================================================================
+N2M00 = 022520
+N2M01 = 176143
+N2M02 = 145302
+N2M03 = 171671
+N2M04 = 117204
+N2M05 = 123427
+N2M06 = 175255
+N2M07 = 136346
+N2M08 = 177777
+N2M09 = 177777
+N2M10 = 177777
+N2M11 = 177777
+N2M12 = 000000
+N2M13 = 000000
+N2M14 = 177777
+N2M15 = 177777
+
+G2X00 = 141226
+G2X01 = 154230
+G2X02 = 034505
+G2X03 = 172241
+G2X04 = 031640
+G2X05 = 026753
+G2X06 = 076601
+G2X07 = 073403
+G2X08 = 040362
+G2X09 = 061644
+G2X10 = 163345
+G2X11 = 174274
+G2X12 = 041107
+G2X13 = 160454
+G2X14 = 150762
+G2X15 = 065427
+
+G2Y00 = 050765
+G2Y01 = 033677
+G2Y02 = 040150
+G2Y03 = 145666
+G2Y04 = 057316
+G2Y05 = 065461
+G2Y06 = 031527
+G2Y07 = 025716
+G2Y08 = 117026
+G2Y09 = 076017
+G2Y10 = 165512
+G2Y11 = 107347
+G2Y12 = 077633
+G2Y13 = 177032
+G2Y14 = 041342
+G2Y15 = 047743
+
+;----------------------------------------------------------------------
+; SCLG -- load affine base point G into destination
+;
+; Input:
+;   R0 = destination, 64 bytes
+;----------------------------------------------------------------------
+SCLG:
+        .ENABL  LSB
+        MOV     #G2X00,(R0)
+        MOV     #G2X01,2.(R0)
+        MOV     #G2X02,4.(R0)
+        MOV     #G2X03,6.(R0)
+        MOV     #G2X04,8.(R0)
+        MOV     #G2X05,10.(R0)
+        MOV     #G2X06,12.(R0)
+        MOV     #G2X07,14.(R0)
+        MOV     #G2X08,16.(R0)
+        MOV     #G2X09,18.(R0)
+        MOV     #G2X10,20.(R0)
+        MOV     #G2X11,22.(R0)
+        MOV     #G2X12,24.(R0)
+        MOV     #G2X13,26.(R0)
+        MOV     #G2X14,28.(R0)
+        MOV     #G2X15,30.(R0)
+        MOV     #G2Y00,32.(R0)
+        MOV     #G2Y01,34.(R0)
+        MOV     #G2Y02,36.(R0)
+        MOV     #G2Y03,38.(R0)
+        MOV     #G2Y04,40.(R0)
+        MOV     #G2Y05,42.(R0)
+        MOV     #G2Y06,44.(R0)
+        MOV     #G2Y07,46.(R0)
+        MOV     #G2Y08,48.(R0)
+        MOV     #G2Y09,50.(R0)
+        MOV     #G2Y10,52.(R0)
+        MOV     #G2Y11,54.(R0)
+        MOV     #G2Y12,56.(R0)
+        MOV     #G2Y13,58.(R0)
+        MOV     #G2Y14,60.(R0)
+        MOV     #G2Y15,62.(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; GM2..GM7 -- precomputed small multiples of G (2G through 7G), affine.
+; Independently computed and verified against the `cryptography`
+; library before being embedded here (numerically identical to the
+; standalone O3 prototypes' G2X/G2Y..G7X/G7Y in the since-removed
+; src/p256scb.mac and src/p256sc3.mac -- see git history -- renamed
+; GM2..GM7 here since G2X/G2Y above already names G's OWN affine
+; coordinates in this file's existing convention, not "2*G").
+;----------------------------------------------------------------------
+GM2X00 = 114570
+GM2X01 = 043546
+GM2X02 = 044374
+GM2X03 = 123013
+GM2X04 = 015465
+GM2X05 = 073762
+GM2X06 = 064742
+GM2X07 = 140211
+GM2X08 = 015303
+GM2X09 = 002265
+GM2X10 = 034003
+GM2X11 = 105122
+GM2X12 = 047576
+GM2X13 = 106403
+GM2X14 = 075430
+GM2X15 = 076362
+
+GM2Y00 = 071721
+GM2Y01 = 021170
+GM2Y02 = 133635
+GM2Y03 = 117004
+GM2Y04 = 101051
+GM2Y05 = 036351
+GM2Y06 = 126746
+GM2Y07 = 135175
+GM2Y08 = 030333
+GM2Y09 = 117564
+GM2Y10 = 115306
+GM2Y11 = 024475
+GM2Y12 = 150100
+GM2Y13 = 155616
+GM2Y14 = 052420
+GM2Y15 = 003567
+
+GM3X00 = 176554
+GM3X01 = 143347
+GM3X02 = 063033
+GM3X03 = 175501
+GM3X04 = 124605
+GM3X05 = 167655
+GM3X06 = 133441
+GM3X07 = 163306
+GM3X08 = 170545
+GM3X09 = 016513
+GM3X10 = 167625
+GM3X11 = 144367
+GM3X12 = 005104
+GM3X13 = 123063
+GM3X14 = 162321
+GM3X15 = 057313
+
+GM3Y00 = 050062
+GM3Y01 = 121175
+GM3Y02 = 130447
+GM3Y03 = 115171
+GM3Y04 = 134075
+GM3Y05 = 034117
+GM3Y06 = 130066
+GM3Y07 = 154052
+GM3Y08 = 121354
+GM3Y09 = 015144
+GM3Y10 = 003316
+GM3Y11 = 033513
+GM3Y12 = 177576
+GM3Y13 = 044630
+GM3Y14 = 062014
+GM3Y15 = 103464
+
+GM4X00 = 004122
+GM4X01 = 065403
+GM4X02 = 001104
+GM4X03 = 050223
+GM4X04 = 113357
+GM4X05 = 074125
+GM4X06 = 161333
+GM4X07 = 001437
+GM4X08 = 025720
+GM4X09 = 117346
+GM4X10 = 157145
+GM4X11 = 120055
+GM4X12 = 107673
+GM4X13 = 031320
+GM4X14 = 045065
+GM4X15 = 161123
+
+GM4Y00 = 154306
+GM4Y01 = 014116
+GM4Y02 = 141077
+GM4Y03 = 056102
+GM4Y04 = 160005
+GM4Y05 = 171416
+GM4Y06 = 113303
+GM4Y07 = 047374
+GM4Y08 = 026566
+GM4Y09 = 155206
+GM4Y10 = 167137
+GM4Y11 = 014737
+GM4Y12 = 036307
+GM4Y13 = 046143
+GM4Y14 = 053532
+GM4Y15 = 160361
+
+GM5X00 = 031755
+GM5X01 = 141720
+GM5X02 = 045015
+GM5X03 = 020525
+GM5X04 = 162444
+GM5X05 = 017533
+GM5X06 = 101375
+GM5X07 = 167614
+GM5X08 = 107737
+GM5X09 = 004146
+GM5X10 = 144126
+GM5X11 = 153604
+GM5X12 = 040322
+GM5X13 = 050521
+GM5X14 = 005572
+GM5X15 = 050531
+
+GM5Y00 = 066644
+GM5Y01 = 176641
+GM5Y02 = 135504
+GM5Y03 = 150720
+GM5Y04 = 004210
+GM5Y05 = 152330
+GM5Y06 = 027400
+GM5Y07 = 006401
+GM5Y08 = 074446
+GM5Y09 = 137612
+GM5Y10 = 137466
+GM5Y11 = 105341
+GM5Y12 = 071175
+GM5Y13 = 110112
+GM5Y14 = 076650
+GM5Y15 = 160301
+
+GM6X00 = 110651
+GM6X01 = 036042
+GM6X02 = 125351
+GM6X03 = 143260
+GM6X04 = 012664
+GM6X05 = 165662
+GM6X06 = 072015
+GM6X07 = 001114
+GM6X08 = 156743
+GM6X09 = 134227
+GM6X10 = 022054
+GM6X11 = 111323
+GM6X12 = 060054
+GM6X13 = 073244
+GM6X14 = 013452
+GM6X15 = 130032
+
+GM6Y00 = 077742
+GM6Y01 = 107707
+GM6Y02 = 044123
+GM6Y03 = 176574
+GM6Y04 = 013275
+GM6Y05 = 016176
+GM6Y06 = 173560
+GM6Y07 = 016000
+GM6Y08 = 001571
+GM6Y09 = 175647
+GM6Y10 = 007055
+GM6Y11 = 067754
+GM6Y12 = 155325
+GM6Y13 = 031067
+GM6Y14 = 010164
+GM6Y15 = 164134
+
+GM7X00 = 131243
+GM7X01 = 030607
+GM7X02 = 024160
+GM7X03 = 030006
+GM7X04 = 167533
+GM7X05 = 124017
+GM7X06 = 174270
+GM7X07 = 077371
+GM7X08 = 175540
+GM7X09 = 076001
+GM7X10 = 030146
+GM7X11 = 022673
+GM7X12 = 075506
+GM7X13 = 120277
+GM7X14 = 035557
+GM7X15 = 107123
+
+GM7Y00 = 000264
+GM7Y01 = 140764
+GM7Y02 = 015206
+GM7Y03 = 142536
+GM7Y04 = 015441
+GM7Y05 = 145404
+GM7Y06 = 033063
+GM7Y07 = 051707
+GM7Y08 = 110000
+GM7Y09 = 123365
+GM7Y10 = 117603
+GM7Y11 = 066406
+GM7Y12 = 014066
+GM7Y13 = 160063
+GM7Y14 = 016675
+GM7Y15 = 071753
+
+;----------------------------------------------------------------------
+; SCLM2..SCLM7 -- load GM2..GM7 into destination from instruction
+; immediates, following SCLG's pattern for G.
+;
+; Input:
+;   R0 = destination, 64 bytes
+;----------------------------------------------------------------------
+SCLM2:
+        .ENABL  LSB
+        MOV     #GM2X00,(R0)
+        MOV     #GM2X01,2.(R0)
+        MOV     #GM2X02,4.(R0)
+        MOV     #GM2X03,6.(R0)
+        MOV     #GM2X04,8.(R0)
+        MOV     #GM2X05,10.(R0)
+        MOV     #GM2X06,12.(R0)
+        MOV     #GM2X07,14.(R0)
+        MOV     #GM2X08,16.(R0)
+        MOV     #GM2X09,18.(R0)
+        MOV     #GM2X10,20.(R0)
+        MOV     #GM2X11,22.(R0)
+        MOV     #GM2X12,24.(R0)
+        MOV     #GM2X13,26.(R0)
+        MOV     #GM2X14,28.(R0)
+        MOV     #GM2X15,30.(R0)
+        MOV     #GM2Y00,32.(R0)
+        MOV     #GM2Y01,34.(R0)
+        MOV     #GM2Y02,36.(R0)
+        MOV     #GM2Y03,38.(R0)
+        MOV     #GM2Y04,40.(R0)
+        MOV     #GM2Y05,42.(R0)
+        MOV     #GM2Y06,44.(R0)
+        MOV     #GM2Y07,46.(R0)
+        MOV     #GM2Y08,48.(R0)
+        MOV     #GM2Y09,50.(R0)
+        MOV     #GM2Y10,52.(R0)
+        MOV     #GM2Y11,54.(R0)
+        MOV     #GM2Y12,56.(R0)
+        MOV     #GM2Y13,58.(R0)
+        MOV     #GM2Y14,60.(R0)
+        MOV     #GM2Y15,62.(R0)
+        RETURN
+
+SCLM3:
+        .ENABL  LSB
+        MOV     #GM3X00,(R0)
+        MOV     #GM3X01,2.(R0)
+        MOV     #GM3X02,4.(R0)
+        MOV     #GM3X03,6.(R0)
+        MOV     #GM3X04,8.(R0)
+        MOV     #GM3X05,10.(R0)
+        MOV     #GM3X06,12.(R0)
+        MOV     #GM3X07,14.(R0)
+        MOV     #GM3X08,16.(R0)
+        MOV     #GM3X09,18.(R0)
+        MOV     #GM3X10,20.(R0)
+        MOV     #GM3X11,22.(R0)
+        MOV     #GM3X12,24.(R0)
+        MOV     #GM3X13,26.(R0)
+        MOV     #GM3X14,28.(R0)
+        MOV     #GM3X15,30.(R0)
+        MOV     #GM3Y00,32.(R0)
+        MOV     #GM3Y01,34.(R0)
+        MOV     #GM3Y02,36.(R0)
+        MOV     #GM3Y03,38.(R0)
+        MOV     #GM3Y04,40.(R0)
+        MOV     #GM3Y05,42.(R0)
+        MOV     #GM3Y06,44.(R0)
+        MOV     #GM3Y07,46.(R0)
+        MOV     #GM3Y08,48.(R0)
+        MOV     #GM3Y09,50.(R0)
+        MOV     #GM3Y10,52.(R0)
+        MOV     #GM3Y11,54.(R0)
+        MOV     #GM3Y12,56.(R0)
+        MOV     #GM3Y13,58.(R0)
+        MOV     #GM3Y14,60.(R0)
+        MOV     #GM3Y15,62.(R0)
+        RETURN
+
+SCLM4:
+        .ENABL  LSB
+        MOV     #GM4X00,(R0)
+        MOV     #GM4X01,2.(R0)
+        MOV     #GM4X02,4.(R0)
+        MOV     #GM4X03,6.(R0)
+        MOV     #GM4X04,8.(R0)
+        MOV     #GM4X05,10.(R0)
+        MOV     #GM4X06,12.(R0)
+        MOV     #GM4X07,14.(R0)
+        MOV     #GM4X08,16.(R0)
+        MOV     #GM4X09,18.(R0)
+        MOV     #GM4X10,20.(R0)
+        MOV     #GM4X11,22.(R0)
+        MOV     #GM4X12,24.(R0)
+        MOV     #GM4X13,26.(R0)
+        MOV     #GM4X14,28.(R0)
+        MOV     #GM4X15,30.(R0)
+        MOV     #GM4Y00,32.(R0)
+        MOV     #GM4Y01,34.(R0)
+        MOV     #GM4Y02,36.(R0)
+        MOV     #GM4Y03,38.(R0)
+        MOV     #GM4Y04,40.(R0)
+        MOV     #GM4Y05,42.(R0)
+        MOV     #GM4Y06,44.(R0)
+        MOV     #GM4Y07,46.(R0)
+        MOV     #GM4Y08,48.(R0)
+        MOV     #GM4Y09,50.(R0)
+        MOV     #GM4Y10,52.(R0)
+        MOV     #GM4Y11,54.(R0)
+        MOV     #GM4Y12,56.(R0)
+        MOV     #GM4Y13,58.(R0)
+        MOV     #GM4Y14,60.(R0)
+        MOV     #GM4Y15,62.(R0)
+        RETURN
+
+SCLM5:
+        .ENABL  LSB
+        MOV     #GM5X00,(R0)
+        MOV     #GM5X01,2.(R0)
+        MOV     #GM5X02,4.(R0)
+        MOV     #GM5X03,6.(R0)
+        MOV     #GM5X04,8.(R0)
+        MOV     #GM5X05,10.(R0)
+        MOV     #GM5X06,12.(R0)
+        MOV     #GM5X07,14.(R0)
+        MOV     #GM5X08,16.(R0)
+        MOV     #GM5X09,18.(R0)
+        MOV     #GM5X10,20.(R0)
+        MOV     #GM5X11,22.(R0)
+        MOV     #GM5X12,24.(R0)
+        MOV     #GM5X13,26.(R0)
+        MOV     #GM5X14,28.(R0)
+        MOV     #GM5X15,30.(R0)
+        MOV     #GM5Y00,32.(R0)
+        MOV     #GM5Y01,34.(R0)
+        MOV     #GM5Y02,36.(R0)
+        MOV     #GM5Y03,38.(R0)
+        MOV     #GM5Y04,40.(R0)
+        MOV     #GM5Y05,42.(R0)
+        MOV     #GM5Y06,44.(R0)
+        MOV     #GM5Y07,46.(R0)
+        MOV     #GM5Y08,48.(R0)
+        MOV     #GM5Y09,50.(R0)
+        MOV     #GM5Y10,52.(R0)
+        MOV     #GM5Y11,54.(R0)
+        MOV     #GM5Y12,56.(R0)
+        MOV     #GM5Y13,58.(R0)
+        MOV     #GM5Y14,60.(R0)
+        MOV     #GM5Y15,62.(R0)
+        RETURN
+
+SCLM6:
+        .ENABL  LSB
+        MOV     #GM6X00,(R0)
+        MOV     #GM6X01,2.(R0)
+        MOV     #GM6X02,4.(R0)
+        MOV     #GM6X03,6.(R0)
+        MOV     #GM6X04,8.(R0)
+        MOV     #GM6X05,10.(R0)
+        MOV     #GM6X06,12.(R0)
+        MOV     #GM6X07,14.(R0)
+        MOV     #GM6X08,16.(R0)
+        MOV     #GM6X09,18.(R0)
+        MOV     #GM6X10,20.(R0)
+        MOV     #GM6X11,22.(R0)
+        MOV     #GM6X12,24.(R0)
+        MOV     #GM6X13,26.(R0)
+        MOV     #GM6X14,28.(R0)
+        MOV     #GM6X15,30.(R0)
+        MOV     #GM6Y00,32.(R0)
+        MOV     #GM6Y01,34.(R0)
+        MOV     #GM6Y02,36.(R0)
+        MOV     #GM6Y03,38.(R0)
+        MOV     #GM6Y04,40.(R0)
+        MOV     #GM6Y05,42.(R0)
+        MOV     #GM6Y06,44.(R0)
+        MOV     #GM6Y07,46.(R0)
+        MOV     #GM6Y08,48.(R0)
+        MOV     #GM6Y09,50.(R0)
+        MOV     #GM6Y10,52.(R0)
+        MOV     #GM6Y11,54.(R0)
+        MOV     #GM6Y12,56.(R0)
+        MOV     #GM6Y13,58.(R0)
+        MOV     #GM6Y14,60.(R0)
+        MOV     #GM6Y15,62.(R0)
+        RETURN
+
+SCLM7:
+        .ENABL  LSB
+        MOV     #GM7X00,(R0)
+        MOV     #GM7X01,2.(R0)
+        MOV     #GM7X02,4.(R0)
+        MOV     #GM7X03,6.(R0)
+        MOV     #GM7X04,8.(R0)
+        MOV     #GM7X05,10.(R0)
+        MOV     #GM7X06,12.(R0)
+        MOV     #GM7X07,14.(R0)
+        MOV     #GM7X08,16.(R0)
+        MOV     #GM7X09,18.(R0)
+        MOV     #GM7X10,20.(R0)
+        MOV     #GM7X11,22.(R0)
+        MOV     #GM7X12,24.(R0)
+        MOV     #GM7X13,26.(R0)
+        MOV     #GM7X14,28.(R0)
+        MOV     #GM7X15,30.(R0)
+        MOV     #GM7Y00,32.(R0)
+        MOV     #GM7Y01,34.(R0)
+        MOV     #GM7Y02,36.(R0)
+        MOV     #GM7Y03,38.(R0)
+        MOV     #GM7Y04,40.(R0)
+        MOV     #GM7Y05,42.(R0)
+        MOV     #GM7Y06,44.(R0)
+        MOV     #GM7Y07,46.(R0)
+        MOV     #GM7Y08,48.(R0)
+        MOV     #GM7Y09,50.(R0)
+        MOV     #GM7Y10,52.(R0)
+        MOV     #GM7Y11,54.(R0)
+        MOV     #GM7Y12,56.(R0)
+        MOV     #GM7Y13,58.(R0)
+        MOV     #GM7Y14,60.(R0)
+        MOV     #GM7Y15,62.(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SCLNM1 -- load scalar n-1 into destination
+;
+; Input:
+;   R0 = destination, 32 bytes
+;----------------------------------------------------------------------
+SCLNM1:
+        .ENABL  LSB
+        MOV     #N2M00,(R0)
+        MOV     #N2M01,2.(R0)
+        MOV     #N2M02,4.(R0)
+        MOV     #N2M03,6.(R0)
+        MOV     #N2M04,8.(R0)
+        MOV     #N2M05,10.(R0)
+        MOV     #N2M06,12.(R0)
+        MOV     #N2M07,14.(R0)
+        MOV     #N2M08,16.(R0)
+        MOV     #N2M09,18.(R0)
+        MOV     #N2M10,20.(R0)
+        MOV     #N2M11,22.(R0)
+        MOV     #N2M12,24.(R0)
+        MOV     #N2M13,26.(R0)
+        MOV     #N2M14,28.(R0)
+        MOV     #N2M15,30.(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; SCONE -- set field element to one
+;
+; Input:
+;   R1 = destination, 32 bytes
+;----------------------------------------------------------------------
+SCONE:
+        .ENABL  LSB
+        JSR     PC,MPZER
+        MOV     #1.,-32.(R1)
+        RETURN
+
+;----------------------------------------------------------------------
+; SCAJ1 -- convert affine point to Jacobian with Z=1
+;
+; Inputs:
+;   R1 = affine point, 64 bytes
+;   R2 = Jacobian destination, 96 bytes
+;----------------------------------------------------------------------
+SCAJ1:
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        JSR     PC,MPCPY
+        MOV     2.(SP),R1
+        ADD     #32.,R1
+        MOV     (SP),R2
+        ADD     #32.,R2
+        JSR     PC,MPCPY
+        MOV     (SP),R1
+        ADD     #64.,R1
+        JSR     PC,SCONE
+        ADD     #4.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; SCCP64 -- copy affine point
+;
+; Inputs:
+;   R1 = source, R2 = destination
+;----------------------------------------------------------------------
+SCCP64::
+        .ENABL  LSB
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        RETURN
+
+;----------------------------------------------------------------------
+; SCCS64 -- constant-time conditional swap of two affine points
+;
+; Inputs:
+;   R1 = point A, R2 = point B, R3 = swap flag
+;----------------------------------------------------------------------
+SCCS64:
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        JSR     PC,CSWAP
+        MOV     (SP)+,R3
+        JSR     PC,CSWAP
+        RETURN
+
+;----------------------------------------------------------------------
+; SCCJ96 -- copy Jacobian point
+;
+; Inputs:
+;   R1 = source, R2 = destination
+;----------------------------------------------------------------------
+SCCJ96:
+        .ENABL  LSB
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        RETURN
+
+;----------------------------------------------------------------------
+; SCCS96 -- constant-time conditional swap of two Jacobian points
+;
+; Inputs:
+;   R1 = point A, R2 = point B, R3 = swap flag
+;----------------------------------------------------------------------
+SCCS96:
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        JSR     PC,CSWAP
+        MOV     (SP),R3
+        JSR     PC,CSWAP
+        MOV     (SP)+,R3
+        JSR     PC,CSWAP
+        RETURN
+
+;----------------------------------------------------------------------
+; SCJZER -- zero a Jacobian point, representing infinity when Z=0
+;
+; Input:
+;   R1 = destination, 96 bytes
+;----------------------------------------------------------------------
+SCJZER::
+        .ENABL  LSB
+        MOV     #48.,R0
+10$:    CLR     (R1)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; SCZER64 -- zero affine output
+;
+; Input:
+;   R1 = destination, 64 bytes
+;
+; Note: uses CLRB (byte stride) rather than CLR (word stride) so the
+; caller does not need to guarantee word alignment of the output buffer.
+;----------------------------------------------------------------------
+SCZER64:
+        .ENABL  LSB
+        MOV     #64.,R0
+10$:    CLRB    (R1)+
+        SOB     R0,10$
+        RETURN
+
+;----------------------------------------------------------------------
+; SCLVAL -- load a small scalar value into destination
+;
+; Inputs:
+;   R0 = destination, R3 = low word value
+;----------------------------------------------------------------------
+SCLVAL:
+        .ENABL  LSB
+        MOV     R0,R1
+        JSR     PC,MPZER
+        MOV     R3,-32.(R1)
+        RETURN
+
+;----------------------------------------------------------------------
+; SCEQ32 -- constant-time 32-byte equality
+;
+; Inputs:
+;   R1 = scalar A, R2 = scalar B
+;
+; Output:
+;   R0 = 1 if equal, 0 otherwise
+;----------------------------------------------------------------------
+SCEQ32:
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        CLR     R3
+        MOV     #16.,R5
+10$:    MOV     (R1)+,R4
+        MOV     (R2)+,R0
+        XOR     R0,R4
+        BIS     R4,R3
+        SOB     R5,10$
+        MOV     R3,R0
+        NEG     R0
+        BIS     R3,R0
+        ASL     R0
+        MOV     #0,R0
+        ADC     R0
+        MOV     #1.,R3
+        XOR     R3,R0
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; SCNEG -- affine point negation
+;
+; Math:
+;   -P = (x, p-y)
+;
+; Inputs:
+;   R0 = workspace
+;   R1 = affine point
+;   R2 = affine output
+;----------------------------------------------------------------------
+SCNEG:
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        JSR     PC,MPCPY
+        MOV     4.(SP),R1
+        ADD     #SCTMP,R1
+        JSR     PC,MPZER
+        MOV     4.(SP),R1
+        ADD     #SCTMP,R1
+        MOV     2.(SP),R2
+        ADD     #32.,R2
+        MOV     (SP),R3
+        ADD     #32.,R3
+        JSR     PC,P256SUB
+        ADD     #6.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; P25SCM -- affine scalar multiply
+;
+; Inputs:
+;   R0 = caller workspace, P25SSZ bytes
+;   R1 = scalar
+;   R2 = affine point P
+;   R3 = affine output k*P
+;----------------------------------------------------------------------
+P25SCM::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+
+        CLR     SCTMP(R4)               ; previous ladder bit / swap state
+
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #SCAF,R2
+        JSR     PC,SCCP64
+
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        JSR     PC,SCJZER              ; R0 = infinity
+
+        MOV     R4,R1
+        ADD     #SCAF,R1
+        MOV     R4,R2
+        ADD     #SCJ1,R2
+        JSR     PC,SCAJ1
+
+        MOV     #255.,R5
+10$:    MOV     8.(SP),R1
+        MOV     R5,R2
+        JSR     PC,EXTRBT              ; R0 = scalar bit
+        MOV     SCTMP(R4),R1
+        XOR     R1,R0                  ; R0 = swap
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        MOV     R4,R2
+        ADD     #SCJ1,R2
+        MOV     R0,R3
+        JSR     PC,SCCS96
+        MOV     SCTMP(R4),R1
+        XOR     R1,R0                  ; recover current bit
+        MOV     R0,SCTMP(R4)
+
+        MOV     R4,R0
+        ADD     #SCWPT,R0
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        MOV     R4,R2
+        ADD     #SCJ1,R2
+        MOV     R4,R3
+        ADD     #SCJT,R3
+        JSR     PC,P25JAD              ; T = R0 + R1
+
+        MOV     R4,R0
+        ADD     #SCWPT,R0
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        MOV     R4,R3
+        ADD     #SCJD,R3
+        JSR     PC,P25JDB              ; R0 = 2*R0
+
+        MOV     R4,R1
+        ADD     #SCJD,R1
+        MOV     R4,R2
+        ADD     #SCJ0,R2
+        JSR     PC,SCCJ96
+
+        MOV     R4,R1
+        ADD     #SCJT,R1
+        MOV     R4,R2
+        ADD     #SCJ1,R2
+        JSR     PC,SCCJ96              ; R1 = T
+
+        DEC     R5
+        BMI     20$
+        JMP     10$
+
+20$:    MOV     SCTMP(R4),R0
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        MOV     R4,R2
+        ADD     #SCJ1,R2
+        MOV     R0,R3
+        JSR     PC,SCCS96
+
+        MOV     R4,R0
+        ADD     #SCWPT,R0
+        MOV     R4,R1
+        ADD     #SCJ0,R1
+        MOV     4.(SP),R2
+        JSR     PC,P256AFF
+
+90$:    MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P25SCG workspace layout for fixed-generator multiplication.
+;
+; O7 compaction pass (2026-09-14): two measured/derived shrinks applied
+; together, per test/tsthw1.mac's guard-fill high-water probe --
+; 1646 -> 1528 bytes (-118):
+;   (a) SGWPT tightened from 768 to 714 -- matches P25CSZ's own O7
+;       shrink (768->714, src/crypto.mac/crypto.inc): MADDGA's own
+;       internal layout was already exactly 714 bytes end to end
+;       (that measured figure is WHY P25CSZ itself was shrunk to 714),
+;       so SGACC and everything after it now starts right at 714 with
+;       no gap, instead of the old hardcoded 768.
+;   (b) SGASCR removed as its own 64-byte slot and aliased onto SGADD
+;       instead: SGASCR's only live window each round is during the
+;       "which multiple of G" cascade, which completes and goes dead
+;       BEFORE SGADD is written that round (SGADD is MADDGA's own
+;       output, produced only after the cascade finishes) -- their
+;       live ranges never overlap within a round, so sharing the
+;       address is safe. (SGADD's OWN prior-round leftover value is
+;       likewise irrelevant during the cascade, since it's about to be
+;       fully overwritten by MADDGA before it's read again.)
+;
+;   SGWPT  =    0. : P25CSZ sub-workspace for P25JDB/MADDGA (714 bytes)
+;   SGACC  =  714. : Jacobian accumulator Q (96 bytes)
+;   SGDBL  =  810. : this round's doubled/octupled point, also the
+;                    final selected value before copy-back to SGACC
+;   SGADD  =  906. : mixed-add candidate (96 bytes)
+;   SGASCR =  906. : ALIAS of SGADD -- see (b) above, not a separate
+;                    slot; affine scratch for the "which multiple of
+;                    G" select (copy+swap via SCCP64/SCCS64 must not
+;                    swap directly into the persistent GM2..GM7
+;                    buffers below, which must survive all 85 rounds)
+;   SGSEL  = 1002. : this window's selected affine candidate (64 bytes)
+;   SGG1   = 1066. : affine G  (64 bytes each, loaded once)
+;   SGG2   = 1130.
+;   SGG3   = 1194.
+;   SGG4   = 1258.
+;   SGG5   = 1322.
+;   SGG6   = 1386.
+;   SGG7   = 1450.
+;   SGFLG2 = 1514. : one word each, set fresh every 3-bit window
+;   SGFLG3 = 1516.
+;   SGFLG4 = 1518.
+;   SGFLG5 = 1520.
+;   SGFLG6 = 1522.
+;   SGFLG7 = 1524.
+;   SGFNZ  = 1526. : notzero flag (w != 0) for this window
+;   SGEND  = 1528. : (sentinel -- total workspace size)
+;----------------------------------------------------------------------
+SGWPT   = 0.
+SGACC   = 714.
+SGDBL   = 810.
+SGADD   = 906.
+SGASCR  = 906.
+SGSEL   = 1002.
+SGG1    = 1066.
+SGG2    = 1130.
+SGG3    = 1194.
+SGG4    = 1258.
+SGG5    = 1322.
+SGG6    = 1386.
+SGG7    = 1450.
+SGFLG2  = 1514.
+SGFLG3  = 1516.
+SGFLG4  = 1518.
+SGFLG5  = 1520.
+SGFLG6  = 1522.
+SGFLG7  = 1524.
+SGFNZ   = 1526.
+SGEND   = 1528.
+
+;----------------------------------------------------------------------
+; MADDGA workspace layout, relative to its own R0 (the same
+; SGWPT-sized, 768-byte, P25CSZ sub-workspace P25JDB/P256xxx already
+; expect).
+;
+; CRITICAL constraint this layout must satisfy: MADDGA calls P25JDB
+; internally (the H==0,r==0 doubling fallback), and P25JDB -- given
+; this same buffer as ITS OWN workspace argument -- freely clobbers
+; two ranges of it as transient scratch: [0,132) (FLDWSZ, used by
+; every P256SQR/MUL/ADD/SUB call, including MADDGA's own) and
+; [356,612) (src/p256pt.mac's own PTT0-PTT7, used internally by
+; P25JDB's add-formula steps). Anything MADDGA needs to survive PAST
+; the P25JDB call -- Z1Z1/H/r (needed for Z3/HH/J/Y3 after) and the
+; Hzero/rzero/Pinf flags plus the doubling result itself (needed for
+; the final selection cascade) -- must live outside both ranges, i.e.
+; in [132,356) or [612,768). This mirrors P25JAD's own PTF0/PTF1 flag
+; placement at 612/614, deliberately just past its PTT7.
+;
+;   MFWK   =   0. : FLDWSZ field scratch for P256SQR/MUL/ADD/SUB (132B)
+;   MT0    = 132. : Z1Z1 -- survives the P25JDB call (needed for Z3)
+;   MT1    = 164. : ZZZ1, later reused for J -- dead before P25JDB call
+;   MT2    = 196. : U2, later reused for V -- dead before P25JDB call
+;   MT3    = 228. : S2, later reused for r^2 scratch -- dead before
+;   MT4    = 260. : H -- survives the P25JDB call (needed for J, Z3)
+;   MT5    = 292. : r -- survives the P25JDB call (needed for X3, Y3)
+;   MT6    = 324. : HH -- computed after the P25JDB call
+;   MT7    = 356. : I -- computed after the P25JDB call, reuses P25JDB's
+;                   own PTT0 byte range safely since P25JDB has already
+;                   returned by the time this is written
+;   MT8    = 388. : (Z1+H)/2V scratch -- computed after the P25JDB call
+;   MZERO  = 420. : infinity constant, H==0/r!=0 case -- built fresh at
+;                   its own point of use (via SCJZER), well after the
+;                   P25JDB call
+;   MGJAC  = 516. : G promoted to Jacobian (Z=1), Pinf case -- also
+;                   built fresh at its own point of use (via PTJAC1)
+;   MDBL   = 612. : doubling fallback 2*P -- the P25JDB call's own
+;                   output, MUST be outside [356,612), placed exactly
+;                   at the boundary the same way P25JAD places PTF0
+;   MFLG0  = 708. : H==0 flag -- set before, read after the P25JDB call
+;   MFLG1  = 710. : r==0 flag -- set before, read after the P25JDB call
+;   MFLG2  = 712. : P-is-infinity flag -- set before, read after
+;   MEND   = 714. : (sentinel -- fits within the 768-byte P25CSZ budget)
+;----------------------------------------------------------------------
+MFWK    = 0.
+MT0     = 132.
+MT1     = 164.
+MT2     = 196.
+MT3     = 228.
+MT4     = 260.
+MT5     = 292.
+MT6     = 324.
+MT7     = 356.
+MT8     = 388.
+MZERO   = 420.
+MGJAC   = 516.
+MDBL    = 612.
+MFLG0   = 708.
+MFLG1   = 710.
+MFLG2   = 712.
+MEND    = 714.
+
+;----------------------------------------------------------------------
+; MADDGA -- Jacobian + affine mixed point add (madd-2007-bl), fixed
+; affine second operand (Z2=1 implicit). O3's core saving over the
+; generic Jacobian+Jacobian P25JAD (add-2007-bl, 11M+5S): this formula
+; costs 7M+4S. Verified in Python against the `cryptography` library's
+; own k*G before the standalone prototype this was ported from
+; (src/p256sc3.mac, removed 2026-09-15, recoverable from git history)
+; was written.
+;
+; Math:
+;   Z1Z1 = Z1^2
+;   U2   = X2*Z1Z1
+;   S2   = Y2*Z1*Z1Z1
+;   H    = U2-X1
+;   r    = 2*(S2-Y1)
+;   HH   = H^2
+;   I    = 4*HH
+;   J    = H*I
+;   V    = X1*I
+;   X3   = r^2-J-2*V
+;   Y3   = r*(V-X3)-2*Y1*J
+;   Z3   = (Z1+H)^2-Z1Z1-HH
+;
+; Exceptional cases, constant-time selected via P25JDB's own PTCSJ
+; (conditional swap): each candidate (MDBL, the freshly-zeroed MZERO,
+; or the freshly-promoted MGJAC) is swapped directly into dest when
+; its flag is set, discarding dest's old value into the candidate's
+; buffer -- safe because each candidate buffer is used exactly once,
+; immediately before its own swap, and never read again. This needs
+; no new masking primitive: PTCSJ already gives exactly this "select"
+; behavior for buffers whose rejected half doesn't need to survive.
+;   Z1 == 0 (P is infinity)      -> result = affine Q promoted (Z=1)
+;   H == 0 and r == 0 (P == Q)   -> result = 2*P (via P25JDB)
+;   H == 0 and r != 0 (P == -Q)  -> result = infinity
+;
+; Inputs:
+;   R0 = caller workspace (P25CSZ bytes)
+;   R1 = Jacobian point P
+;   R2 = affine point Q (X,Y)
+;   R3 = Jacobian output P+Q
+;----------------------------------------------------------------------
+MADDGA:
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4              ; R4 = workspace base
+
+        ; Pinf = (Z1 == 0)
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        JSR     PC,PTISZ
+        MOV     R0,MFLG2(R4)
+
+        ; T0 = Z1Z1 = Z1^2
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R3
+        ADD     #MT0,R3
+        MOV     R4,R0
+        JSR     PC,P256SQR
+
+        ; T1 = ZZZ1 = Z1 * Z1Z1
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R2
+        ADD     #MT0,R2
+        MOV     R4,R3
+        ADD     #MT1,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+
+        ; T2 = U2 = Gx * Z1Z1
+        MOV     6.(SP),R1
+        MOV     R4,R2
+        ADD     #MT0,R2
+        MOV     R4,R3
+        ADD     #MT2,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+
+        ; T3 = S2 = Gy * ZZZ1
+        MOV     6.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #MT1,R2
+        MOV     R4,R3
+        ADD     #MT3,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+
+        ; T4 = H = U2 - X1
+        MOV     R4,R1
+        ADD     #MT2,R1
+        MOV     8.(SP),R2
+        MOV     R4,R3
+        ADD     #MT4,R3
+        MOV     R4,R0
+        JSR     PC,P256SUB
+
+        ; T5 = S2 - Y1, then T5 = r = 2*(S2-Y1)
+        MOV     R4,R1
+        ADD     #MT3,R1
+        MOV     8.(SP),R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        ADD     #MT5,R3
+        MOV     R4,R0
+        JSR     PC,P256SUB
+        MOV     R4,R1
+        ADD     #MT5,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #MT5,R3
+        JSR     PC,P256ADD
+
+        ; Hzero, rzero flags
+        MOV     R4,R1
+        ADD     #MT4,R1
+        JSR     PC,PTISZ
+        MOV     R0,MFLG0(R4)
+        MOV     R4,R1
+        ADD     #MT5,R1
+        JSR     PC,PTISZ
+        MOV     R0,MFLG1(R4)
+
+        ; doubling fallback: MDBL = 2*P (uses P's original Jacobian
+        ; value, not the partial results computed above)
+        MOV     R4,R0
+        MOV     8.(SP),R1
+        MOV     R4,R3
+        ADD     #MDBL,R3
+        JSR     PC,P25JDB
+
+        ; T6 = HH = H^2
+        MOV     R4,R1
+        ADD     #MT4,R1
+        MOV     R4,R3
+        ADD     #MT6,R3
+        MOV     R4,R0
+        JSR     PC,P256SQR
+
+        ; T7 = I = 4*HH
+        MOV     R4,R1
+        ADD     #MT6,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #MT7,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #MT7,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #MT7,R3
+        JSR     PC,P256ADD
+
+        ; T1 = J = H*I (reuses T1 -- ZZZ1 is dead)
+        MOV     R4,R1
+        ADD     #MT4,R1
+        MOV     R4,R2
+        ADD     #MT7,R2
+        MOV     R4,R3
+        ADD     #MT1,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+
+        ; T2 = V = X1*I (reuses T2 -- U2 is dead)
+        MOV     8.(SP),R1
+        MOV     R4,R2
+        ADD     #MT7,R2
+        MOV     R4,R3
+        ADD     #MT2,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+
+        ; T3 = r^2, then T3 = r^2 - J (reuses T3 -- S2 is dead)
+        MOV     R4,R1
+        ADD     #MT5,R1
+        MOV     R4,R3
+        ADD     #MT3,R3
+        MOV     R4,R0
+        JSR     PC,P256SQR
+        MOV     R4,R1
+        ADD     #MT3,R1
+        MOV     R4,R2
+        ADD     #MT1,R2
+        MOV     R4,R3
+        ADD     #MT3,R3
+        JSR     PC,P256SUB
+
+        ; T8 = 2V
+        MOV     R4,R1
+        ADD     #MT2,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #MT8,R3
+        JSR     PC,P256ADD
+
+        ; X3(dest) = (r^2-J) - 2V
+        MOV     R4,R1
+        ADD     #MT3,R1
+        MOV     R4,R2
+        ADD     #MT8,R2
+        MOV     4.(SP),R3
+        JSR     PC,P256SUB
+
+        ; T8 = V - X3
+        MOV     R4,R1
+        ADD     #MT2,R1
+        MOV     4.(SP),R2
+        MOV     R4,R3
+        ADD     #MT8,R3
+        JSR     PC,P256SUB
+        ; T8 = r * (V-X3)
+        MOV     R4,R1
+        ADD     #MT5,R1
+        MOV     R4,R2
+        ADD     #MT8,R2
+        MOV     R4,R3
+        ADD     #MT8,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+        ; T3 = Y1*J (reuses T3 -- r^2-J is dead)
+        MOV     8.(SP),R1
+        ADD     #32.,R1
+        MOV     R4,R2
+        ADD     #MT1,R2
+        MOV     R4,R3
+        ADD     #MT3,R3
+        MOV     R4,R0
+        JSR     PC,P256MUL
+        ; T3 = 2*Y1*J
+        MOV     R4,R1
+        ADD     #MT3,R1
+        MOV     R1,R2
+        MOV     R4,R3
+        ADD     #MT3,R3
+        JSR     PC,P256ADD
+        ; Y3(dest+32) = r*(V-X3) - 2*Y1*J
+        MOV     R4,R1
+        ADD     #MT8,R1
+        MOV     R4,R2
+        ADD     #MT3,R2
+        MOV     4.(SP),R3
+        ADD     #32.,R3
+        JSR     PC,P256SUB
+
+        ; T8 = Z1+H, then (Z1+H)^2
+        MOV     8.(SP),R1
+        ADD     #64.,R1
+        MOV     R4,R2
+        ADD     #MT4,R2
+        MOV     R4,R3
+        ADD     #MT8,R3
+        JSR     PC,P256ADD
+        MOV     R4,R1
+        ADD     #MT8,R1
+        MOV     R4,R3
+        ADD     #MT8,R3
+        MOV     R4,R0
+        JSR     PC,P256SQR
+        ; T8 = (Z1+H)^2 - Z1Z1
+        MOV     R4,R1
+        ADD     #MT8,R1
+        MOV     R4,R2
+        ADD     #MT0,R2
+        MOV     R4,R3
+        ADD     #MT8,R3
+        JSR     PC,P256SUB
+        ; Z3(dest+64) = (Z1+H)^2 - Z1Z1 - HH
+        MOV     R4,R1
+        ADD     #MT8,R1
+        MOV     R4,R2
+        ADD     #MT6,R2
+        MOV     4.(SP),R3
+        ADD     #64.,R3
+        JSR     PC,P256SUB
+
+        ; ---- exceptional-case + infinity selection cascade ----
+        ; PTCSJ(R1=A,R2=B,R3=flag) swaps A,B when flag is set. Using
+        ; A=dest, B=candidate: if flag, dest becomes the candidate
+        ; (correct) and the candidate buffer becomes dest's old value
+        ; (discarded -- each candidate buffer below is used exactly
+        ; once, never read again after its own swap). These three
+        ; overriding conditions are mutually exclusive by construction
+        ; (Pinf forces H==0 and r==0 too, since X1=Y1=Z1=0 makes
+        ; U2=S2=0 -- the BIC of MFLG2 below excludes Pinf from the
+        ; other two cases exactly as P25JAD excludes its own Pinf/Qinf
+        ; flags from its H==0/r==0 cascade), so evaluation order does
+        ; not matter for correctness.
+
+        ; Case: H==0 & r==0 & !Pinf -> dest = doubling result (MDBL)
+        MOV     MFLG0(R4),R3
+        MOV     MFLG1(R4),R0
+        NEG     R0
+        COM     R0
+        BIC     R0,R3                   ; Hzero & rzero
+        MOV     MFLG2(R4),R0
+        NEG     R0
+        BIC     R0,R3                   ; & !Pinf
+        MOV     4.(SP),R1
+        MOV     R4,R2
+        ADD     #MDBL,R2
+        JSR     PC,PTCSJ
+
+        ; Case: H==0 & !r==0 & !Pinf -> dest = infinity
+        MOV     R4,R1
+        ADD     #MZERO,R1
+        JSR     PC,SCJZER
+        MOV     MFLG0(R4),R3
+        MOV     MFLG1(R4),R0
+        NEG     R0
+        BIC     R0,R3                   ; Hzero & !rzero
+        MOV     MFLG2(R4),R0
+        NEG     R0
+        BIC     R0,R3                   ; & !Pinf
+        MOV     4.(SP),R1
+        MOV     R4,R2
+        ADD     #MZERO,R2
+        JSR     PC,PTCSJ
+
+        ; Case: Pinf -> dest = Q promoted to Jacobian (Z=1)
+        MOV     6.(SP),R1
+        MOV     6.(SP),R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        ADD     #MGJAC,R3
+        JSR     PC,PTJAC1
+        MOV     4.(SP),R1
+        MOV     R4,R2
+        ADD     #MGJAC,R2
+        MOV     MFLG2(R4),R3
+        JSR     PC,PTCSJ
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; SCAND2 -- logical AND of two 0/1 values, via BIC (dst = dst AND NOT
+; src): computed as x AND NOT(NOT y). PDP-11 MACRO-11 has no native
+; AND opcode. Ordinary branchless flag arithmetic (the same category
+; as P25JAD's own inline BIC-based flag masking), not a masking
+; primitive over secret point data -- no trusted-core review needed.
+;
+; Inputs:
+;   R1 = x (0 or 1), R2 = y (0 or 1) -- R2 is preserved
+;
+; Output:
+;   R0 = x AND y (0 or 1)
+;----------------------------------------------------------------------
+SCAND2:
+        .ENABL  LSB
+        MOV     R2,-(SP)
+        COM     R2
+        MOV     R1,R0
+        BIC     R2,R0
+        MOV     (SP)+,R2
+        RETURN
+
+;----------------------------------------------------------------------
+; SCOCT -- octuple the Jacobian accumulator (three doublings via the
+; existing P25JDB, each routed through SGACC as scratch before the
+; next). P25JDB must never be called with its Jacobian input and
+; output aliased to the same buffer -- it re-reads Y1/Z1 late in its
+; own computation (the Z3 step), after X3/Y3 have already been
+; written, so an aliased call would see the just-written X3/Y3 instead
+; of the original Y1/Z1. Ported from the prototype's identical S3OCT
+; (src/p256sc3.mac, removed 2026-09-15; its header had the fuller
+; derivation, including the on-target failure signature this originally
+; surfaced as -- correct for k needing only one nonzero window at the
+; very end, wrong the moment a nonzero window is followed by another
+; round -- recoverable from git history if needed again).
+;
+; Inputs:
+;   R4 = workspace base
+;
+; Output:
+;   SGDBL(R4) = 8 * SGACC(R4) (SGACC(R4) left holding 4*(original
+;   SGACC) as a side effect -- dead, not read by any caller)
+;----------------------------------------------------------------------
+SCOCT:
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        MOV     R4,R3
+        ADD     #SGDBL,R3
+        JSR     PC,P25JDB               ; SGDBL = 2*SGACC
+
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGACC,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; SGACC = SGDBL (= 2*original)
+
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        MOV     R4,R3
+        ADD     #SGDBL,R3
+        JSR     PC,P25JDB               ; SGDBL = 2*SGACC (= 4*original)
+
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGACC,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; SGACC = SGDBL (= 4*original)
+
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        MOV     R4,R3
+        ADD     #SGDBL,R3
+        JSR     PC,P25JDB               ; SGDBL = 2*SGACC = 8*original
+
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P25SCG -- O3 3-bit-window fixed-generator scalar multiply by G
+;
+; 256 is not a multiple of 3, so the schedule is 86 windows: one 1-bit
+; top window (scalar bit 255 alone, whose only possible nonzero
+; candidate is G) followed by 85 full 3-bit windows covering bits 254
+; down to 0. Verified in Python against the `cryptography` library's
+; own k*G before any assembly was written (k=0..8, 15, 16, 127, 128,
+; 255, 256, n-1, plus 30 random k, all exact matches) -- the fuller
+; derivation lived in src/p256sc3.mac's module header, removed
+; 2026-09-15, recoverable from git history if needed again.
+;
+; Inputs:
+;   R0 = caller workspace, P25SSZ bytes (== SGEND)
+;   R1 = scalar
+;   R3 = affine output k*G
+;----------------------------------------------------------------------
+P25SCG::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4              ; R4 = workspace base
+
+        MOV     R4,R0
+        ADD     #SGG1,R0
+        JSR     PC,SCLG
+        MOV     R4,R0
+        ADD     #SGG2,R0
+        JSR     PC,SCLM2
+        MOV     R4,R0
+        ADD     #SGG3,R0
+        JSR     PC,SCLM3
+        MOV     R4,R0
+        ADD     #SGG4,R0
+        JSR     PC,SCLM4
+        MOV     R4,R0
+        ADD     #SGG5,R0
+        JSR     PC,SCLM5
+        MOV     R4,R0
+        ADD     #SGG6,R0
+        JSR     PC,SCLM6
+        MOV     R4,R0
+        ADD     #SGG7,R0
+        JSR     PC,SCLM7
+
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        JSR     PC,SCJZER               ; Q = infinity
+
+        ; ---- top window: 1 bit (scalar bit 255) ----
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        MOV     R4,R3
+        ADD     #SGDBL,R3
+        JSR     PC,P25JDB               ; SGDBL = 2*Q (=infinity still)
+
+        MOV     8.(SP),R1               ; scalar
+        MOV     #255.,R2
+        JSR     PC,EXTRBT               ; R0 = bit255
+        MOV     R0,-(SP)                ; stash immediately -- the
+                                         ; MPCPY and MADDGA setup below
+                                         ; both overwrite R0 before
+                                         ; PTCSJ needs the flag
+
+        MOV     R4,R1
+        ADD     #SGG1,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; SGSEL = G (only possible
+                                         ; nonzero value for 1 bit)
+
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     R4,R3
+        ADD     #SGADD,R3
+        JSR     PC,MADDGA               ; SGADD = SGDBL + G
+
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGADD,R2
+        MOV     (SP)+,R3                ; bit255
+        JSR     PC,PTCSJ                ; if bit255: SGDBL <-> SGADD
+
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGACC,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; Q = SGDBL
+
+        ; ---- 85 3-bit windows, bits 254 down to 0 ----
+        MOV     #254.,R5                ; bit index of this window's b2
+10$:    JSR     PC,SCOCT                ; SGDBL = 8*Q
+
+        MOV     8.(SP),R1               ; scalar (SP at base level)
+        MOV     R5,R2
+        JSR     PC,EXTRBT               ; R0 = b2
+        MOV     R0,-(SP)                ; push b2 (SP now +2 deep)
+        MOV     10.(SP),R1              ; scalar (offset shifted by
+                                         ; the one push above)
+        MOV     R5,R2
+        DEC     R2
+        JSR     PC,EXTRBT               ; R0 = b1
+        MOV     R0,-(SP)                ; push b1 (SP now +4 deep)
+        MOV     12.(SP),R1              ; scalar (shifted by two pushes)
+        MOV     R5,R2
+        SUB     #2.,R2
+        JSR     PC,EXTRBT               ; R0 = b0
+        MOV     R0,-(SP)                ; push b0 (SP now +6 deep)
+        ; stack now: 4.(SP)=b2, 2.(SP)=b1, 0.(SP)=b0
+
+        MOV     4.(SP),R1               ; b2
+        COM     R1                      ; !b2
+        MOV     2.(SP),R2               ; b1
+        JSR     PC,SCAND2               ; R0 = !b2 & b1
+        MOV     R0,R1
+        MOV     0.(SP),R2               ; b0
+        COM     R2                      ; !b0
+        JSR     PC,SCAND2               ; R0 = (!b2&b1)&!b0 = flag2
+        MOV     R0,SGFLG2(R4)
+
+        MOV     4.(SP),R1
+        COM     R1
+        MOV     2.(SP),R2
+        JSR     PC,SCAND2               ; R0 = !b2 & b1
+        MOV     R0,R1
+        MOV     0.(SP),R2               ; b0
+        JSR     PC,SCAND2               ; R0 = (!b2&b1)&b0 = flag3
+        MOV     R0,SGFLG3(R4)
+
+        MOV     4.(SP),R1               ; b2
+        MOV     2.(SP),R2
+        COM     R2                      ; !b1
+        JSR     PC,SCAND2               ; R0 = b2 & !b1
+        MOV     R0,R1
+        MOV     0.(SP),R2
+        COM     R2                      ; !b0
+        JSR     PC,SCAND2               ; R0 = (b2&!b1)&!b0 = flag4
+        MOV     R0,SGFLG4(R4)
+
+        MOV     4.(SP),R1
+        MOV     2.(SP),R2
+        COM     R2                      ; !b1
+        JSR     PC,SCAND2               ; R0 = b2 & !b1
+        MOV     R0,R1
+        MOV     0.(SP),R2               ; b0
+        JSR     PC,SCAND2               ; R0 = (b2&!b1)&b0 = flag5
+        MOV     R0,SGFLG5(R4)
+
+        MOV     4.(SP),R1
+        MOV     2.(SP),R2
+        JSR     PC,SCAND2               ; R0 = b2 & b1
+        MOV     R0,R1
+        MOV     0.(SP),R2
+        COM     R2                      ; !b0
+        JSR     PC,SCAND2               ; R0 = (b2&b1)&!b0 = flag6
+        MOV     R0,SGFLG6(R4)
+
+        MOV     4.(SP),R1
+        MOV     2.(SP),R2
+        JSR     PC,SCAND2               ; R0 = b2 & b1
+        MOV     R0,R1
+        MOV     0.(SP),R2               ; b0
+        JSR     PC,SCAND2               ; R0 = (b2&b1)&b0 = flag7
+        MOV     R0,SGFLG7(R4)
+
+        MOV     4.(SP),R1               ; b2
+        MOV     2.(SP),R2               ; b1
+        BIS     R2,R1                   ; b2 | b1
+        MOV     0.(SP),R2               ; b0
+        BIS     R2,R1                   ; b2 | b1 | b0 = notzero
+        MOV     R1,SGFNZ(R4)
+
+        ADD     #6.,SP                  ; pop b2, b1, b0
+
+        ; SGSEL = G (default, used verbatim when w==1, discarded when
+        ; w==0 by the final notzero select). The "which candidate"
+        ; cascade below copies each GM_i into SGASCR first, then swaps
+        ; SGASCR with SGSEL -- never swaps directly into GM2..GM7,
+        ; which must stay intact for the remaining rounds.
+        MOV     R4,R1
+        ADD     #SGG1,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+
+        MOV     R4,R1
+        ADD     #SGG2,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG2(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R1
+        ADD     #SGG3,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG3(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R1
+        ADD     #SGG4,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG4(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R1
+        ADD     #SGG5,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG5(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R1
+        ADD     #SGG6,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG6(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R1
+        ADD     #SGG7,R1
+        MOV     R4,R2
+        ADD     #SGASCR,R2
+        JSR     PC,SCCP64
+        MOV     R4,R1
+        ADD     #SGASCR,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     SGFLG7(R4),R3
+        JSR     PC,SCCS64
+
+        MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGSEL,R2
+        MOV     R4,R3
+        ADD     #SGADD,R3
+        JSR     PC,MADDGA               ; SGADD = SGDBL + SGSEL
+
+        MOV     SGFNZ(R4),R3
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGADD,R2
+        JSR     PC,PTCSJ                ; if notzero: SGDBL <-> SGADD
+
+        MOV     R4,R1
+        ADD     #SGDBL,R1
+        MOV     R4,R2
+        ADD     #SGACC,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; Q = SGDBL
+
+        SUB     #3.,R5
+        BMI     20$
+        JMP     10$
+
+20$:    MOV     R4,R0
+        ADD     #SGWPT,R0
+        MOV     R4,R1
+        ADD     #SGACC,R1
+        MOV     4.(SP),R2               ; affine output
+        JSR     PC,P256AFF
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .END

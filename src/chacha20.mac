@@ -1,0 +1,590 @@
+;======================================================================
+;  CHACHA20.MAC CHA20
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements CHA20 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   CHA20
+;  VERSION:  3.00
+;======================================================================
+
+        .TITLE  CHA20 - ChaCha20 Cryptographic Algorithm
+	.IDENT	/V03.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; CONTEXT OFFSETS AND SIZE (bytes)
+;----------------------------------------------------------------------
+S.STA   =       0.              ; 48-byte variable state (key/counter/nonce)
+S.BUF   =       48.             ; 64-byte keystream buffer; byte 0 overlays index
+CTXSZ   =       S.BUF+64.
+
+        .IF NE, <CTXSZ-CH20CSZ>
+        .ERROR  ; ChaCha20 context size mismatch
+        .ENDC
+
+;----------------------------------------------------------------------
+; STATE WORD OFFSETS (bytes)
+;----------------------------------------------------------------------
+W0      = 0.
+W1      = 4.
+W2      = 8.
+W3      = 12.
+W4      = 16.
+W5      = 20.
+W6      = 24.
+W7      = 28.
+W8      = 32.
+W9      = 36.
+W10     = 40.
+W11     = 44.
+W12     = 48.
+W13     = 52.
+W14     = 56.
+W15     = 60.
+
+KEYOF   = 0.                    ; Key occupies ChaCha words 4-11
+CNTOF   = 32.                   ; Counter is ChaCha word 12
+NONOF   = 36.                   ; Nonce occupies ChaCha words 13-15
+
+;----------------------------------------------------------------------
+; CH20IN - Initialize ChaCha20 context
+;
+; Inputs:
+;   R0 = key (32 bytes)
+;   R1 = nonce (12 bytes)
+;   R2 = counter low
+;   R3 = counter high
+;   R4 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CH20IN::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+
+        ; Set counter (32-bit)
+        MOV     R4,R5
+        ADD     #CNTOF,R5
+        MOV     R2,(R5)+
+        MOV     R3,(R5)+
+
+        ; Copy key (32 bytes)
+        MOV     R4,R5
+        ADD     #KEYOF,R5
+        MOV     #16.,R3
+10$:
+        MOV     (R0)+,(R5)+
+        SOB     R3,10$
+
+        ; Copy nonce (12 bytes)
+        MOV     R4,R5
+        ADD     #NONOF,R5
+        MOV     #6.,R3
+20$:
+        MOV     (R1)+,(R5)+
+        SOB     R3,20$
+
+        ; Force new block on first use
+        MOVB    #64.,S.BUF(R4)
+
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; CH20CT - Set 32-bit block counter
+;
+; Inputs:
+;   R2 = counter low
+;   R3 = counter high
+;   R4 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CH20CT::
+        MOV     R2,CNTOF(R4)            ; counter low word
+        MOV     R3,CNTOF+2(R4)          ; counter high word
+        MOVB    #64.,S.BUF(R4)          ; force new block on next use
+        RETURN
+
+;----------------------------------------------------------------------
+; CH20BL - Generate 64-byte block
+;
+; Inputs:
+;   R4 = context
+;   R5 = output buffer (64 bytes)
+;
+; Stack frame:
+;   SP+0      remaining double-round count
+;   SP+2      saved R4 (context pointer)
+;   SP+4      saved R5 (output pointer)
+;   SP+6..    saved R3..R0 (from PUSH)
+;
+; R5 (output buffer) is used directly as the work area, eliminating
+; a separate work allocation and final copy loop.  The unchanged context
+; supplies the initial state for feed-forward, so no stack copy is needed.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CH20BL::
+        PUSH    <R0,R1,R2,R3>
+        MOV     R5,-(SP)                ; save output pointer
+        MOV     R4,-(SP)                ; save context pointer
+        MOV     #10.,-(SP)              ; double-round count
+
+        ; Materialize "expand 32-byte k" directly in the work buffer.
+        MOV     #^X7865,(R5)+           ; "ex"
+        MOV     #^X6170,(R5)+           ; "pa"
+        MOV     #^X646E,(R5)+           ; "nd"
+        MOV     #^X3320,(R5)+           ; " 3"
+        MOV     #^X2D32,(R5)+           ; "2-"
+        MOV     #^X7962,(R5)+           ; "by"
+        MOV     #^X6574,(R5)+           ; "te"
+        MOV     #^X6B20,(R5)+           ; " k"
+
+        ; Copy the variable state into ChaCha words 4-15.
+        MOV     R4,R0                   ; src = context state
+        MOV     #24.,R2                 ; 24 words = 48 bytes
+10$:
+        MOV     (R0)+,(R5)+
+        SOB     R2,10$
+
+20$:
+        ; C20QRD clobbers R4/R5, so derive each pointer set from saved work.
+        ; Column rounds  (W0=0: no ADD needed for first slot)
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W4,R1
+        MOV     R0,R2
+        ADD     #W8,R2
+        MOV     R0,R3
+        ADD     #W12,R3
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W5,R1
+        MOV     R0,R2
+        ADD     #W9,R2
+        MOV     R0,R3
+        ADD     #W13,R3
+        ADD     #W1,R0
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W6,R1
+        MOV     R0,R2
+        ADD     #W10,R2
+        MOV     R0,R3
+        ADD     #W14,R3
+        ADD     #W2,R0
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W7,R1
+        MOV     R0,R2
+        ADD     #W11,R2
+        MOV     R0,R3
+        ADD     #W15,R3
+        ADD     #W3,R0
+        CALL    C20QRD
+
+        ; Diagonal rounds  (W0=0: no ADD needed for first slot)
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W5,R1
+        MOV     R0,R2
+        ADD     #W10,R2
+        MOV     R0,R3
+        ADD     #W15,R3
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W6,R1
+        MOV     R0,R2
+        ADD     #W11,R2
+        MOV     R0,R3
+        ADD     #W12,R3
+        ADD     #W1,R0
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W7,R1
+        MOV     R0,R2
+        ADD     #W8,R2
+        MOV     R0,R3
+        ADD     #W13,R3
+        ADD     #W2,R0
+        CALL    C20QRD
+
+        MOV     4(SP),R0
+        MOV     R0,R1
+        ADD     #W4,R1
+        MOV     R0,R2
+        ADD     #W9,R2
+        MOV     R0,R3
+        ADD     #W14,R3
+        ADD     #W3,R0
+        CALL    C20QRD
+
+        DEC     (SP)
+        BNE     20$
+
+        MOV     4(SP),R4                ; restore work base after C20QRD
+        ; Feed forward the four constant words from instruction immediates.
+        ADD     #^X7865,W0(R4)
+        ADC     W0+2(R4)
+        ADD     #^X6170,W0+2(R4)
+        ADD     #^X646E,W1(R4)
+        ADC     W1+2(R4)
+        ADD     #^X3320,W1+2(R4)
+        ADD     #^X2D32,W2(R4)
+        ADC     W2+2(R4)
+        ADD     #^X7962,W2+2(R4)
+        ADD     #^X6574,W3(R4)
+        ADC     W3+2(R4)
+        ADD     #^X6B20,W3+2(R4)
+
+        ; Feed forward the unchanged variable state from the context.
+        MOV     2(SP),R1                ; context variable state
+        MOV     R4,R0
+        ADD     #W4,R0
+        MOV     #12.,R2
+30$:
+        ADD     (R1),(R0)               ; word.lo += base.lo
+        ADC     2(R0)                   ; carry into hi
+        ADD     2(R1),2(R0)             ; word.hi += base.hi
+        ADD     #4.,R0
+        ADD     #4.,R1
+        SOB     R2,30$
+
+        ADD     #2.,SP                  ; release round count
+        MOV     (SP)+,R4                ; restore context pointer
+        MOV     (SP)+,R5                ; restore output pointer
+
+        ; Increment 32-bit counter (wraps silently at 2^32 blocks = 256 GB)
+        MOV     R4,R0
+        ADD     #CNTOF,R0
+        INC     (R0)
+        BNE     40$
+        INC     2(R0)
+40$:
+
+        POP     <R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; CH20CR - Encrypt/decrypt buffer
+;
+; Inputs:
+;   R0 = input buffer
+;   R1 = output buffer
+;   R2 = length in bytes
+;   R4 = context
+;
+; Stack frame:
+;   (SP)+0  buffer-end address (R4+S.BUF+64), precomputed once
+;   (SP)+2  remaining byte count
+;   ...     saved R0-R5
+;
+; R3 is a direct byte pointer into S.BUF.  The buffer-end address on
+; the stack lets the exhaustion check reduce to a single CMP per byte,
+; replacing the three-instruction address recomputation in the old loop.
+;
+; MOVB zero-extension: MOVB sign-extends on PDP-11.  CLR + BISB is used
+; for the keystream byte so R5 is cleanly zero-extended before the XOR.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CH20CR::
+        PUSH    <R0,R1,R2,R3,R4,R5>     ; R5 on top; saved R2 (=len) at SP+6
+
+        ; Push remaining count FIRST while R2 still holds the original length.
+        MOV     R2,-(SP)                ; SP+0 = remaining
+
+        ; Now clobber R2 to precompute the keystream buffer end address.
+        MOV     R4,R2
+        ADD     #S.BUF+64.,R2
+        MOV     R2,-(SP)                ; SP+0 = buf-end,  SP+2 = remaining
+
+        ; R3 = direct pointer to S.BUF[index].  Buffer byte zero holds the
+        ; index only while that byte is dead; CLR+BISB avoids sign-extension.
+        CLR     R3
+        BISB    S.BUF(R4),R3
+        ADD     R4,R3
+        ADD     #S.BUF,R3
+
+10$:
+        TST     2(SP)                   ; remaining == 0?
+        BEQ     90$
+
+        CMP     R3,(SP)                 ; R3 >= buf-end?
+        BLT     40$
+
+        ; Fast path for a complete aligned block.  Keeping keystream in the
+        ; context buffer preserves in-place and overlapping input semantics.
+        CMP     2(SP),#64.
+        BLO     30$
+        BIT     #1,R0
+        BNE     30$
+        BIT     #1,R1
+        BNE     30$
+        MOV     R4,R5
+        ADD     #S.BUF,R5
+        CALL    CH20BL
+        MOV     R4,R3
+        ADD     #S.BUF,R3
+        MOV     #32.,R5
+20$:
+        MOV     (R0)+,(R1)
+        MOV     (R3)+,R2
+        XOR     R2,(R1)+
+        SOB     R5,20$
+        SUB     #64.,2(SP)
+        BR      10$
+
+30$:
+        ; Refill keystream buffer
+        MOV     R4,R5
+        ADD     #S.BUF,R5
+        CALL    CH20BL
+        MOV     R4,R3
+        ADD     #S.BUF,R3               ; reset R3 to start of buffer
+
+40$:
+        ; XOR one byte; CLR+BISB zero-extends (avoids MOVB sign-extension)
+        CLR     R5
+        BISB    (R3)+,R5                ; R5 = keystream byte (zero-extended)
+        MOVB    (R0)+,R2                ; R2.lo = input byte
+        XOR     R5,R2                   ; R2.lo = ciphertext byte
+        MOVB    R2,(R1)+                ; store output byte
+
+        DEC     2(SP)                   ; --remaining
+        BR      10$
+
+90$:
+        ; Save back the keystream index: idx = R3 - (R4 + S.BUF)
+        MOV     R3,R2
+        SUB     R4,R2
+        SUB     #S.BUF,R2
+        MOVB    R2,S.BUF(R4)
+
+        ADD     #4.,SP                  ; pop buf-end and remaining
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; CH20XR - Encrypt/decrypt buffer against a fresh block boundary every
+;          call -- no persisted mid-block keystream position.
+;
+; Inputs:
+;   R0 = input buffer
+;   R1 = output buffer
+;   R2 = length in bytes
+;   R4 = context (only the first CH20SC=48 bytes -- S.STA -- are read/
+;        written; a full CH20CSZ context also works unmodified, its
+;        S.BUF tail is simply never touched)
+;
+; Output: R0,R1,R2,R3,R4,R5 unchanged (same full-preservation convention
+; as CH20CR).
+;
+; Contract -- read this before using CH20XR instead of CH20CR:
+;   CH20CR (CH20CSZ=112) can resume mid-keystream-block across separate
+;   calls with no reset in between; this is a deliberate, tested
+;   property (tstcc20.mac TSPLIT/TSPL3 split at 63/64/65 bytes) that
+;   other callers rely on (e.g. aeadxr.mac's own multi-call Poly1305
+;   accumulation has a ChaCha20 analogue in spirit), so CH20CR's own
+;   S.BUF cannot shrink without breaking that contract.
+;
+;   CH20XR is a *different, narrower* entry point for a caller that
+;   already knows its own call boundaries are block-aligned (e.g. a
+;   streaming design that chunks in multiples of 64 bytes) and wants a
+;   smaller persistent context (CH20SC=48) in exchange. Every CH20XR
+;   call starts fresh at the block boundary implied by the context's
+;   current counter and never remembers a mid-block position for a
+;   later call. A caller splitting one logical key+nonce+counter run
+;   across several CH20XR calls MUST make every call except the last
+;   an exact multiple of 64 bytes -- otherwise the next call re-uses
+;   already-consumed keystream bytes, silently corrupting the stream.
+;   A single CH20XR call of any length is always safe (there is no
+;   "next call" to desynchronize).
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CH20XR::
+        PUSH    <R0,R1,R2,R3,R4,R5>     ; full preservation, matching CH20CR;
+                                        ; R5 on top, saved R2(=len) at SP+6
+        MOV     R2,-(SP)                ; total remaining (working copy)
+        CLR     -(SP)                   ; this-block remaining (working;
+                                        ; set at the top of each outer pass)
+        SUB     #64.,SP                 ; local keystream scratch at (SP);
+                                        ; 64.(SP)=this-block remaining,
+                                        ; 66.(SP)=total remaining
+
+10$:    TST     66.(SP)
+        BEQ     90$
+
+        MOV     SP,R5                   ; CH20BL writes the fresh block here
+        CALL    CH20BL                  ; advances context (R4) counter;
+                                        ; preserves R0-R3,R5 per its own contract
+
+        CMP     66.(SP),#64.
+        BLOS    15$
+        MOV     #64.,64.(SP)            ; this block's byte count
+        BR      20$
+15$:    MOV     66.(SP),64.(SP)
+20$:    MOV     SP,R5                   ; buffer read pointer, this block
+
+25$:    TST     64.(SP)
+        BEQ     10$                     ; block exhausted -- refill next pass
+
+        CLR     R3
+        BISB    (R5)+,R3                ; R3 = keystream byte, zero-extended
+        MOVB    (R0)+,R2                ; R2.lo = input byte (sign-ext upper
+                                        ; half is harmless -- discarded below)
+        XOR     R3,R2                   ; R2.lo = output byte
+        MOVB    R2,(R1)+                ; store output byte
+        DEC     64.(SP)
+        DEC     66.(SP)
+        BR      25$
+
+90$:    ADD     #68.,SP                 ; release buffer + both counters
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; C20QRD - ChaCha20 quarter-round (fully inlined)
+;
+; Inputs: R0=&a, R1=&b, R2=&c, R3=&d
+;         Each address points to a 32-bit lo:hi word pair:
+;           (addr+0) = lo 16-bit half, (addr+2) = hi 16-bit half
+;
+; All four operations (+=, ^=, rotate) are inlined.
+; Rotations use specialised sequences per amount:
+;   <<<16  3 x MOV (half-word swap)
+;   <<<12  ASHC #12 / ASHC #-20  +  CLR / BIC #170000 sign-ext fix
+;   <<<8   SWAB / CLRB / BISB  (~3x faster than ASHC on all PDP-11s)
+;   <<<7   ASHC #7  / ASHC #-25  +  CLR / BIC #177600 sign-ext fix
+;
+; R2=&c and R3=&d must survive the <<<12 and <<<8 sequences that need
+; those registers as scratch.  The final <<<7 may clobber both on return.
+; R4 and R5 are scratch; CH20BL preserves its caller's copies once per block.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+C20QRD:
+        MOV     R0,R4                   ; R4 = &a
+        MOV     R1,R5                   ; R5 = &b  (R2=&c  R3=&d)
+
+; --- a += b ---
+        ADD     (R5),(R4)               ; a.lo += b.lo
+        ADC     2(R4)                   ; carry into a.hi
+        ADD     2(R5),2(R4)             ; a.hi += b.hi
+
+; --- d ^= a ---
+        MOV     (R4),R0
+        XOR     R0,(R3)                 ; d.lo ^= a.lo
+        MOV     2(R4),R0
+        XOR     R0,2(R3)                ; d.hi ^= a.hi
+
+; --- d <<<= 16  [half-word swap] ---
+        MOV     (R3),R0
+        MOV     2(R3),(R3)
+        MOV     R0,2(R3)
+
+; --- c += d ---
+        ADD     (R3),(R2)               ; c.lo += d.lo
+        ADC     2(R2)                   ; carry into c.hi
+        ADD     2(R3),2(R2)             ; c.hi += d.hi
+
+; --- b ^= c ---
+        MOV     (R2),R0
+        XOR     R0,(R5)                 ; b.lo ^= c.lo
+        MOV     2(R2),R0
+        XOR     R0,2(R5)                ; b.hi ^= c.hi
+
+; --- b <<<= 12 ---
+        MOV     R2,-(SP)                ; save &c
+        MOV     R3,-(SP)                ; save &d
+        MOV     2(R5),R0                ; R0 = b.hi
+        MOV     (R5),R1                 ; R1 = b.lo
+        MOV     R0,R2                   ; R2:R3 = copy for wrap
+        MOV     R1,R3
+        ASHC    #12.,R0                 ; forward shift
+        ASHC    #-20.,R2                ; wrap: top 12 bits -> [11:0]
+        CLR     R2                      ; zero sign-extended hi word
+        BIC     #170000,R3              ; zero sign-extended bits [15:12]
+        BIS     R2,R0
+        BIS     R3,R1
+        MOV     R1,(R5)                 ; store b.lo
+        MOV     R0,2(R5)                ; store b.hi
+        MOV     (SP)+,R3                ; restore &d
+        MOV     (SP)+,R2                ; restore &c
+
+; --- a += b ---
+        ADD     (R5),(R4)
+        ADC     2(R4)
+        ADD     2(R5),2(R4)
+
+; --- d ^= a ---
+        MOV     (R4),R0
+        XOR     R0,(R3)
+        MOV     2(R4),R0
+        XOR     R0,2(R3)
+
+; --- d <<<= 8  [SWAB byte-rotation; ~3x faster than ASHC] ---
+;   R0={H1,H0} R1={L1,L0}; SWAB->{H0,H1}{L0,L1}
+;   new d.hi={H0,L1}  new d.lo={L0,H1}
+        MOV     R2,-(SP)                ; save &c (R2 used as scratch)
+        MOV     2(R3),R0                ; R0 = d.hi  {H1,H0}
+        MOV     (R3),R1                 ; R1 = d.lo  {L1,L0}
+        SWAB    R0                      ; R0 = {H0,H1}
+        SWAB    R1                      ; R1 = {L0,L1}
+        MOV     R0,R2
+        CLRB    R2                      ; R2 = {H0,0}
+        BISB    R1,R2                   ; R2 = {H0,L1} = new d.hi
+        CLRB    R1                      ; R1 = {L0,0}
+        BISB    R0,R1                   ; R1 = {L0,H1} = new d.lo
+        MOV     R2,R0                   ; R0 = new d.hi
+        MOV     R1,(R3)                 ; store d.lo
+        MOV     R0,2(R3)                ; store d.hi
+        MOV     (SP)+,R2                ; restore &c
+
+; --- c += d ---
+        ADD     (R3),(R2)
+        ADC     2(R2)
+        ADD     2(R3),2(R2)
+
+; --- b ^= c ---
+        MOV     (R2),R0
+        XOR     R0,(R5)
+        MOV     2(R2),R0
+        XOR     R0,2(R5)
+
+; --- b <<<= 7 ---
+        MOV     2(R5),R0                ; R0 = b.hi
+        MOV     (R5),R1                 ; R1 = b.lo
+        MOV     R0,R2                   ; R2:R3 = copy for wrap
+        MOV     R1,R3
+        ASHC    #7.,R0                  ; forward shift
+        ASHC    #-25.,R2                ; wrap: top 7 bits -> [6:0]
+        CLR     R2                      ; zero sign-extended hi word
+        BIC     #177600,R3              ; zero sign-extended bits [15:7]
+        BIS     R2,R0
+        BIS     R3,R1
+        MOV     R1,(R5)                 ; store b.lo
+        MOV     R0,2(R5)                ; store b.hi
+
+        RETURN
+
+        .DSABL  LSB
+
+        .END

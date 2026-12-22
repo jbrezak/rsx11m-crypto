@@ -1,0 +1,246 @@
+;======================================================================
+; DNSUPD -- one-shot RFC 2136 A update with RFC 8945 TSIG.
+; Task entry and caller-owned storage for all DNS modules.
+; DNS fields are emitted as network-order bytes; task integers are
+; PDP-11 little-endian. The system scheduler runs this task.
+;======================================================================
+        .TITLE  DNSUPD
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG,CALL,RETURN,PUSH,POP
+        .MCALL  TLON$S,GTIM$S,ALUN$S,QIOW$S,EXIT$S
+        .MCALL  FINIT$,FSRSZ$,FDBDF$,NMBLK$,FDOP$A
+        .MCALL  FDAT$R,FDRC$R,FDBF$R
+        .MCALL  OPNS$R,GET$,CLOSE$,PFCS$S
+
+UDLUN   == 1
+UDEFN   == 1
+KFLUN   == 2
+RNLUN   == 3
+RNEFN   == 3
+TILUN   == 4              ; .MSG terminal output; separate from UDP
+TIEFN   == 4
+RECSZ   == 256.
+TXTSZ   == 1024.
+PKTSZ   == 512.
+PRSSZ   == 40.
+
+        FSRSZ$  1              ; one 512-byte disk block buffer
+
+        .PSECT  FDB,D,RW
+KFDB::   FDBDF$
+        FDOP$A  KFLUN,FSP,KEYNM
+        .PSECT  TEXT,D,RO
+LHOST::  .ASCII  /HOSTNAME/
+LHOSTL  == .-LHOST
+LDOM::   .ASCII  /DNS$DOMAIN/
+LDOML   == .-LDOM
+LSERV::  .ASCII  /DNS$SERVER$UPD/
+LSERVL  == .-LSERV
+LDHCP::  .ASCII  /DNS$SERVER$DHCP/
+LDHCPL  == .-LDHCP
+LTSIG::  .ASCII  /DNS$TSIG/
+LTSIGL  == .-LTSIG
+LOFF::   .ASCII  /SYS$UTC_OFFSET/
+LOFFL   == .-LOFF
+HPREF::  .ASCII  /HOST$/
+KSUF::   .ASCII  /-key./
+FSDEF::  .ASCII  /LB:[1,2]TSIG.KEY/
+FSDEFL  == .-FSDEF
+FSALT::  .ASCII  /DNS$TSIG:TSIG.KEY/
+FSALTL  == .-FSALT
+KWORD::  .ASCII  /key/
+KWORDL  == .-KWORD
+AWORD::  .ASCII  /algorithm/
+AWORDL  == .-AWORD
+SWORD::  .ASCII  /secret/
+SWORDL  == .-SWORD
+HWORD::  .ASCII  /hmac-sha256/
+HWORDL  == .-HWORD
+LBRAC::  .ASCII  /{/
+RBRAC::  .ASCII  /}/
+SEMIC::  .ASCII  /;/
+ALGW::   .BYTE   11.
+        .ASCII  /hmac-sha256/
+        .BYTE   0
+ALGWL   == .-ALGW
+ZSUF::   .BYTE   0,6,0,1
+DSUF::   .BYTE   0,1,0,255.,0,0,0,0,0,0
+ASUF::   .BYTE   0,1,0,1,0,0,1,44.,0,4
+TVCL::   .BYTE   0,255.,0,0,0,0
+THDR::   .BYTE   0,250.,0,255.,0,0,0,0
+FUDGE::  .BYTE   1,44.           ; 300 seconds
+MCSZ::   .BYTE   0,32.
+ZERO4::  .BYTE   0,0,0,0
+        .EVEN
+MDAYS::  .WORD   31.,28.,31.,30.,31.,30.
+        .WORD   31.,31.,30.,31.,30.,31.
+        .EVEN
+
+        .PSECT  DATA,D,RW
+HNAME::  .BLKB   130.
+HLEN::   .WORD   0
+HSLEN::  .WORD   0
+HLOG::   .BLKB   136.
+HLOGL::  .WORD   0
+DOM::    .BLKB   130.
+DOMLEN:: .WORD   0
+FQTXT::  .BLKB   258.
+FQLEN::  .WORD   0
+KTXT::   .BLKB   258.
+KTLEN::  .WORD   0
+SB::     .BLKB   130.
+SBLEN::  .WORD   0
+IPTXT::  .BLKB   130.
+IPLEN::  .WORD   0
+EPDSC::  .WORD   0,SB
+IPDSC::  .WORD   0,IPTXT
+ENDP::   .BLKB   6
+MYIP::   .BLKB   6
+RCVEP::  .BLKB   6
+        .EVEN
+FSPEC::  .WORD   0
+FSLEN::  .WORD   0
+FSP::    .BLKW   6
+KEYNM::  NMBLK$  SERVER,KEY,0
+FNBUF::  .BLKB   80.
+FNSZ::   .WORD   0
+PRSBLK:: .BLKW   PRSSZ/2
+KREC::   .BLKB   RECSZ
+TXT::    .BLKB   TXTSZ+2
+TXTLEN:: .WORD   0
+TIDX::   .WORD   0
+TOK::    .BLKB   258.
+TOKLEN:: .WORD   0
+TOKTYP:: .WORD   0             ; 1 word, 2 quoted, 3 punctuation
+KEYBIN:: .BLKB   128.
+KEYLEN:: .WORD   0
+KSTAGE:: .WORD   0             ; key grammar checkpoint, never secret text
+BQ0::    .WORD   0
+BQ1::    .WORD   0
+BQ2::    .WORD   0
+BQ3::    .WORD   0
+HCTX::   .BLKB   HS256CSZ
+RNGCTX:: .BLKB   RNGCSZ
+REQMAC:: .BLKB   32.
+RSPMAC:: .BLKB   32.
+ZONW::   .BLKB   256.
+ZONWL::  .WORD   0
+FQW::    .BLKB   256.
+FQWL::   .WORD   0
+KEYW::   .BLKB   256.
+KEYWL::  .WORD   0
+TIMB::   .BLKB   6
+TVAR::   .BLKB   16.
+VARB::   .BLKB   512.
+VARLEN:: .WORD   0
+PKT::    .BLKB   PKTSZ
+PKTP::   .WORD   0
+PKTLEN:: .WORD   0
+RDLPT::  .WORD   0
+RESP::   .BLKB   PKTSZ
+RESLEN:: .WORD   0
+TSPTR::  .WORD   0
+RSPTR::  .WORD   0
+MACPTR:: .WORD   0
+TSERR::  .WORD   0
+RSPTIM:: .WORD   0
+RSPLEN:: .WORD   0
+ZCNT::   .WORD   0
+PCNT::   .WORD   0
+UCNT::   .WORD   0
+IOSB::   .BLKW   2
+LOGLEN:: .WORD   0
+TMB::    .BLKW   8.
+YEAR::   .WORD   0
+MONTH::  .WORD   0
+DAYCNT:: .WORD   0
+TLO::    .WORD   0
+THI::    .WORD   0
+OFFSET:: .WORD   0
+OFFBF::  .BLKB   32.
+OFFLEN:: .WORD   0
+IPFLAG:: .WORD   0
+EXPLIT:: .WORD   0
+EXPLEN:: .WORD   0
+EXPTYP:: .WORD   0
+        .EVEN
+
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; START -- perform one authenticated DNS UPDATE.
+; Contract: Reads logical names and TSIG.KEY; reports status and exits.
+; Secret-bearing task storage is wiped on every exit path.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+START::
+        FINIT$
+        ALUN$S  #TILUN,#"TI,#0
+        .MSG    <"DNSUPD: start">
+        CALL    DCONF
+        BCC     10$
+        .MSG    <"DNSUPD: configuration invalid">
+        JMP     90$
+10$:    .MSG    <"DNSUPD: configuration ready">
+        CALL    DKEY
+        BCC     20$
+        .MSG    <"DNSUPD: TSIG.KEY invalid or unreadable">
+        JMP     90$
+20$:    .MSG    <"DNSUPD: TSIG key loaded">
+        CALL    DTIME
+        BCC     30$
+        .MSG    <"DNSUPD: UTC clock or offset invalid">
+        JMP     90$
+30$:    .MSG    <"DNSUPD: UTC time ready">
+        CALL    DBUILD
+        BCC     40$
+        .MSG    <"DNSUPD: packet construction failed">
+        JMP     90$
+40$:    .MSG    <"DNSUPD: signed request ready">
+        CALL    DNET
+        BCC     50$
+        .MSG    <"DNSUPD: UDP transport failed">
+        JMP     90$
+50$:    .MSG    <"DNSUPD: UDP response received">
+        CALL    DVERIFY
+        BCC     60$
+        .MSG    <"DNSUPD: response or TSIG verification failed">
+        JMP     90$
+60$:    .MSG    <"DNSUPD: signed A update accepted">
+90$:    CALL    DWIP
+        EXIT$S
+
+;----------------------------------------------------------------------
+; DWIP -- clear key material and packet authentication work.
+; Contract: No arguments; overwrites secret and HMAC scratch.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DWIP::
+        MOV     #KEYBIN,R0
+        MOV     #64.,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$
+        MOV     #HCTX,R0
+        MOV     #HS256CSZ/2,R1
+20$:    CLR     (R0)+
+        SOB     R1,20$
+        MOV     #TXT,R0
+        MOV     #TXTSZ/2,R1
+30$:    CLR     (R0)+
+        SOB     R1,30$
+        MOV     #TOK,R0
+        MOV     #129.,R1
+40$:    CLR     (R0)+
+        SOB     R1,40$
+        MOV     #RNGCTX,R0
+        MOV     #RNGCSZ/2,R1
+50$:    CLR     (R0)+
+        SOB     R1,50$
+        MOV     #REQMAC,R0
+        MOV     #32.,R1       ; request and response MACs, 64 bytes
+60$:    CLR     (R0)+
+        SOB     R1,60$
+        RETURN
+        .END    START

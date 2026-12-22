@@ -1,0 +1,452 @@
+;======================================================================
+;  TSTMSDS.MAC TSTMSDS
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  O3 table-import investigation, step 1: correctness and throughput
+;  of copying a supervisor-table-sized block out of a CODE,I,RO psect
+;  into ordinary D-space scratch, with NO MSDS$ activity yet. This is
+;  the baseline the MSDS$-wrapped copy (a later step) will be compared
+;  against -- get this step correct and measured on its own first.
+;
+;  GTABLE is a 1024-byte synthetic copy-out fixture (word i = 2*i).
+;
+;  This task links no field/scalar arithmetic modules at all -- it is
+;  deliberately self-contained so its own CODE,I,RO layout is
+;  predictable. FILLER is placed first in the psect specifically to
+;  push GTABLE's runtime address past the task's APR0 window (the
+;  first 8KB, which MSDS$ cannot remap -- APR0 is fixed per
+;  dec-ocr/RSX11M-Plus/exec.txt section 5.52), so a later step's
+;  APR-number/mask-bit computation has a real, remappable APR to work
+;  against instead of degenerately landing in APR0. It has no other
+;  purpose and its content is never read.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTMSDS
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTMSDS - O3 table-import step 1: plain copy
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, CALL
+        .MCALL  RETURN, MOVL, ADDL, SUBL, TSTL
+
+TABSZ   = 512.                  ; GTABLE size in words (1024. bytes)
+APRSZ   = 8192.                 ; bytes per APR window (64KB / 8 APRs)
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+        .EVEN
+MSGFAL: .ASCIZ  /Result: TESTS FAILED/
+        .EVEN
+FLCOPY: .ASCIZ  /RUNCOPY: FAIL (scratch does not match GTABLE)/
+        .EVEN
+OKCOPY: .ASCIZ  /RUNCOPY: scratch matches GTABLE: PASS/
+        .EVEN
+
+        .PSECT  DATA,D,RW
+SCRATCH: .BLKW  TABSZ
+NFAIL:  .WORD   0
+
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TPSV:   .BLKW   1
+DLTTK:  .BLKW   2
+STTIK:  .BLKW   2
+ENTIK:  .BLKW   2
+TIKDN:  .BLKW   1               ; non-zero when G.TICT counts down
+CNTNEW: .BLKW   1
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+; FILLER -- pushes GTABLE past APR0 (see module header). Content is
+; never read; only its size (and therefore the address it pushes
+; GTABLE to) matters.
+FILLER: .BLKW   4200.
+
+; GTABLE -- placeholder table, NOT real curve data (see module
+; header). 512 words = 1024 bytes, deterministic pattern (word i =
+; 2*i) so a copy error would show up as a mismatched index rather than
+; being masked by repeated/zero content.
+GTABLE:	.WORD	000000,000002,000004,000006
+	.WORD	000010,000012,000014,000016
+	.WORD	000020,000022,000024,000026
+	.WORD	000030,000032,000034,000036
+	.WORD	000040,000042,000044,000046
+	.WORD	000050,000052,000054,000056
+	.WORD	000060,000062,000064,000066
+	.WORD	000070,000072,000074,000076
+	.WORD	000100,000102,000104,000106
+	.WORD	000110,000112,000114,000116
+	.WORD	000120,000122,000124,000126
+	.WORD	000130,000132,000134,000136
+	.WORD	000140,000142,000144,000146
+	.WORD	000150,000152,000154,000156
+	.WORD	000160,000162,000164,000166
+	.WORD	000170,000172,000174,000176
+	.WORD	000200,000202,000204,000206
+	.WORD	000210,000212,000214,000216
+	.WORD	000220,000222,000224,000226
+	.WORD	000230,000232,000234,000236
+	.WORD	000240,000242,000244,000246
+	.WORD	000250,000252,000254,000256
+	.WORD	000260,000262,000264,000266
+	.WORD	000270,000272,000274,000276
+	.WORD	000300,000302,000304,000306
+	.WORD	000310,000312,000314,000316
+	.WORD	000320,000322,000324,000326
+	.WORD	000330,000332,000334,000336
+	.WORD	000340,000342,000344,000346
+	.WORD	000350,000352,000354,000356
+	.WORD	000360,000362,000364,000366
+	.WORD	000370,000372,000374,000376
+	.WORD	000400,000402,000404,000406
+	.WORD	000410,000412,000414,000416
+	.WORD	000420,000422,000424,000426
+	.WORD	000430,000432,000434,000436
+	.WORD	000440,000442,000444,000446
+	.WORD	000450,000452,000454,000456
+	.WORD	000460,000462,000464,000466
+	.WORD	000470,000472,000474,000476
+	.WORD	000500,000502,000504,000506
+	.WORD	000510,000512,000514,000516
+	.WORD	000520,000522,000524,000526
+	.WORD	000530,000532,000534,000536
+	.WORD	000540,000542,000544,000546
+	.WORD	000550,000552,000554,000556
+	.WORD	000560,000562,000564,000566
+	.WORD	000570,000572,000574,000576
+	.WORD	000600,000602,000604,000606
+	.WORD	000610,000612,000614,000616
+	.WORD	000620,000622,000624,000626
+	.WORD	000630,000632,000634,000636
+	.WORD	000640,000642,000644,000646
+	.WORD	000650,000652,000654,000656
+	.WORD	000660,000662,000664,000666
+	.WORD	000670,000672,000674,000676
+	.WORD	000700,000702,000704,000706
+	.WORD	000710,000712,000714,000716
+	.WORD	000720,000722,000724,000726
+	.WORD	000730,000732,000734,000736
+	.WORD	000740,000742,000744,000746
+	.WORD	000750,000752,000754,000756
+	.WORD	000760,000762,000764,000766
+	.WORD	000770,000772,000774,000776
+	.WORD	001000,001002,001004,001006
+	.WORD	001010,001012,001014,001016
+	.WORD	001020,001022,001024,001026
+	.WORD	001030,001032,001034,001036
+	.WORD	001040,001042,001044,001046
+	.WORD	001050,001052,001054,001056
+	.WORD	001060,001062,001064,001066
+	.WORD	001070,001072,001074,001076
+	.WORD	001100,001102,001104,001106
+	.WORD	001110,001112,001114,001116
+	.WORD	001120,001122,001124,001126
+	.WORD	001130,001132,001134,001136
+	.WORD	001140,001142,001144,001146
+	.WORD	001150,001152,001154,001156
+	.WORD	001160,001162,001164,001166
+	.WORD	001170,001172,001174,001176
+	.WORD	001200,001202,001204,001206
+	.WORD	001210,001212,001214,001216
+	.WORD	001220,001222,001224,001226
+	.WORD	001230,001232,001234,001236
+	.WORD	001240,001242,001244,001246
+	.WORD	001250,001252,001254,001256
+	.WORD	001260,001262,001264,001266
+	.WORD	001270,001272,001274,001276
+	.WORD	001300,001302,001304,001306
+	.WORD	001310,001312,001314,001316
+	.WORD	001320,001322,001324,001326
+	.WORD	001330,001332,001334,001336
+	.WORD	001340,001342,001344,001346
+	.WORD	001350,001352,001354,001356
+	.WORD	001360,001362,001364,001366
+	.WORD	001370,001372,001374,001376
+	.WORD	001400,001402,001404,001406
+	.WORD	001410,001412,001414,001416
+	.WORD	001420,001422,001424,001426
+	.WORD	001430,001432,001434,001436
+	.WORD	001440,001442,001444,001446
+	.WORD	001450,001452,001454,001456
+	.WORD	001460,001462,001464,001466
+	.WORD	001470,001472,001474,001476
+	.WORD	001500,001502,001504,001506
+	.WORD	001510,001512,001514,001516
+	.WORD	001520,001522,001524,001526
+	.WORD	001530,001532,001534,001536
+	.WORD	001540,001542,001544,001546
+	.WORD	001550,001552,001554,001556
+	.WORD	001560,001562,001564,001566
+	.WORD	001570,001572,001574,001576
+	.WORD	001600,001602,001604,001606
+	.WORD	001610,001612,001614,001616
+	.WORD	001620,001622,001624,001626
+	.WORD	001630,001632,001634,001636
+	.WORD	001640,001642,001644,001646
+	.WORD	001650,001652,001654,001656
+	.WORD	001660,001662,001664,001666
+	.WORD	001670,001672,001674,001676
+	.WORD	001700,001702,001704,001706
+	.WORD	001710,001712,001714,001716
+	.WORD	001720,001722,001724,001726
+	.WORD	001730,001732,001734,001736
+	.WORD	001740,001742,001744,001746
+	.WORD	001750,001752,001754,001756
+	.WORD	001760,001762,001764,001766
+	.WORD	001770,001772,001774,001776
+
+;----------------------------------------------------------------------
+; CALTIK -- determine whether G.TICT counts up or down on this system
+; (ported verbatim in spirit from the since-removed test/tstfinv.mac;
+; see git history).
+;----------------------------------------------------------------------
+CALTIK:
+        CLR     TIKDN
+        MOV     #4,R2
+10$:    DIR$    #GTIMB
+        DIR$    #GTIME
+        MOV     #TMSTA,R0
+        MOV     #TMEND,R1
+        MOV     G.TISC(R1),R3
+        CMP     G.TISC(R0),R3
+        BNE     30$
+        MOV     G.TICT(R1),R3
+        CMP     G.TICT(R0),R3
+        BGE     30$
+        MOV     #1,TIKDN
+        BR      40$
+30$:    DEC     R2
+        BGT     10$
+40$:    RETURN
+
+;----------------------------------------------------------------------
+; CVTTK -- convert a GTIM$ buffer to total ticks (ported from the
+; since-removed test/tstfinv.mac; see git history)
+;  In : R0 = buffer address
+;  Out: R1:R0 = total ticks
+;  Mod: R2-R4
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CVTTK:
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+
+        MOV     R0,R4
+        MOV     G.TICP(R4),R5
+
+        MOV     G.TIHR(R4),R2
+        MOV     #3600.,R3
+        MUL     R3,R2
+        MOV     R2,R0
+        MOV     R3,R1
+
+        MOV     G.TIMI(R4),R2
+        MOV     #60.,R3
+        MUL     R3,R2
+        ADD     R2,R0
+        ADC     R1
+        ADD     R3,R1
+
+        MOV     G.TISC(R4),R2
+        ADD     R2,R0
+        ADC     R1
+
+        MOV     R1,R2
+        MOV     R0,R3
+        MOV     R5,R0
+        CALL    $DMUL
+        MOV     R0,R2
+        MOV     R1,R0
+        MOV     R2,R1
+
+        MOV     G.TICT(R4),R2
+        TST     TIKDN
+        BEQ     10$
+        MOV     R5,R3
+        SUB     R2,R3
+        MOV     R3,R2
+10$:    ADD     R2,R0
+        ADC     R1
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        RETURN
+
+;----------------------------------------------------------------------
+; RUNCOPY -- plain word-for-word copy of GTABLE into SCRATCH, no
+; MSDS$ activity at all. Repeats the copy BATCHK times per call so
+; BENCH's per-second count (a single 16-bit word) stays well under
+; 32767 -- a bare 1024-byte copy is fast enough on its own to overflow
+; that in under a second, which is what the first run of this test
+; actually hit ("-25096 copies/sec"). BATCHK batches the true copy
+; rate down to a safe range; the reported units are batches/sec, with
+; BATCHK copies per batch (see LBLCPY's label).
+;----------------------------------------------------------------------
+BATCHK  = 64.                   ; copies per RUNCOPY call, for BENCH scaling
+
+        .ENABL  LSB
+RUNCOPY:
+        MOV     R4,-(SP)
+        MOV     #BATCHK,R4
+10$:    MOV     #GTABLE,R1
+        MOV     #SCRATCH,R2
+        MOV     #TABSZ,R3
+20$:    MOV     (R1)+,(R2)+
+        SOB     R3,20$
+        SOB     R4,10$
+        MOV     (SP)+,R4
+        RETURN
+
+;----------------------------------------------------------------------
+; VERIFY -- compare SCRATCH against GTABLE word-for-word.
+;  Out: R0 = 0 if equal, 1 if any word differs
+;----------------------------------------------------------------------
+        .ENABL  LSB
+VERIFY:
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     #GTABLE,R1
+        MOV     #SCRATCH,R2
+        MOV     #TABSZ,R3
+10$:    CMP     (R1)+,(R2)+
+        BNE     20$
+        SOB     R3,10$
+        CLR     R0
+        BR      90$
+20$:    MOV     #1,R0
+90$:    MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        TST     R0
+        RETURN
+
+;----------------------------------------------------------------------
+; BENCH -- run *(R4) for ~1 second, report copies/sec via .MSG
+;
+; Inputs:
+;   R4 = address of the routine to call (RUNCOPY)
+;   R5 = address of an ASCIZ label string for the report
+;----------------------------------------------------------------------
+        .ENABL  LSB
+BENCH:
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+
+        DIR$    #GTIMB
+        MOV     #TMSTA,R0
+        MOV     G.TICP(R0),R2
+        MOV     R2,TPSV
+        CLR     CNTNEW
+
+10$:    MOV     2.(SP),R4
+        JSR     PC,@R4
+        INC     CNTNEW
+
+        DIR$    #GTIME
+
+        MOV     #TMSTA,R0
+        JSR     PC,CVTTK
+        MOVL    R0,STTIK
+
+        MOV     #TMEND,R0
+        JSR     PC,CVTTK
+        MOVL    R0,DLTTK
+        MOVL    R0,ENTIK
+
+        SUBL    STTIK,DLTTK
+        TSTL    DLTTK
+        BNE     20$
+        MOV     #1,DLTTK
+        CLR     DLTTK+2.
+20$:
+        MOV     DLTTK+2.,R1
+        BNE     30$
+        MOV     DLTTK,R0
+        CMP     R0,TPSV
+        BLOS    10$
+
+30$:
+        MOV     CNTNEW,R2
+        MOV     TPSV,R5
+        MUL     R5,R2
+        MOV     DLTTK,R0
+        DIV     R0,R2
+
+        MOV     0.(SP),R0               ; label
+        MOV     R2,R1                   ; copies/sec
+        MOV     CNTNEW,R3
+        .MSG    <"%I: %D batches/sec (%D batches measured, 64 copies/batch)">,<R0,R1,R3>
+
+        ADD     #4.,SP
+        RETURN
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"%I">,R0
+        INC     NFAIL
+        RETURN
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        ; Report where GTABLE actually landed and what APR that
+        ; resolves to, so a later step's mask-bit computation has a
+        ; known, visible starting point.
+        MOV     #GTABLE,R2
+        CLR     R3
+10$:    CMP     R2,#APRSZ
+        BLO     20$
+        SUB     #APRSZ,R2
+        INC     R3
+        BR      10$
+20$:    MOV     #GTABLE,R1
+        .MSG    <"GTABLE address=%O  APR=%D">,<R1,R3>
+
+        JSR     PC,RUNCOPY
+        JSR     PC,VERIFY
+        TST     R0
+        BEQ     30$
+        MOV     #FLCOPY,R0
+        JSR     PC,FAIL
+        BR      40$
+30$:    MOV     #OKCOPY,R0
+        .MSG    <"%I">,R0
+40$:
+
+        JSR     PC,CALTIK
+
+        MOV     #RUNCOPY,R4
+        MOV     #LBLCPY,R5
+        JSR     PC,BENCH
+
+        TST     NFAIL
+        BNE     90$
+        MOV     #MSGPAS,R0
+        .MSG    <"%I">,R0
+        BR      95$
+90$:    MOV     #MSGFAL,R0
+        .MSG    <"%I">,R0
+95$:    EXIT$S
+
+        .PSECT  CONST,D,RO
+LBLCPY: .ASCIZ  /RUNCOPY (64 copies per batch, plain copy, no MSDS$)/
+        .EVEN
+
+        .END    START

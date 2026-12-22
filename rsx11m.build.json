@@ -1,0 +1,3118 @@
+{
+  "targets": [
+    {
+      "name": "crypto",
+      "type": "olb",
+      "remoteRoot": "SY:[CRYPTO]",
+      "libraries": [
+        {
+          "type": "mlb",
+          "name": "CRYLIB",
+          "output": "CRYLIB.MLB",
+          "sources": [
+            "src/crypto.mac"
+          ],
+          "createIfMissing": true
+        },
+        {
+          "type": "mlb",
+          "name": "CRYPTOMAC",
+          "output": "CRYPTO.MLB",
+          "sources": [
+            "src/math32.mac",
+            "src/digest.mac"
+          ],
+          "createIfMissing": true
+        },
+        {
+          "type": "olb",
+          "name": "CRYPTO",
+          "output": "CRYPTO.OLB",
+          "sources": [
+            "src/aeadxr.mac",
+            "src/aes256.mac",
+            "src/aescmac.mac",
+            "src/chacha20.mac",
+            "src/ed25519.mac",
+            "src/fldmath.mac",
+            "src/hmacmd5.mac",
+            "src/hmacsha1.mac",
+            "src/hmacdrbg.mac",
+            "src/hmsha256.mac",
+            "src/hkdf.mac",
+            "src/keccak.mac",
+            "src/mlkntt.mac",
+            "src/mlkpol.mac",
+            "src/mlkem.mac",
+            "src/m32ops.mac",
+            "src/md4.mac",
+            "src/md5.mac",
+            "src/ntrct.mac",
+            "src/ntrpk.mac",
+            "src/ntrpol.mac",
+            "src/ntrup.mac",
+            "src/p256kg.mac",
+            "src/p256sn.mac",
+            "src/p256vr.mac",
+            "src/p256fld.mac",
+            "src/p256sca.mac",
+            "src/p256scm.mac",
+            "src/p256pt.mac",
+            "src/pbkdf2.mac",
+            "src/poly1305.mac",
+            "src/rc4.mac",
+            "src/rngcore.mac",
+            "src/rngmix.mac",
+            "src/slhadr.mac",
+            "src/slhdsa.mac",
+            "src/slhfor.mac",
+            "src/slhwot.mac",
+            "src/slhxms.mac",
+            "src/sha1.mac",
+            "src/sha256.mac",
+            "src/sha512.mac",
+            "src/smbkdf.mac",
+            "src/x25519.mac"
+          ],
+          "createIfMissing": true,
+          "dependsOn": [
+            "cryptomac"
+          ]
+        }
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ]
+    },
+    {
+      "name": "crpsmb",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/aes256.mac",
+        "src/aescmac.mac",
+        "src/chacha20.mac",
+        "src/hmacmd5.mac",
+        "src/hmacsha1.mac",
+        "src/m32ops.mac",
+        "src/md4.mac",
+        "src/md5.mac",
+        "src/rc4.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/sha1.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/smbkdf.mac",
+        "src/pbkdf2.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "dependsOn": [
+        "crylib",
+        "cryptomac"
+      ],
+      "tkb": {
+        "task": "crpsmb",
+        "taskSwitches": [
+          "-HD",
+          "LI",
+          "PI",
+          "-CP"
+        ],
+        "mapSwitches": [
+          "MA",
+          "CR",
+          "-SP"
+        ],
+        "stbSwitches": [],
+        "options": [
+          "STACK=0",
+          "PAR=GEN:0:0",
+          "CMPRT=$CMPCS",
+          "GBLXCL=$SAVAL,$CMPCS"
+        ],
+        "preLibs": [
+          "LB:[1,1]SYSLIB/LB"
+        ]
+      }
+    },
+    {
+      "name": "crpssh",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/chacha20.mac",
+        "src/ed25519.mac",
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/ntrct.mac",
+        "src/ntrpk.mac",
+        "src/ntrpol.mac",
+        "src/ntrup.mac",
+        "src/poly1305.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/sha256.mac",
+        "src/sha512.mac",
+        "src/x25519.mac",
+        "src/keccak.mac",
+        "src/mlkntt.mac",
+        "src/mlkpol.mac",
+        "src/mlkem.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "dependsOn": [
+        "crylib",
+        "cryptomac"
+      ],
+      "tkb": {
+        "task": "crpssh",
+        "taskSwitches": [
+          "-HD",
+          "LI",
+          "PI",
+          "-CP"
+        ],
+        "mapSwitches": [
+          "MA",
+          "CR",
+          "-SP"
+        ],
+        "stbSwitches": [],
+        "options": [
+          "STACK=0",
+          "PAR=GEN:0:0",
+          "CMPRT=$CMPCS",
+          "GBLXCL=$SAVAL,$CMPCS,DIFFAD,DBLPT,SH512R"
+        ],
+        "preLibs": [
+          "LB:[1,1]SYSLIB/LB"
+        ]
+      }
+    },
+    {
+      "name": "crpshd",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/chacha20.mac",
+        "src/ed25519.mac",
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/sha256.mac",
+        "src/sha512.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "dependsOn": [
+        "crylib",
+        "cryptomac"
+      ],
+      "tkb": {
+        "task": "crpshd",
+        "taskSwitches": [
+          "-HD",
+          "LI",
+          "PI",
+          "-CP"
+        ],
+        "mapSwitches": [
+          "MA",
+          "CR",
+          "-SP"
+        ],
+        "stbSwitches": [],
+        "options": [
+          "STACK=0",
+          "PAR=GEN:0:0",
+          "CMPRT=$CMPCS",
+          "GBLXCL=$SAVAL,$CMPCS,CH20IN,CH20CT,CH20BL,CH20CR,CH20XR,DIFFAD,DBLPT,SH512R,RNMIX"
+        ],
+        "preLibs": [
+          "LB:[1,1]SYSLIB/LB"
+        ]
+      }
+    },
+    {
+      "name": "crptls",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/aeadxr.mac",
+        "src/chacha20.mac",
+        "src/ed25519.mac",
+        "src/fldmath.mac",
+        "src/hkdf.mac",
+        "src/hmacdrbg.mac",
+        "src/hmsha256.mac",
+        "src/m32ops.mac",
+        "src/p256sn.mac",
+        "src/p256vr.mac",
+        "src/p256kg.mac",
+        "src/p256scm.mac",
+        "src/p256pt.mac",
+        "src/p256fld.mac",
+        "src/p256sca.mac",
+        "src/poly1305.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/sha1.mac",
+        "src/sha256.mac",
+        "src/sha512.mac",
+        "src/slhdsa.mac",
+        "src/slhadr.mac",
+        "src/slhfor.mac",
+        "src/slhwot.mac",
+        "src/slhxms.mac",
+        "src/x25519.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "dependsOn": [
+        "crylib",
+        "cryptomac"
+      ],
+      "tkb": {
+        "task": "crptls",
+        "taskSwitches": [
+          "-HD",
+          "LI",
+          "PI",
+          "-CP"
+        ],
+        "mapSwitches": [
+          "MA",
+          "CR",
+          "-SP"
+        ],
+        "stbSwitches": [],
+        "options": [
+          "STACK=0",
+          "PAR=GEN:0:0",
+          "CMPRT=$CMPCS",
+          "GBLXCL=$SAVAL,$CMPCS,DIFFAD,DBLPT,SH512R"
+        ],
+        "preLibs": [
+          "LB:[1,1]SYSLIB/LB"
+        ]
+      }
+    },
+    {
+      "name": "tstcurve",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/sha256.mac",
+        "src/fldmath.mac",
+        "src/x25519.mac",
+        "test/tstcurve.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/ntp1vec.inc"
+      ],
+      "tkb": {
+        "task": "tstcurve",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "curve_rfc",
+          "command": "run tstcurve",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstp251",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "test/tstp251.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp251",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase1",
+          "command": "run tstp251",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstp252",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/p256fld.mac",
+        "test/tstp252.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp252",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase2",
+          "command": "run tstp252",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstp253",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/p256sca.mac",
+        "test/tstp253.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp253",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase3",
+          "command": "run tstp253",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstp254",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/p256fld.mac",
+        "src/p256pt.mac",
+        "test/tstp254.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp254",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase4",
+          "command": "run tstp254",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstp255",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/p256fld.mac",
+        "src/p256pt.mac",
+        "src/p256scm.mac",
+        "test/tstp255.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp255",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase5",
+          "command": "run tstp255",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstp256",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/hmacdrbg.mac",
+        "test/tstp256.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp256",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase6",
+          "command": "run tstp256",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstp257",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/hmacdrbg.mac",
+        "src/p256fld.mac",
+        "src/p256sca.mac",
+        "src/p256pt.mac",
+        "src/p256scm.mac",
+        "src/p256kg.mac",
+        "src/p256sn.mac",
+        "src/p256vr.mac",
+        "test/tstp257.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstp257",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_phase7",
+          "command": "run tstp257",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tsthw1",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/hmacdrbg.mac",
+        "src/p256fld.mac",
+        "src/p256sca.mac",
+        "src/p256pt.mac",
+        "src/p256scm.mac",
+        "src/p256kg.mac",
+        "src/p256sn.mac",
+        "src/p256vr.mac",
+        "test/tsthw1.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsthw1",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_o7_highwater",
+          "command": "run tsthw1",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstmsds",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstmsds.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstmsds",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256_o3_msds_step1",
+          "command": "run tstmsds",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstfield",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "test/tstfield.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstfield",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "field_core",
+          "command": "run tstfield",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstntp",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/ntrct.mac",
+        "src/ntrpk.mac",
+        "test/tstntp.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/ntp2vec.inc"
+      ],
+      "tkb": {
+        "task": "tstntp",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ntp_codec",
+          "command": "run tstntp",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstntpk",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/ntrct.mac",
+        "src/ntrpk.mac",
+        "src/ntrpol.mac",
+        "src/ntrup.mac",
+        "src/sha512.mac",
+        "test/tstntpk.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/ntp3vec.inc"
+      ],
+      "tkb": {
+        "task": "tstntpk",
+        "taskSwitches": [
+          "ID"
+        ],
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ntp_kat",
+          "command": "run tstntpk",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstntp1",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/ntrpol.mac",
+        "test/tstntp1.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstntp1",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ntp1_core",
+          "command": "run tstntp1",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstkck",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstkck.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/kckvec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstkck",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "kck_perm",
+          "command": "run tstkck",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstkpf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstkpf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/kckvec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstkpf",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "kck_perf",
+          "command": "run tstkpf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tsts3",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tsts3.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/s3vec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tsts3",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "sha3_kat",
+          "command": "run tsts3",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tsts3pf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tsts3pf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/s3vec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tsts3pf",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "sha3_perf",
+          "command": "run tsts3pf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstshk",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstshk.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/shakevec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstshk",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "shake_kat",
+          "command": "run tstshk",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 240000
+        }
+      ]
+    },
+    {
+      "name": "tstskp",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstskp.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/shakevec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstskp",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "shake_perf",
+          "command": "run tstskp",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 240000
+        }
+      ]
+    },
+    {
+      "name": "tstmkk",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstmkk.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/kemvec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstmkk",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "mlkem_kpke_keygen",
+          "command": "run tstmkk",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 300000
+        }
+      ]
+    },
+    {
+      "name": "tstmlp",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstmlp.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/polvec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstmlp",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "mlkem_polymul",
+          "command": "run tstmlp",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 300000
+        }
+      ]
+    },
+    {
+      "name": "tstmkp",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstmkp.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/nttvec.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstmkp",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "mlkem_ntt",
+          "command": "run tstmkp",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 300000
+        }
+      ]
+    },
+    {
+      "name": "tstmkpf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstmkpf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "dependsOn": [
+        "crypto"
+      ],
+      "tkb": {
+        "task": "tstmkpf",
+        "libs": [
+          "crypto.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "mlkem_ntt_perf",
+          "command": "run tstmkpf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 300000
+        }
+      ]
+    },
+    {
+      "name": "tstntpe",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/ntrct.mac",
+        "src/ntrpk.mac",
+        "src/ntrpol.mac",
+        "src/ntrup.mac",
+        "src/sha512.mac",
+        "test/tstntpe.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstntpe",
+        "taskSwitches": [
+          "ID"
+        ],
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ntp_encap_context",
+          "command": "run tstntpe",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstntpg",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/ntrct.mac",
+        "src/ntrpk.mac",
+        "src/ntrpol.mac",
+        "src/ntrup.mac",
+        "src/sha512.mac",
+        "test/tstntpg.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstntpg",
+        "taskSwitches": [
+          "ID"
+        ],
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ntp_guard_measure",
+          "command": "run tstntpg",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstbits",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/x25519.mac",
+        "test/tstbits.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstbits",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "bit_core",
+          "command": "run tstbits",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstslh",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/slhadr.mac",
+        "src/slhdsa.mac",
+        "src/slhfor.mac",
+        "src/slhwot.mac",
+        "src/slhxms.mac",
+        "src/sha256.mac",
+        "test/tstslh.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/slh1vec.inc",
+        "test/slh2vec.inc",
+        "test/slh3vec.inc",
+        "test/slh4vec.inc",
+        "test/slh4sig.inc"
+      ],
+      "tkb": {
+        "task": "tstslh",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "slh_addr",
+          "command": "run tstslh",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstslh9",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/slhadr.mac",
+        "src/slhdsa.mac",
+        "src/slhfor.mac",
+        "src/slhwot.mac",
+        "src/slhxms.mac",
+        "src/sha256.mac",
+        "test/tstslh9.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/slh5vec.inc"
+      ],
+      "tkb": {
+        "task": "tstslh9",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "slh_top",
+          "command": "run tstslh9",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1800000
+        }
+      ]
+    },
+    {
+      "name": "tstmont",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/x25519.mac",
+        "test/tstmont.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstmont",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "mont_core",
+          "command": "run tstmont",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tsedcur",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/sha512.mac",
+        "src/ed25519.mac",
+        "test/tsedcur.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsedcur",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "ed25519_rfc",
+          "command": "run tsedcur",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstrnc",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstrnc.mac",
+        "rndrv/rncond.mac",
+        "rndrv/rncha.mac"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "includeFiles": [
+        "rndrv/rnpre.mac",
+        "rndrv/rnent.inc"
+      ],
+      "additionalFiles": [
+        "LB:[11,10]RSXMC/PA:1",
+        "CRYPTO$LIB:RNPRE"
+      ],
+      "tkb": {
+        "task": "tstrnc",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "tests": [
+        {
+          "name": "rndrv_conditioner_vectors",
+          "command": "run tstrnc",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstrnk",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstrnk.mac",
+        "src/rngcore.mac",
+        "src/chacha20.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstrnk",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "tests": [
+        {
+          "name": "rng_known_answer",
+          "command": "run tstrnk",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 300000
+        }
+      ]
+    },
+    {
+      "name": "tstrngf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstrngf.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/chacha20.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstrngf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "dependsOn": [
+        "test-scripts"
+      ],
+      "tests": [
+        {
+          "name": "rng_fail_closed",
+          "command": "@tstrngf.cmd",
+          "expect": "TSTRNGF.CMD: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstrng",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/testrng.mac",
+        "test/hexencod.mac"
+      ],
+      "tkb": {
+        "task": "tstrng",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "PM"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "rng_smoke",
+          "command": "run tstrng/task=tstrng",
+          "expect": "SUCCESS"
+        }
+      ]
+    },
+    {
+      "name": "testrndrv",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/testrndrv.mac",
+        "test/hexencod.mac"
+      ],
+      "tkb": {
+        "task": "testrndrv",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "dependsOn": [
+        "test-scripts"
+      ],
+      "tests": [
+        {
+          "name": "rndrv_chacha_conditioner",
+          "setupTarget": "@loadrn.cmd",
+          "command": "run testrndrv",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 420000
+        }
+      ]
+    },
+    {
+      "name": "tstaes",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/aes256.mac",
+        "test/tstaesall.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstaes",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tstaes_smoke",
+          "command": "run tstaes",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstcmac",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/aes256.mac",
+        "src/aescmac.mac",
+        "test/tstcmac.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstcmac",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "cmac_phase3",
+          "command": "run tstcmac",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstrc4",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/rc4.mac",
+        "test/tstrc4.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstrc4",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "rc4_rfc6229",
+          "command": "run tstrc4",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstpbk2",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/sha1.mac",
+        "src/pbkdf2.mac",
+        "test/tstpbk2.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/pbk2vec.inc"
+      ],
+      "tkb": {
+        "task": "tstpbk2",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "sha1_pbkdf2",
+          "command": "run tstpbk2",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 900000
+        }
+      ]
+    },
+    {
+      "name": "tstpbk2l",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/sha1.mac",
+        "src/pbkdf2.mac",
+        "test/tstpbk2l.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/pbk2vec.inc",
+        "test/tstpbk2.mac"
+      ],
+      "tkb": {
+        "task": "tstpbl",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "pbkdf2_32bit_iterations",
+          "command": "run tstpbk2l",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1800000
+        }
+      ]
+    },
+    {
+      "name": "tstaperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/aes256.mac",
+        "src/aescmac.mac",
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/smbkdf.mac",
+        "test/tstaperf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstaperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "aes_cmac_kdf_perf",
+          "command": "run tstaperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 600000
+        }
+      ]
+    },
+    {
+      "name": "tstsperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "test/tstsperf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstsperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "sha256_perf",
+          "command": "run tstsperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 600000
+        }
+      ]
+    },
+    {
+      "name": "tstsmbkd",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/smbkdf.mac",
+        "test/tstsmbkd.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstsmbkd",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "smb_kdf_phase4",
+          "command": "run tstsmbkd",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstcc20",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstcc20.mac",
+        "test/hexencod.mac",
+        "test/verify.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/chacha20.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstcc20",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tstcc20_smoke",
+          "command": "run tstcc20",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstpoly",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstpoly.mac",
+        "test/hexencod.mac",
+        "test/verify.mac",
+        "src/poly1305.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstpoly",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tstpoly_smoke",
+          "command": "run tstpoly",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstpvec",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstpvec.mac",
+        "src/poly1305.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstpvec",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "poly1305_oracle",
+          "command": "run tstpvec",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstpsv",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstpvec.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstpsv",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ],
+        "options": [
+          "ressup=CRYPTO$LIB:crpssh/sv:0"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "PM"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "poly1305_sup_oracle",
+          "command": "run tstpsv",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstpperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstpperf.mac",
+        "src/poly1305.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstpperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "poly1305_perf",
+          "command": "run tstpperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "Result: SOME TESTS FAILED",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstaepf0",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstaeperf.mac",
+        "src/aeadxr.mac",
+        "src/chacha20.mac",
+        "test/polyp0.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tapf00",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "poly1305_aead_p0",
+          "command": "run tstaepf0",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "Result: SOME TESTS FAILED",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstaepf1",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstaeperf.mac",
+        "src/aeadxr.mac",
+        "src/chacha20.mac",
+        "src/poly1305.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tapf01",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "poly1305_aead_p1",
+          "command": "run tstaepf1",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "Result: SOME TESTS FAILED",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tstaeadxr",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstaeadxr.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "tkb": {
+        "task": "tstaeadxr",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "tstaeadxr_smoke",
+          "command": "run tstaeadxr",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstaexdx",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstaexdx.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc",
+        "test/aeadvec.inc"
+      ],
+      "tkb": {
+        "task": "tstaexdx",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "tstaexdx_smoke",
+          "command": "run tstaexdx",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tstaexsu",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tstaeadxr.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstaxs",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ],
+        "options": [
+          "ressup=crptls/sv:0"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "PM"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "test-scripts",
+        "crptls"
+      ],
+      "tests": [
+        {
+          "name": "tstaeadxr_sup",
+          "command": "run tstaexsu/task=tstaxs",
+          "setupTarget": "@inscrptls.cmd",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsts512",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tsts512.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "tkb": {
+        "taskSwitches": [
+          "FP"
+        ],
+        "task": "tstsha512",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "tstsha512",
+          "command": "run tsts512",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsts256",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/sha256.mac",
+        "test/tsts256.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "taskSwitches": [
+          "ID"
+        ],
+        "task": "tstsha256",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tstsha256",
+          "command": "run TSTS256",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "testmath",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/arith.mac",
+        "test/testmath.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "testmath",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "math_core",
+          "command": "run testmath",
+          "expect": "PASS",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        }
+      ]
+    },
+    {
+      "name": "tsthkdf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tsthkdf.mac",
+        "test/hexencod.mac",
+        "test/verify.mac",
+        "src/hmsha256.mac",
+        "src/sha256.mac",
+        "src/hkdf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsthkd",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "PM"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tsthkdf_smoke",
+          "command": "run tsthkdf",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsthkdfsu",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/tsthkdf.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsthks",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ],
+        "options": [
+          "ressup=crptls/sv:0"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "PM"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "test-scripts",
+        "crptls"
+      ],
+      "tests": [
+        {
+          "name": "tsthkdf_sup",
+          "command": "run tsthkdfsu/task=tsthds",
+          "setupTarget": "@inscrptls.cmd",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "testsha1",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/sha1.mac",
+        "test/testsha1.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "testsha1",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "testsha1_smoke",
+          "command": "run testsha1",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsthmd5",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/hmacmd5.mac",
+        "src/md5.mac",
+        "test/tsthmd5.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsthmd5",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "tsthmd5_smoke",
+          "command": "run tsthmd5",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "testmd4",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/md4.mac",
+        "test/testmd4.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "testmd4",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "testmd4_smoke",
+          "command": "run testmd4",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "testmd5",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/md5.mac",
+        "test/testmd5.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "testmd5",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "testmd5_smoke",
+          "command": "run testmd5",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsths256",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/hmsha256.mac",
+        "src/sha256.mac",
+        "test/tsths256.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsths256",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "tsths256_smoke",
+          "command": "run tsths256",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "tsthmsha1",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/hmacsha1.mac",
+        "src/sha1.mac",
+        "test/tsthmsh1.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tsthmsha1",
+        "libs": [
+          "SY:CRYPTO.OLB",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "crypto"
+      ],
+      "tests": [
+        {
+          "name": "tsthmsha1_smoke",
+          "command": "run tsthmsha1",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "dnsupd",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "dns/dnsupd.mac",
+        "dns/dnscfg.mac",
+        "dns/dnskey.mac",
+        "dns/dnstim.mac",
+        "dns/dnswir.mac",
+        "dns/dnsnet.mac",
+        "dns/dnsver.mac",
+        "src/hmsha256.mac",
+        "src/sha256.mac",
+        "src/m32ops.mac",
+        "src/rngcore.mac",
+        "src/rngmix.mac",
+        "src/chacha20.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "dnsupd",
+        "taskSwitches": [
+          "ID"
+        ],
+        "units": 4,
+        "libs": [
+          "lb:[1,1]iplib",
+          "lb:[1,1]bqtlib",
+          "lb:[1,1]syslib.olb"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "signed_a_update",
+          "setupTarget": "DFL home=DNS$DOMAIN /GBL",
+          "command": "RUN SY:[CRYPTO]DNSUPD",
+          "cleanupTarget": "DFL lan=DNS$DOMAIN /GBL",
+          "expect": "DNSUPD: signed A update accepted",
+          "failIf": "failed",
+          "timeoutMs": 60000
+        },
+        {
+          "name": "registration_lookup",
+          "command": "DNS -T A relic.home 192.168.0.20",
+          "expect": "relic.home has address 192.168.0.193",
+          "dependsOn": [
+            "signed_a_update"
+          ],
+          "timeoutMs": 30000
+        }
+      ]
+    },
+    {
+      "name": "rndrv",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "rndrv/rndrv.mac",
+        "rndrv/rnentr.mac",
+        "rndrv/rncha.mac",
+        "rndrv/rncond.mac",
+        "rndrv/rndat.mac"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "includeFiles": [
+        "rndrv/rnpre.mac",
+        "rndrv/rnent.inc"
+      ],
+      "additionalFiles": [
+        "LB:[11,10]RSXMC/PA:1",
+        "CRYPTO$LIB:RNPRE"
+      ],
+      "tkb": {
+        "task": "rndrv",
+        "taskSwitches": [
+          "-MM",
+          "-HD"
+        ],
+        "mapSwitches": [
+          "-SP"
+        ],
+        "stbSwitches": [],
+        "options": [
+          "STACK=0",
+          "PAR=DRVPAR:120000:10000"
+        ],
+        "libs": [
+          "LB:[1,24]RSX11M/LB",
+          "LB:[5,54]RSXVEC.STB/SS",
+          "LB:[1,1]EXELIB/LB"
+        ]
+      }
+    },
+    {
+      "name": "rngcli",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "rndrv/rngcli.mac",
+        "rndrv/rngio.mac",
+        "rndrv/rngabs.mac",
+        "rndrv/rngfil.mac",
+        "rndrv/rngsav.mac",
+        "rndrv/rngrst.mac",
+        "rndrv/rngimp.mac"
+      ],
+      "includeFiles": [
+        "rndrv/rngcli.inc"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "additionalFiles": [
+        "LB:[11,10]RSXMC/PA:1"
+      ],
+      "tkb": {
+        "task": "rngcli",
+        "taskSwitches": [
+          "ID"
+        ],
+        "options": [
+          "suplib=fcsfsl:sv"
+        ],
+        "units": 7,
+        "libs": [
+          "lb:[1,1]syslib.olb",
+          "lb:[1,1]bqtlib",
+          "lb:[1,1]vmlib/lb:inidm:extsk"
+        ]
+      },
+      "dependsOn": [
+        "test-scripts"
+      ],
+      "tests": [
+        {
+          "name": "save_restore_commands",
+          "setupTarget": "@loadrn.cmd",
+          "command": "@rngpers.cmd",
+          "expect": "RNGPERS.CMD: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 120000
+        },
+        {
+          "name": "import_command",
+          "setupTarget": "@loadrn.cmd",
+          "command": "@rngimp.cmd",
+          "expect": "RNGIMP.CMD: ALL TESTS PASSED",
+          "failIf": "RNGIMP.CMD: TEST FAILED",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstrimp",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "rndrv/rngio.mac",
+        "rndrv/rngfil.mac",
+        "rndrv/rngimp.mac",
+        "test/tstrimp.mac"
+      ],
+      "includeFiles": [
+        "rndrv/rngcli.inc"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "additionalFiles": [
+        "LB:[11,10]RSXMC/PA:1"
+      ],
+      "tkb": {
+        "task": "tstrimp",
+        "options": [
+          "suplib=fcsfsl:sv"
+        ],
+        "units": 7,
+        "libs": [
+          "lb:[1,1]syslib.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "dependsOn": [
+        "test-scripts"
+      ],
+      "tests": [
+        {
+          "name": "import_parser",
+          "command": "@tstrimp.cmd",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 180000
+        }
+      ]
+    },
+    {
+      "name": "tstdcha",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "rndrv/rncha.mac",
+        "test/tstdcha.mac",
+        "test/hexencod.mac",
+        "test/verify.mac"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "includeFiles": [
+        "rndrv/rnpre.mac",
+        "rndrv/rnent.inc"
+      ],
+      "tkb": {
+        "task": "tstdcha",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "tests": [
+        {
+          "name": "dcha_rfc",
+          "command": "run tstdcha",
+          "expect": "PASS",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "testentr",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/testentr.mac",
+        "rndrv/rnentr.mac",
+        "test/hexencod.mac"
+      ],
+      "macroLibraries": [
+        "LB:[1,1]EXEMC"
+      ],
+      "includeFiles": [
+        "rndrv/rnent.inc"
+      ],
+      "additionalFiles": [
+        "LB:[11,10]RSXMC/PA:1"
+      ],
+      "tkb": {
+        "taskSwitches": [
+          "ID",
+          "PR"
+        ],
+        "mapSwitches": [
+          "MA",
+          "CR",
+          "-SP"
+        ],
+        "units": 7,
+        "task": "testentr",
+        "libs": [
+          "LB:[3,54]RSXVEC.STB/SS",
+          "lb:[1,1]syslib.olb",
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "entropy_harvest",
+          "command": "run testentr",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL"
+        }
+      ]
+    },
+    {
+      "name": "package-scripts",
+      "type": "bundle",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "tools/crypto.rpm",
+        "tools/dnsupd.rpm"
+      ],
+      "additionalFiles": []
+    },
+    {
+      "name": "test-scripts",
+      "type": "bundle",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "test/inscrptls.cmd",
+        "test/inscrpsmb.cmd",
+        "test/inscrpssh.cmd",
+        "test/inscrpshd.cmd",
+        "test/loadrn.cmd",
+        "test/rngpers.cmd",
+        "test/rngimp.cmd",
+        "test/tstrimp.cmd",
+        "test/tstrngf.cmd",
+        "test/rnstartup.cmd",
+        "test/rnshutup.cmd",
+        "test/preappl.cmd",
+        "test/postappl.cmd",
+        "test/ipcustom.cmd"
+      ],
+      "additionalFiles": []
+    },
+    {
+      "name": "readme.txt",
+      "type": "bundle",
+      "remoteRoot": "SY:[CRYPTO]",
+      "hostBuild": {
+        "command": "python3 tools/md2txt.py README.md build/host/readme.txt",
+        "inputs": [
+          "README.md"
+        ],
+        "outputs": [
+          "build/host/readme.txt"
+        ]
+      }
+    }
+  ],
+  "release": {
+    "postProcess": "~/bin/ods1_create.py --label CRYPTO . ../crypto.dsk"
+  }
+}

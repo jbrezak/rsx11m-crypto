@@ -1,0 +1,522 @@
+;======================================================================
+; DNSCFG -- logical configuration and names
+; Component of the one-shot DNSUPD task; task-owned scratch is
+; declared in DNSUPD.MAC. Routine contracts appear below.
+;======================================================================
+        .TITLE  DNSCFG
+        .IDENT  /V01.00/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  TLON$S,CALL,RETURN,PUSH,POP
+        .PSECT  CODE,I,RO
+;----------------------------------------------------------------------
+; DLON -- translate logical R0/R1 to R2/R3; return R0=length.
+; Contract: R0/R1 name, R2/R3 output; C clear and R0=length on success.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DLON::
+        PUSH    <R1,R2,R3,R4,R5>
+        CLR     LOGLEN
+        TLON$S  ,,,R0,R1,R2,R3,#LOGLEN
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     LOGLEN,R0
+        TST     R0
+        BNE     505$
+        JMP     90$
+505$:
+        CLC
+        BR      95$
+90$:    SEC
+95$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; DCONF -- resolve host, zone, address, and update server.
+; Contract: No arguments; C clear with names and IPv4 endpoints.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DCONF::
+        MOV     #LHOST,R0
+        MOV     #LHOSTL,R1
+        MOV     #HNAME,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     R0,HLEN
+        CMPB    HNAME-1(R0),#'.
+        BNE     5$
+        DEC     HLEN
+5$:     TST     HLEN
+        BNE     505$
+        JMP     90$
+505$:
+        MOV     #HNAME,R1
+        MOV     HLEN,R2
+        CALL    DLOWER
+        MOV     #HNAME,R1
+        MOV     HLEN,R2
+        CLR     HSLEN
+10$:    TST     R2
+        BEQ     20$
+        CMPB    (R1),#'.
+        BEQ     20$
+        INC     HSLEN
+        INC     R1
+        DEC     R2
+        BR      10$
+20$:    TST     HSLEN
+        BNE     510$
+        JMP     90$
+510$:
+        CMP     HSLEN,#63.
+        BLOS    515$
+        JMP     90$
+515$:
+        MOV     #LDOM,R0
+        MOV     #LDOML,R1
+        MOV     #DOM,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCC     30$
+        ; No DNS$DOMAIN: require a fully qualified HOSTNAME.
+        MOV     HLEN,R0
+        SUB     HSLEN,R0
+        CMP     R0,#2
+        BHIS    520$
+        JMP     90$
+520$:
+        MOV     #HNAME,R1
+        ADD     HSLEN,R1
+        INC     R1
+        DEC     R0
+        MOV     R0,DOMLEN
+        MOV     #DOM,R2
+25$:    MOVB    (R1)+,(R2)+
+        SOB     R0,25$
+        BR      40$
+30$:    MOV     R0,DOMLEN
+        MOV     #DOM,R1
+        MOV     DOMLEN,R2
+        CALL    DLOWER
+        ; If HOSTNAME is qualified, its suffix must match DNS$DOMAIN.
+        MOV     HLEN,R0
+        SUB     HSLEN,R0
+        BEQ     40$
+        DEC     R0
+        CMP     R0,DOMLEN
+        BEQ     525$
+        JMP     90$
+525$:
+35$:    MOV     #HNAME,R1
+        ADD     HSLEN,R1
+        INC     R1
+        MOV     #DOM,R2
+        MOV     DOMLEN,R3
+        CALL    DCMP
+        BCC     530$
+        JMP     90$
+530$:
+40$:    TST     DOMLEN
+        BNE     535$
+        JMP     90$
+535$:
+        MOV     DOMLEN,R0
+        CMPB    DOM-1(R0),#'.
+        BNE     45$
+        DEC     DOMLEN
+45$:    TST     DOMLEN
+        BNE     540$
+        JMP     90$
+540$:
+        CALL    DIDENT
+        BCC     545$
+        JMP     90$
+545$:
+        CALL    DADDR
+        BCC     550$
+        JMP     90$
+550$:
+        CALL    DSERVER
+        BCC     555$
+        JMP     90$
+555$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DLOWER -- fold ASCII letters at R1 for R2 bytes.
+; Contract: R1 address, R2 length; folds ASCII letters in place.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DLOWER::
+10$:    TST     R2
+        BNE     500$
+        JMP     90$
+500$:
+        CMPB    (R1),#'A
+        BLO     20$
+        CMPB    (R1),#'Z
+        BHI     20$
+        MOVB    (R1),R0
+        BIC     #177400,R0
+        ADD     #40,R0
+        MOVB    R0,(R1)
+20$:    INC     R1
+        DEC     R2
+        BR      10$
+90$:    RETURN
+
+;----------------------------------------------------------------------
+; DCMP -- case-folded equality for R1/R2, length R3.
+; Contract: R1/R2 addresses, R3 length; C clear if equal.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DCMP::
+10$:    TST     R3
+        BEQ     80$
+        CMPB    (R1)+,(R2)+
+        BEQ     500$
+        JMP     90$
+500$:
+        DEC     R3
+        BR      10$
+80$:    CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DIDENT -- construct fqdn, expected key name and encoded wire names.
+; Contract: Host/domain data in task storage; C clear with wire names.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DIDENT::
+        MOV     #FQTXT,R2
+        MOV     #HNAME,R0
+        MOV     HSLEN,R1
+        CALL    DCOPY
+        MOVB    #46.,(R2)+
+        MOV     #DOM,R0
+        MOV     DOMLEN,R1
+        CALL    DCOPY
+        MOV     R2,R0
+        SUB     #FQTXT,R0
+        MOV     R0,FQLEN
+        MOV     #KTXT,R2
+        MOV     #HNAME,R0
+        MOV     HSLEN,R1
+        CALL    DCOPY
+        MOV     #KSUF,R0
+        MOV     #5,R1
+        CALL    DCOPY
+        MOV     #DOM,R0
+        MOV     DOMLEN,R1
+        CALL    DCOPY
+        MOV     R2,R0
+        SUB     #KTXT,R0
+        MOV     R0,KTLEN
+        MOV     #DOM,R0
+        MOV     DOMLEN,R1
+        MOV     #ZONW,R2
+        CALL    DENC
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     R2,R0
+        SUB     #ZONW,R0
+        MOV     R0,ZONWL
+        MOV     #FQTXT,R0
+        MOV     FQLEN,R1
+        MOV     #FQW,R2
+        CALL    DENC
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     R2,R0
+        SUB     #FQW,R0
+        MOV     R0,FQWL
+        MOV     #KTXT,R0
+        MOV     KTLEN,R1
+        MOV     #KEYW,R2
+        CALL    DENC
+        BCC     510$
+        JMP     90$
+510$:
+        MOV     R2,R0
+        SUB     #KEYW,R0
+        MOV     R0,KEYWL
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DCOPY -- copy R1 bytes from R0 to R2, advance R2.
+; Contract: R0 source, R1 count, R2 destination; advances R2.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DCOPY::
+10$:    TST     R1
+        BNE     500$
+        JMP     90$
+500$:
+        MOVB    (R0)+,(R2)+
+        DEC     R1
+        BR      10$
+90$:    RETURN
+
+;----------------------------------------------------------------------
+; DENC -- dot-separated ASCII name R0/R1 -> wire name at R2.
+; Contract: R0/R1 ASCII name, R2 output; C clear with encoded name.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DENC::
+        PUSH    <R3,R4,R5>
+        TST     R1
+        BNE     500$
+        JMP     90$
+500$:
+        MOV     R2,R4           ; label length slot
+        INC     R2
+        CLR     R3              ; label length
+10$:    TST     R1
+        BEQ     40$
+        MOVB    (R0)+,R5
+        BIC     #177400,R5
+        DEC     R1
+        CMPB    R5,#'.
+        BEQ     30$
+        CMP     R3,#63.
+        BLO     505$
+        JMP     90$
+505$:
+        CMPB    R5,#'a
+        BLO     15$
+        CMPB    R5,#'z
+        BLOS    20$
+15$:    CMPB    R5,#'0
+        BLO     18$
+        CMPB    R5,#'9
+        BLOS    20$
+18$:    CMPB    R5,#'-
+        BEQ     510$
+        JMP     90$
+510$:
+20$:    MOVB    R5,(R2)+
+        INC     R3
+        BR      10$
+30$:    TST     R3
+        BNE     515$
+        JMP     90$
+515$:
+        MOVB    R3,(R4)
+        MOV     R2,R4
+        INC     R2
+        CLR     R3
+        BR      10$
+40$:    TST     R3
+        BNE     520$
+        JMP     90$
+520$:
+        MOVB    R3,(R4)
+        CLRB    (R2)+
+        CLC
+        BR      95$
+90$:    SEC
+95$:    POP     <R5,R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; DADDR -- look up HOST$<HOSTNAME>, require numeric IPv4.
+; Contract: Reads HOST$<HOSTNAME>; C clear with MYIP.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DADDR::
+        MOV     #HLOG,R2
+        MOV     #HPREF,R0
+        MOV     #5,R1
+        CALL    DCOPY
+        MOV     #HNAME,R0
+        MOV     HLEN,R1
+        CALL    DCOPY
+        MOV     R2,R1
+        SUB     #HLOG,R1
+        MOV     R1,HLOGL
+        MOV     #HLOG,R0
+        MOV     #IPTXT,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCC     500$
+        JMP     90$
+500$:
+        MOV     R0,IPLEN
+        MOV     #IPTXT,R0
+        MOV     IPLEN,R1
+        CLR     R2
+        CALL    DNUMIP
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     IPLEN,IPDSC
+        MOV     #IPDSC,R0
+        MOV     #MYIP,R1
+        CALL    H2IPP
+        BCC     510$
+        JMP     90$
+510$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DSERVER -- prefer explicit server; otherwise first DHCP entry.
+; Contract: Reads update-server logicals; C clear with ENDP.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DSERVER::
+        MOV     #LSERV,R0
+        MOV     #LSERVL,R1
+        MOV     #SB,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCC     10$
+        MOV     #LDHCP,R0
+        MOV     #LDHCPL,R1
+        MOV     #SB,R2
+        MOV     #128.,R3
+        CALL    DLON
+        BCC     500$
+        JMP     90$
+500$:
+        ; DHCP logical can contain comma-separated addresses.
+        MOV     #SB,R1
+        MOV     R0,R2
+        CLR     R0
+5$:     TST     R2
+        BEQ     10$
+        CMPB    (R1)+,#',
+        BEQ     10$
+        INC     R0
+        DEC     R2
+        BR      5$
+10$:    MOV     R0,SBLEN
+        MOV     #SB,R0
+        MOV     SBLEN,R1
+        MOV     #1,R2
+        CALL    DNUMIP
+        BCC     505$
+        JMP     90$
+505$:
+        MOV     SBLEN,EPDSC
+        MOV     #53.,ENDP+4
+        MOV     #EPDSC,R0
+        MOV     #ENDP,R1
+        CALL    H2IPP
+        BCC     510$
+        JMP     90$
+510$:
+        TST     ENDP+4
+        BNE     515$
+        JMP     90$
+515$:
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DNUMIP -- syntax guard so H2IPP cannot resolve a hostname.
+; Contract: R0/R1 address text, R2 port flag; C clear if numeric.
+; Error: C set for rejection or malformed input where applicable.
+;----------------------------------------------------------------------
+; R0=text R1=len R2=nonzero to allow :port; H2IPP checks ranges.
+        .ENABL  LSB
+DNUMIP::
+        PUSH    <R3,R4,R5>
+        MOV     R2,IPFLAG
+        TST     R1
+        BNE     500$
+        JMP     90$
+500$:
+        CLR     R3              ; dots
+        CLR     R4              ; digits since separator
+        CLR     R5              ; colon seen
+10$:    MOVB    (R0)+,R2
+        BIC     #177400,R2
+        CMPB    R2,#'0
+        BLO     20$
+        CMPB    R2,#'9
+        BHI     20$
+        INC     R4
+        BR      40$
+20$:    CMPB    R2,#'.
+        BNE     30$
+        TST     R4
+        BNE     505$
+        JMP     90$
+505$:
+        TST     R5
+        BEQ     510$
+        JMP     90$
+510$:
+        INC     R3
+        CMP     R3,#3
+        BLOS    515$
+        JMP     90$
+515$:
+        CLR     R4
+        BR      40$
+30$:    CMPB    R2,#':
+        BEQ     520$
+        JMP     90$
+520$:
+        TST     IPFLAG
+        BNE     525$
+        JMP     90$
+525$:
+        TST     R4
+        BNE     530$
+        JMP     90$
+530$:
+        CMP     R3,#3
+        BEQ     535$
+        JMP     90$
+535$:
+        TST     R5
+        BEQ     540$
+        JMP     90$
+540$:
+        INC     R5
+        CLR     R4
+40$:    DEC     R1
+        BNE     10$
+        CMP     R3,#3
+        BEQ     545$
+        JMP     90$
+545$:
+        TST     R4
+        BNE     550$
+        JMP     90$
+550$:
+        CLC
+        BR      95$
+90$:    SEC
+95$:    POP     <R5,R4,R3>
+        RETURN
+
+        .END

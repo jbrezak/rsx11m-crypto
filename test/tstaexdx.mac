@@ -1,0 +1,157 @@
+;======================================================================
+;  TSTAEXDX.MAC TSTAXDX
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTAXDX AEAD-XR edge-case tests generated from the
+;  spec/chacha20poly1305.py reference model.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTAXDX
+;  VERSION:  1.00
+;----------------------------------------------------------------------
+;  Originally a direct port of the (now-removed) legacy test/tstaedx.mac
+;  against AEXENC (src/aeadxr.mac) instead of AEENCR; aeadxr.mac is now
+;  the only AEAD implementation. Reuses the same test/aeadvec.inc
+;  vectors: empty AAD, zero-length plaintext, and exact one-/two-block
+;  plaintext lengths. See doc/tls-crypto.md.
+;======================================================================
+
+        .TITLE  TSTAXDX - AEAD-XR ChaCha20-Poly1305 spec-generated edge cases
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+; Supervisor-safe AEAD argument-block call. Arguments are MACRO-11 source
+; operands, so callers use #SYMBOL for addresses and #VALUE for constants.
+.MACRO AECALL  ENTRY, CTX, KEY, NON, AAD, DAT, DLN, ALN
+        MOV     CTX,AEARG+AE.CTX
+        MOV     KEY,AEARG+AE.KEY
+        MOV     NON,AEARG+AE.NON
+        MOV     AAD,AEARG+AE.AAD
+        MOV     DAT,AEARG+AE.DAT
+        MOV     DLN,AEARG+AE.DLN
+        MOV     ALN,AEARG+AE.ALN
+        MOV     #AEARG,R0
+        JSR     PC,ENTRY
+.ENDM
+
+        .PSECT  CONST,D,RO
+LABX1:  .ASCIZ  /AEAD-XR case 1: empty AAD (PT=4)/
+        .EVEN
+LABX2:  .ASCIZ  /AEAD-XR case 2: zero-length plaintext (AAD=5)/
+        .EVEN
+LABX3:  .ASCIZ  /AEAD-XR case 3: 1-block plaintext (16 bytes)/
+        .EVEN
+LABX4:  .ASCIZ  /AEAD-XR case 4: 2-block plaintext (32 bytes)/
+        .EVEN
+
+        .INCLUDE /aeadvec.inc/
+
+        .PSECT  DATA,D,RW
+CTXA:   .BLKB   AEXCSZ
+AEARG:  .BLKB   AE.ASZ
+XBUF:   .BLKB   GVPLN4+16.      ; large enough for the biggest case (48 bytes)
+XHEX:   .BLKB   <GVPLN4+16.>*2+1
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+        ;--------------------------------------------------------------
+        ; Case 1: empty AAD
+        ;--------------------------------------------------------------
+        MOV     #GVPT1,R0
+        MOV     #XBUF,R1
+        MOV     #GVPLN1,R2
+        JSR     PC,CPYBY
+
+        AECALL  AEXENC,#CTXA,#GVKEY,#GVNON,#GVAAD1,#XBUF,#GVPLN1,#GVALN1
+
+        MOV     #XBUF,R0
+        MOV     #XHEX,R1
+        MOV     #<GVCLN1*2>,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABX1,R0
+        MOV     #GVEXP1,R1
+        MOV     #XHEX,R2
+        JSR     PC,VERIFY
+
+        ;--------------------------------------------------------------
+        ; Case 2: zero-length plaintext
+        ;--------------------------------------------------------------
+        AECALL  AEXENC,#CTXA,#GVKEY,#GVNON,#GVAAD2,#XBUF,#GVPLN2,#GVALN2
+
+        MOV     #XBUF,R0
+        MOV     #XHEX,R1
+        MOV     #<GVCLN2*2>,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABX2,R0
+        MOV     #GVEXP2,R1
+        MOV     #XHEX,R2
+        JSR     PC,VERIFY
+
+        ;--------------------------------------------------------------
+        ; Case 3: exact one-block (16-byte) plaintext
+        ;--------------------------------------------------------------
+        MOV     #GVPT3,R0
+        MOV     #XBUF,R1
+        MOV     #GVPLN3,R2
+        JSR     PC,CPYBY
+
+        AECALL  AEXENC,#CTXA,#GVKEY,#GVNON,#GVAAD3,#XBUF,#GVPLN3,#GVALN3
+
+        MOV     #XBUF,R0
+        MOV     #XHEX,R1
+        MOV     #<GVCLN3*2>,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABX3,R0
+        MOV     #GVEXP3,R1
+        MOV     #XHEX,R2
+        JSR     PC,VERIFY
+
+        ;--------------------------------------------------------------
+        ; Case 4: exact two-block (32-byte) plaintext
+        ;--------------------------------------------------------------
+        MOV     #GVPT4,R0
+        MOV     #XBUF,R1
+        MOV     #GVPLN4,R2
+        JSR     PC,CPYBY
+
+        AECALL  AEXENC,#CTXA,#GVKEY,#GVNON,#GVAAD4,#XBUF,#GVPLN4,#GVALN4
+
+        MOV     #XBUF,R0
+        MOV     #XHEX,R1
+        MOV     #<GVCLN4*2>,R2
+        JSR     PC,HEXENC
+
+        MOV     #LABX4,R0
+        MOV     #GVEXP4,R1
+        MOV     #XHEX,R2
+        JSR     PC,VERIFY
+
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+; ---------------------------------------------------------------------
+; CPYBY - Copy R2 bytes from R0 to R1
+; ---------------------------------------------------------------------
+        .ENABL  LSB
+CPYBY:
+        TST     R2
+        BEQ     90$
+10$:
+        MOVB    (R0)+,(R1)+
+        DEC     R2
+        BNE     10$
+90$:    RETURN
+
+        .DSABL  LSB
+        .END    START

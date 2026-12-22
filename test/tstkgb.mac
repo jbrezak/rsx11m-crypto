@@ -1,0 +1,56 @@
+; TSTKGB -- NIST ACVP ML-KEM-768 key-generation vectors 0 and 1.
+        .TITLE  TSTKGB - ML-KEM KeyGen tests
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, PUSH, POP, RETURN
+
+        .PSECT  CONST,D,RO
+        .INCLUDE /kgb.inc/
+
+        .PSECT  DATA,D,RW
+        .EVEN
+; Place the first e polynomial at 077676 so its NTT crosses 100000.
+KGPAD:  .BLKB   7892.
+KCTX:   .BLKB   MLKCSZ
+KSEED:  .BLKB   MLKSDZ
+KPUB:   .BLKB   MLKPKZ
+KSEC:   .BLKB   MLKPSZ
+KDK:    .BLKB   MLKSKZ
+
+        .PSECT  CODE,I,RO
+        .INCLUDE /kgcase.inc/
+        .ENABL  LSB
+START::
+        PUSH    <R3,R4,R5>
+        MOV     #KCTX,R0
+        MOV     #KGD2,R1
+        MOV     #KGZ2,R2
+        MOV     #KGE2,R3
+        MOV     #KGK2,R4
+        MOV     #HEK2,R5
+        JSR     PC,KGCASE
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:
+        MOV     #KCTX,R0
+        MOV     #KGD3,R1
+        MOV     #KGZ3,R2
+        MOV     #KGE3,R3
+        MOV     #KGK3,R4
+        MOV     #HEK3,R5
+        JSR     PC,KGCASE
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:
+        .MSG    <"ACVP KeyGen vectors 2-3: ALL TESTS PASSED">
+        BR      90$
+80$:
+        .MSG    <"ACVP KeyGen: FAIL">
+90$:
+        POP     <R5,R4,R3>
+        EXIT$S
+        .END    START

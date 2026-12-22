@@ -1,0 +1,183 @@
+;======================================================================
+;  TESTRNG.MAC TSTRNG
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTRNG test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTRNG
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTRNG - RNGCORE Repetition Test
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+
+        .PSECT  DATA, D, RW
+
+        .EVEN
+CNT     = 40.
+IDX     = 48.
+TAILSZ  = 32.
+CTX:    .BLKB   RNGCSZ                 ; RNG context buffer
+BUFFERS:
+BUF0:   .BLKB   64.
+BUF1:   .BLKB   64.
+BUF2:   .BLKB   64.
+BUF3:   .BLKB   64.
+BUF4:   .BLKB   64.
+BUF5:   .BLKB   64.
+BUF6:   .BLKB   64.
+BUF7:   .BLKB   64.
+BUF8:   .BLKB   64.
+BUF9:   .BLKB   64.
+
+        .EVEN
+BUFTAB: .WORD   BUF0,BUF1,BUF2,BUF3,BUF4,BUF5,BUF6,BUF7,BUF8,BUF9
+HEXBUF: .BLKB   33.
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START:
+        MOV     #CTX,R0
+        MOV     #10.,R4              ; outer loop counter (10 buffers)
+        CLR     R5                  ; buffer index
+
+10$:
+        MOV     BUFTAB(R5),R1
+        MOV     R1,-(SP)
+        MOV     R4,-(SP)                ; save outer loop counter (R4 doubles as EFN arg below)
+        MOV     #64.,R2
+        MOV     #CTX,R0
+        MOV     #4.,R3                  ; RN lun
+        MOV     #3.,R4                  ; efn
+        CALL    RNGET
+        MOV     (SP)+,R4                ; restore outer loop counter
+        BCC     15$                     ; MOV leaves C from RNGET
+        .MSG    <"FAIL - RNGET returned an error">
+        EXIT$S
+15$:
+        MOV     (SP),R0
+        ADD     #TAILSZ,R0
+        MOV     #TAILSZ,R2
+        MOV     R5,R3
+        ASR     R3
+        CALL    CHKTAIL
+        MOV     (SP)+,R1
+        MOV     R1,R0
+        MOV     #HEXBUF,R1
+        MOV     #32.,R2
+        CALL    HEXENC
+        MOV     R5,R0
+        ASR     R0
+        MOV     #HEXBUF,R1
+        .MSG    <"INFO: %D %I">,<R0,R1>
+        ADD     #2.,R5
+        DEC     R4
+        BNE     10$
+
+        ; Compare all pairs of buffers
+        CLR     R3                  ; i = 0
+OUTER:
+        MOV     R3,R4
+        ADD     #2.,R4              ; j = i + 1 (word offset)
+20$:
+        CMP     R4,#20.              ; 10 buffers * 2 = 20 bytes in BUFTAB
+        BGE     NEXTI
+
+        ; Compare BUFTAB[i] vs BUFTAB[j]
+        MOV     #BUFTAB,R5
+        ADD     R3,R5
+        MOV     (R5),R0
+        MOV     #BUFTAB,R5
+        ADD     R4,R5
+        MOV     (R5),R1
+        MOV     R3,R5
+        MOV     #64.,R2
+        MOV     R3,-(SP)
+        CALL    CMPBUF
+        BNE     CMPNE
+        MOV     (SP)+,R3
+        BR      DUPFND
+CMPNE:  MOV     (SP)+,R3
+
+        ADD     #2.,R4
+        BR      20$
+
+NEXTI:
+        ADD     #2.,R3
+        CMP     R3,#18.              ; i < 9
+        BLT     OUTER
+
+        ; No duplicates found
+        .MSG    <"SUCCESS">
+        EXIT$S
+
+; ============================================================
+; CMPBUF - Compare R0 and R1 for R2 bytes
+; Returns:
+;   Z=1 if equal, Z=0 if different
+; Uses: R0-R3
+; ============================================================
+        .ENABL  LSB
+CMPBUF:
+        CLR     R3
+10$:
+        CMPB    (R0)+,(R1)+
+        BNE     90$
+        INC     R3
+        CMP     R3,R2
+        BLT     10$
+        CLR     R0
+        RETURN
+90$:    SEC
+        RETURN
+
+; ============================================================
+; DUPLICATE_FOUND - Print failure message and halt
+; ============================================================
+        .ENABL  LSB
+DUPFND:
+        MOV     R5,R0
+        ASR     R0
+        MOV     R4,R1
+        ASR     R1
+        .MSG    <"FAIL - DUPLICATE RNG OUTPUT DETECTED (i=%D j=%D)">,<R0,R1>
+        EXIT$S
+
+; ============================================================
+; CHKTAIL - Ensure tail portion (bytes 32-63) is not all zeros
+; Inputs: R0 = tail pointer, R2 = length (32), R3 = buffer index
+; ============================================================
+        .ENABL  LSB
+CHKTAIL:
+        MOV     R0,-(SP)             ; save registers (caller expects preserved)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R2,R1
+10$:
+        TSTB    (R0)+
+        BNE     90$
+        DEC     R1
+        BNE     10$
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        .MSG    <"FAIL - RNG buffer %D tail all zeros">,R3
+        EXIT$S
+90$:
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .DSABL  LSB
+        .END    START

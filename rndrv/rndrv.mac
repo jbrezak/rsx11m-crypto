@@ -1,0 +1,367 @@
+;======================================================================
+;  RNDRV.MAC RNDRV
+;
+;  Phase 5 ChaCha-conditioned entropy driver for RN0:.
+;  IO.RVB and IO.WVB retain the proven synchronous program transfer, then
+;  one packet owns the SCB fork block until the continuation harvests time,
+;  counter, and optional live accounting data and completes the request.
+;  Harvested words and write bytes are absorbed into hidden UCB state.  A
+;  ChaCha20 permutation derives the exported block and a second permutation
+;  advances the hidden state before QIO completion (see RNCOND.MAC).
+;
+;  IO.WVB is accepted only from a privileged task or a task with a
+;  privileged TI:.  IO.RVB is refused until such a caller has written 32
+;  bytes (UF.SED).  The contents are not examined: privileged callers are
+;  responsible for seed quality.  UF.SED lives in the UCB with the pool, so
+;  both survive a driver unload and reload.
+;======================================================================
+
+        .TITLE  RNDRV
+        .IDENT  /V05.01/
+        .ENABL  LC
+
+        .MCALL  DDT$,HWDDF$,PKTDF$,TCBDF$
+        HWDDF$
+        PKTDF$
+        TCBDF$
+
+; DDT$ emits the fixed $RNTBL/$RNTBE LOAD anchors and the standard entry
+; layout.  RN has no controller or interrupt entry points.
+
+        DDT$    RN,,NONE,,,NEW
+
+; Vectored Executive references.  Before translation EXEVEC contains the
+; D.VINT offset (zero in RSXVEC.STB); RNPWF replaces these offsets with
+; addresses from the target Executive directive common.
+
+EXEVEC: .WORD   D.VINT
+IOFIN:  .WORD   $IOFIN
+PTBYT:  .WORD   $PTBYT
+GTBYT:  .WORD   $GTBYT
+FORK:   .WORD   $FORK
+ABTIM:  .WORD   $ABTIM
+FMSK2:  .WORD   $FMSK2
+SABPT:  .WORD   $SABPT
+EXEND = .
+
+; With UC.QUE set, DRQIO enters with R1=packet, R4=SCB, and R5=UCB.
+; DRQIO has relocated the program buffer into I.PRM/I.PRM+2 and left the
+; requested byte count in I.PRM+4.  The packet must be saved explicitly:
+; $FORK preserves only its continuation PC, R4, and R5, while $IOFIN later
+; requires the original packet in R3.
+
+        .ENABL  LSB
+RNINI:
+        TST     EXEVEC                  ; Executive vector translated?
+        BNE     10$
+        MOV     R1,-(SP)
+        MOV     R4,-(SP)
+        CALL    RNPWF
+        MOV     (SP)+,R4
+        MOV     (SP)+,R1
+10$:    MOV     R1,R3                   ; packet required by direct errors
+        CMPB    #IO.RVB/400,I.FCN+1(R3)
+        BNE     20$
+        JMP     RNRVB
+20$:
+        CMPB    #IO.WVB/400,I.FCN+1(R3)
+        BNE     30$
+        JMP     RNWVB
+30$:
+        MOV     #IE.IFC&377,R0
+        CLR     R1
+        CALLR   @IOFIN
+
+; RNRVB - copy the current 32-byte staging state before requesting the fork.
+; The fork refresh is complete before $IOFIN releases the QIOW caller, so a
+; following serialized read observes the newly refreshed staging state.
+; Fails with IE.DNR, transferring nothing, until the unit is seeded.
+
+        .ENABL  LSB
+RNRVB:
+        MOV     I.PRM+4(R3),R2
+        BLE     90$
+        CMP     R2,#RNBSZ
+        BLE     10$
+        MOV     #RNBSZ,R2
+10$:    BIT     #UF.SED,UXFLAG(R5)
+        BEQ     70$
+        BIT     #UF.BSY,UXFLAG(R5)
+        BNE     80$
+        TST     S.FRK+2(R4)
+        BNE     80$
+        MOV     R3,UXPKT(R5)
+        MOV     R2,UXCNT(R5)
+        MOV     I.FCN(R3),UXFUNC(R5)
+        BIC     #UF.CAN,UXFLAG(R5)
+        BIS     #UF.BSY,UXFLAG(R5)
+        MOV     #UP.INI,UXPHAS(R5)
+        MOV     #UB.ENT,UXBCRD(R5)
+        MOV     I.PRM(R3),U.BUF(R5)     ; relocation bias
+        MOV     I.PRM+2(R3),U.BUF+2(R5) ; normalized virtual address
+        MOV     R5,R4
+        ADD     #UXBUF,R4
+20$:    MOVB    (R4)+,-(SP)
+        CALL    @PTBYT
+        SOB     R2,20$
+        MOV     #UP.XFR,UXPHAS(R5)
+        BIS     #UB.XFR,UXBCRD(R5)
+        JMP     RNQUE
+
+70$:    MOV     #IE.DNR&377,R0          ; not yet seeded
+        CLR     R1
+        CALLR   @IOFIN
+80$:    MOV     #IE.ABO&377,R0          ; UCB or fork block already owned
+        CLR     R1
+        CALLR   @IOFIN
+90$:    MOV     #IE.IPR&377,R0
+        CLR     R1
+        CALLR   @IOFIN
+
+; RNWVB - copy caller seed material into the exported staging buffer before
+; the fork.  RNWABS consumes the exact transferred bytes at fork level.
+; Fails with IE.PRI, absorbing nothing, unless the issuing task (T3.PRV)
+; or its TI: (U2.PRV) is privileged.
+
+        .ENABL  LSB
+RNWVB:
+        MOV     I.TCB(R3),R0            ; TCB of the issuing task
+        BIT     #T3.PRV,T.ST3(R0)       ; privileged task?
+        BNE     5$
+        MOV     T.UCB(R0),R0            ; no: its TI: UCB
+        BIT     #U2.PRV,U.CW2(R0)       ; privileged terminal?
+        BEQ     70$
+5$:     MOV     I.PRM+4(R3),R2
+        BLE     90$
+        CMP     R2,#RNBSZ
+        BLE     10$
+        MOV     #RNBSZ,R2
+10$:    BIT     #UF.BSY,UXFLAG(R5)
+        BNE     80$
+        TST     S.FRK+2(R4)
+        BNE     80$
+        MOV     R3,UXPKT(R5)
+        MOV     R2,UXCNT(R5)
+        MOV     I.FCN(R3),UXFUNC(R5)
+        BIC     #UF.CAN,UXFLAG(R5)
+        BIS     #UF.BSY,UXFLAG(R5)
+        MOV     #UP.INI,UXPHAS(R5)
+        MOV     #UB.ENT,UXBCRD(R5)
+        MOV     I.PRM(R3),U.BUF(R5)     ; relocation bias
+        MOV     I.PRM+2(R3),U.BUF+2(R5) ; normalized virtual address
+        MOV     R5,R4
+        ADD     #UXBUF,R4
+20$:    CALL    @GTBYT
+        MOVB    (SP)+,(R4)+
+        SOB     R2,20$
+        MOV     #UP.XFR,UXPHAS(R5)
+        BIS     #UB.XFR,UXBCRD(R5)
+        JMP     RNQUE
+
+70$:    MOV     #IE.PRI&377,R0          ; caller may not write
+        CLR     R1
+        CALLR   @IOFIN
+80$:    MOV     #IE.ABO&377,R0          ; UCB or fork block already owned
+        CLR     R1
+        CALLR   @IOFIN
+90$:    MOV     #IE.IPR&377,R0
+        CLR     R1
+        CALLR   @IOFIN
+
+; RNQUE - create exactly one fork process for the owned packet.
+;
+; $FORK saves R4/R5 in S.FRK, abandons the initiating stack, and eventually
+; resumes at the instruction after CALL with stack depth zero.  No value in
+; R0-R3 is assumed to survive.  The first continuation action releases the
+; S.FRK+2 interlock, following the extracted driver precedent.
+
+        .ENABL  LSB
+RNQUE:
+        MOV     U.SCB(R5),R4
+        MOV     #UP.WFR,UXPHAS(R5)
+        BIS     #UB.FRQ,UXBCRD(R5)
+        CALL    @FORK
+
+; Fork-level continuation.  R4 is the saved SCB and R5 the saved UCB.
+
+        CLR     S.FRK+2(R4)
+        BIS     #UB.FRS,UXBCRD(R5)
+        MOV     #UP.HRV,UXPHAS(R5)
+        CALL    RNCINI
+        CMPB    #IO.WVB/400,UXFUNC+1(R5)
+        BNE     10$
+        CALL    RNWABS
+10$:    CALL    RNHARV
+        CALL    RNCOND
+
+        MOV     UXPKT(R5),R3
+        MOV     UXCNT(R5),R1
+        MOV     #IS.SUC&377,R0
+        BIT     #UF.CAN,UXFLAG(R5)
+        BEQ     15$
+        MOV     #IE.ABO&377,R0
+        CLR     R1
+        BR      20$
+15$:    CMPB    #IO.WVB/400,UXFUNC+1(R5)
+        BNE     20$
+        CMP     #RNBSZ,R1               ; only a full seed counts
+        BNE     20$
+        BIS     #UF.SED,UXFLAG(R5)
+20$:    CLR     UXPKT(R5)
+        BIC     #UF.BSY!UF.CAN,UXFLAG(R5)
+        MOV     #UP.DON,UXPHAS(R5)
+        BIS     #UB.CMP,UXBCRD(R5)
+        CALLR   @IOFIN
+
+; RNWABS - absorb exactly UXCNT write bytes into the 32-byte key region of
+; the hidden state.  The following harvest and ChaCha transition ensure that
+; neither the write bytes nor their simple XOR image becomes exported.
+; R5 is preserved; R0-R4 are clobbered.
+
+        .ENABL  LSB
+RNWABS:
+        MOV     R5,R0
+        ADD     #UXBUF,R0
+        MOV     R5,R1
+        ADD     #UXPL0+16.,R1
+        MOV     UXCNT(R5),R2
+10$:    MOVB    (R0)+,R3
+        BIC     #177400,R3
+        MOVB    (R1),R4
+        BIC     #177400,R4
+        XOR     R3,R4
+        MOVB    R4,(R1)+
+        SOB     R2,10$
+90$:    RETURN
+
+; RNHARV - bounded fork-level refresh using the Phase 3 ENTHAR leaf.
+;
+; The UCB context is already Executive-visible.  If accounting is active,
+; $SABPT is an APR-loadable bias: save KDSAR6, map it at 140000, call ENTHAR,
+; and restore KDSAR6 before touching ordinary state again.  No directive,
+; trap, message, allocation, or task-mode routine is called in this interval.
+; The 28-byte time/counter/accounting sample is XORed wordwise into hidden
+; state.  UXBUF is not updated until RNCOND has permuted the state.
+
+        .ENABL  LSB
+RNHARV:
+        MOV     ABTIM,UXENT+EHABTP(R5)
+        MOV     @FMSK2,UXENT+EHFEAT(R5)
+        MOV     @SABPT,UXENT+EHSABV(R5)
+        CLR     UXENT+EHFAIL(R5)
+        BIT     #EF.ACN,UXENT+EHFEAT(R5)
+        BEQ     30$
+        TST     UXENT+EHSABV(R5)
+        BEQ     30$
+
+        BIS     #UB.MAP,UXBCRD(R5)
+        ADD     #UXENT,R5
+        .IF DF  K$$DAS
+        MOV     KDSAR6,-(SP)
+        MOV     EHSABV(R5),KDSAR6
+        .IFF
+        MOV     KISAR6,-(SP)
+        MOV     EHSABV(R5),KISAR6
+        .ENDC
+        MOV     #140000,R4
+        CALL    ENTHAR
+        .IF DF  K$$DAS
+        MOV     (SP)+,KDSAR6
+        .IFF
+        MOV     (SP)+,KISAR6
+        .ENDC
+        SUB     #UXENT,R5
+        BIS     #UB.RST,UXBCRD(R5)
+        BR      40$
+
+30$:    ADD     #UXENT,R5
+        CLR     R4
+        CALL    ENTHAR
+        SUB     #UXENT,R5
+
+40$:    BIT     #ES.ACN,UXENT+EHSTAT(R5)
+        BEQ     50$
+        BIS     #UF.ACN,UXFLAG(R5)
+        BR      60$
+50$:    BIC     #UF.ACN,UXFLAG(R5)
+
+60$:    MOV     R5,R0
+        ADD     #UXENT+EHTIME,R0
+        MOV     R5,R1
+        ADD     #UXPL0+16.,R1
+        MOV     #<<EHSIZE-EHTIME>/2>,R2
+70$:    MOV     (R0)+,R3
+        XOR     R3,(R1)+
+        SOB     R2,70$
+
+        BIS     #UB.HRV,UXBCRD(R5)
+90$:    RETURN
+
+; RNCINI - initialize the hidden permutation state once per database lifetime.
+;
+; XOR the eight 16-bit halves of the RFC 8439 "expand 32-byte k" constants
+; using instruction immediates.  XOR preserves any Phase 4 state retained by
+; an unload/reload while producing the standard constants from a zeroed pool.
+
+        .ENABL  LSB
+RNCINI:
+        BIT     #UF.INI,UXFLAG(R5)
+        BNE     90$
+        MOV     #^X7865,R0
+        XOR     R0,UXPL0+0(R5)
+        MOV     #^X6170,R0
+        XOR     R0,UXPL0+2(R5)
+        MOV     #^X646E,R0
+        XOR     R0,UXPL0+4(R5)
+        MOV     #^X3320,R0
+        XOR     R0,UXPL0+6(R5)
+        MOV     #^X2D32,R0
+        XOR     R0,UXPL0+8.(R5)
+        MOV     #^X7962,R0
+        XOR     R0,UXPL0+10.(R5)
+        MOV     #^X6574,R0
+        XOR     R0,UXPL0+12.(R5)
+        MOV     #^X6B20,R0
+        XOR     R0,UXPL0+14.(R5)
+        BIS     #UF.INI,UXFLAG(R5)
+90$:    RETURN
+
+; Cancellation cannot remove a fork block already queued.  Mark the owned
+; packet so its single continuation completes it once with IE.ABO.
+
+        .ENABL  LSB
+RNCAN:
+        BIT     #UF.BSY,UXFLAG(R5)
+        BEQ     90$
+        BIS     #UF.CAN,UXFLAG(R5)
+90$:    RETURN
+
+        .ENABL  LSB
+RNOUT:
+        RETURN
+
+        .ENABL  LSB
+RNPWF:
+        TST     EXEVEC
+        BNE     90$
+        MOV     R5,-(SP)
+        MOV     KINAR6,-(SP)
+        MOV     @#112,R0
+        MOV     @(R0),KINAR6
+        MOV     #EXEVEC,R3
+        MOV     #<<EXEND-EXEVEC>/2>-1,R2
+        CALL    @#140004
+        MOV     (SP)+,KINAR6
+        MOV     (SP)+,R5
+90$:    RETURN
+
+        .ENABL  LSB
+RNKRB:
+        RETURN
+
+        .ENABL  LSB
+RNUCB:
+        RETURN
+
+        .DSABL  LSB
+        .END

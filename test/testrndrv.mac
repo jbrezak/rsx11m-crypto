@@ -1,0 +1,350 @@
+;======================================================================
+;  TESTRNDRV.MAC TESTRNDRV
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Standalone RN0: driver conditioned-output test.  Refactored out of
+;  RNGCLI's TEST command; exercises RN0: directly via QIO with no
+;  command-line parser.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TESTRNDRV
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TESTRNDRV - RN0: Driver Conditioned-Output Test
+        .IDENT  /V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+
+        .MCALL  QIOW$S, EXIT$S, GIN$S, ALUN$S
+        .MCALL  CALL, RETURN, .MSG
+
+SEEDSZ==32.
+FRMAX ==100.
+RNLUN ==2
+RNEFN ==1
+
+        .PSECT  DATA,D,RW
+IOSB:   .BLKW   2
+WRBUF:  .BLKB   SEEDSZ+2
+RDBUF:  .BLKB   SEEDSZ+2
+PRVBUF: .BLKB   SEEDSZ
+FRBUFS: .BLKB   <FRMAX*SEEDSZ>
+HEXBUF: .BLKB   <SEEDSZ*2>+1
+        .EVEN
+XFCNT:  .WORD   0
+TSCNT:  .WORD   0
+TSEXP:  .WORD   0
+FRIDX:  .WORD   0
+GINBK:  .BLKB   128.
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+;----------------------------------------------------------------------
+; START - Program Entry Point
+;
+; Verifies RN0: exists, attaches it, and hands off to RUNTST to run the
+; Phase 5 conditioned-output test.
+;
+; Output:  exits via EXIT$S
+;----------------------------------------------------------------------
+START::
+        .MSG    <"TESTRNDRV TRACE: entry V01.00">
+        CALL    DETRN
+        BCC     10$
+        .MSG    <"TESTRNDRV: FAIL GIN RN0: DSW=%P">,<$DSW>
+        JMP     90$
+10$:
+        .MSG    <"TESTRNDRV TRACE: GIN RN0: success">
+        ALUN$S  #RNLUN,#"RN,#0
+        BCC     20$
+        .MSG    <"TESTRNDRV: FAIL ALUN RN0: DSW=%P">,<$DSW>
+        JMP     90$
+20$:
+        .MSG    <"TESTRNDRV TRACE: ALUN RN0: success">
+        CALL    RUNTST
+90$:    EXIT$S
+
+; RUNTST - Phase 5 ChaCha-conditioned output test: initial-state probe,
+; freshness/duplicate check, one-bit write-influence check, several
+; read/write length round trips, and a zero-length QIO rejection check.
+; Reports "Result: ALL TESTS PASSED" or "...: FAIL" before returning.
+
+        .ENABL  LSB
+RUNTST:
+        .MSG    <"TESTRNDRV TRACE: TEST begin">
+        MOV     #WRBUF,R0
+        MOV     #SEEDSZ+2,R1
+        CLR     R2
+10$:    MOVB    R2,(R0)+
+        INC     R2
+        SOB     R1,10$
+
+        ; Probe IO.RVB before any write.  Validate its IOSB/count and
+        ; display the byte, but do not assert its value: it is the current
+        ; driver-buffer state from load or prior use.
+        .MSG    <"TESTRNDRV TRACE: initial IO.RVB probe">
+        MOV     #RDBUF,R0
+        MOV     #1,R1
+        MOV     #1,R2
+        CALL    RNREAD
+        BCC     20$
+        JMP     90$
+20$:    MOV     #RDBUF,R0
+        MOV     #HEXBUF,R1
+        MOV     #2,R2
+        CALL    HEXENC
+        MOV     #HEXBUF,R0
+        .MSG    <"TESTRNDRV TEST initial read: %I">,<R0>
+
+        CALL    TSTFRS
+        BCC     30$
+        JMP     90$
+30$:
+
+        CALL    TSTBIT
+        BCC     35$
+        JMP     90$
+35$:
+
+        MOV     #1,R0
+        CALL    TSTLEN
+        BCC     40$
+        JMP     90$
+40$:
+        MOV     #2,R0
+        CALL    TSTLEN
+        BCC     45$
+        JMP     90$
+45$:
+        MOV     #31.,R0
+        CALL    TSTLEN
+        BCC     50$
+        JMP     90$
+50$:
+        MOV     #32.,R0
+        CALL    TSTLEN
+        BCC     55$
+        JMP     90$
+55$:
+        ; Print one representative conditioned block before continuing with
+        ; the overlength and zero-length gates.
+        MOV     #RDBUF,R0
+        MOV     #HEXBUF,R1
+        MOV     #<SEEDSZ*2>,R2
+        CALL    HEXENC
+        MOV     #HEXBUF,R0
+        .MSG    <"TESTRNDRV TEST readback: %I">,<R0>
+
+        MOV     #33.,R0
+        CALL    TSTLEN
+        BCC     60$
+        JMP     90$
+60$:
+
+        CLR     IOSB
+        CLR     IOSB+2
+        QIOW$S  #IO.WVB,#RNLUN,#RNEFN,,#IOSB,,<#WRBUF,#0>
+        BCS     70$
+        CMPB    #IS.SUC,IOSB
+        BEQ     90$
+70$:    CLR     IOSB
+        CLR     IOSB+2
+        QIOW$S  #IO.RVB,#RNLUN,#RNEFN,,#IOSB,,<#RDBUF,#0>
+        BCS     80$
+        CMPB    #IS.SUC,IOSB
+        BEQ     90$
+80$:    .MSG    <"Result: ALL TESTS PASSED">
+        RETURN
+90$:    .MSG    <"TESTRNDRV TEST: FAIL">
+        RETURN
+
+; TSTFRS performs 100 serialized full-buffer reads and compares each new
+; block with every previously returned block.  This is a duplicate-output
+; regression gate, not an entropy estimate or security proof.
+
+        .ENABL  LSB
+TSTFRS:
+        CLR     FRIDX
+10$:    INC     FRIDX
+        .MSG    <"TESTRNDRV TRACE: freshness read=%D">,<FRIDX>
+        MOV     #RDBUF,R0
+        MOV     #SEEDSZ,R1
+        MOV     #SEEDSZ,R2
+        CALL    RNREAD
+        BCS     90$
+
+        MOV     #FRBUFS,R4
+        MOV     FRIDX,R3
+        DEC     R3                      ; number of stored prior blocks
+        BEQ     50$
+20$:    MOV     #RDBUF,R0
+        MOV     R4,R1
+        MOV     #SEEDSZ,R2
+30$:    CMPB    (R0)+,(R1)+
+        BNE     40$
+        SOB     R2,30$
+        BR      90$                     ; duplicate of an earlier block
+40$:    ADD     #SEEDSZ,R4
+        SOB     R3,20$
+
+50$:    MOV     #RDBUF,R0
+        MOV     #SEEDSZ,R2
+60$:    MOVB    (R0)+,(R4)+
+        SOB     R2,60$
+        CMP     FRIDX,#FRMAX
+        BNE     10$
+        .MSG    <"TESTRNDRV TEST: 100 unique reads passed">
+        CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; TSTBIT writes a 32-byte pattern, saves the resulting output, flips one
+; input bit, and verifies that the next post-write output differs.  Ongoing
+; live harvesting and state advancement mean this is an influence-path gate,
+; not an isolated avalanche measurement.
+
+        .ENABL  LSB
+TSTBIT:
+        MOV     #WRBUF,R0
+        MOV     #SEEDSZ,R1
+        MOV     #SEEDSZ,R2
+        CALL    RNWRIT
+        BCS     90$
+
+        MOV     #PRVBUF,R0
+        MOV     #SEEDSZ,R1
+        MOV     #SEEDSZ,R2
+        CALL    RNREAD
+        BCS     90$
+
+        BISB    #1,WRBUF                ; one-bit input difference
+        MOV     #WRBUF,R0
+        MOV     #SEEDSZ,R1
+        MOV     #SEEDSZ,R2
+        CALL    RNWRIT
+        BCS     80$
+
+        MOV     #RDBUF,R0
+        MOV     #SEEDSZ,R1
+        MOV     #SEEDSZ,R2
+        CALL    RNREAD
+        BCS     80$
+
+        BICB    #1,WRBUF                ; restore the known test pattern
+        MOV     #RDBUF,R0
+        MOV     #PRVBUF,R1
+        MOV     #SEEDSZ,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     20$
+        SOB     R2,10$
+        BR      90$
+20$:    .MSG    <"TESTRNDRV TEST: one-bit write influence passed">
+        CLC
+        RETURN
+80$:    BICB    #1,WRBUF
+90$:    SEC
+        RETURN
+
+; TSTLEN writes and reads one requested length.  Phase 5 deliberately does
+; not return the write pattern.  Verify exact completion counts and ensure the
+; conditioned read does not touch the byte following the capped transfer.
+
+        .ENABL  LSB
+TSTLEN:
+        MOV     R0,TSCNT
+        MOV     R0,R2
+        CMP     R2,#SEEDSZ
+        BLE     10$
+        MOV     #SEEDSZ,R2
+10$:    MOV     R2,TSEXP
+        .MSG    <"TESTRNDRV TRACE: roundtrip request=%D expected=%D">,<TSCNT,TSEXP>
+        MOV     #WRBUF,R0
+        MOV     TSCNT,R1
+        CALL    RNWRIT
+        BCS     90$
+
+        MOV     #RDBUF,R0
+        MOV     #SEEDSZ+2,R1
+20$:    MOVB    #125,(R0)+
+        SOB     R1,20$
+
+        MOV     #RDBUF,R0
+        MOV     TSCNT,R1
+        MOV     TSEXP,R2
+        CALL    RNREAD
+        BCS     90$
+
+        MOV     #RDBUF,R1
+        ADD     TSEXP,R1
+        CMPB    #125,(R1)
+        BNE     90$
+30$:    CLC
+        RETURN
+90$:    SEC
+        RETURN
+
+; RNREAD/RNWRIT require R0=buffer, R1=request count, R2=expected count.
+; They verify directive acceptance, IOSB completion, and actual byte count.
+
+        .ENABL  LSB
+RNREAD:
+        MOV     R2,XFCNT
+        CLR     IOSB
+        CLR     IOSB+2
+        QIOW$S  #IO.RVB,#RNLUN,#RNEFN,,#IOSB,,<R0,R1>
+        BCS     90$
+        .MSG    <"TESTRNDRV TRACE: IO.RVB IOSB=%P count=%D">,<IOSB,IOSB+2>
+10$:    CMPB    #IS.SUC,IOSB
+        BNE     90$
+        CMP     XFCNT,IOSB+2
+        BNE     90$
+        CLC
+        RETURN
+90$:    .MSG    <"TESTRNDRV: FAIL IOSB=%P count=%D">,<IOSB,IOSB+2>
+        SEC
+        RETURN
+
+        .ENABL  LSB
+RNWRIT:
+        MOV     R2,XFCNT
+        CLR     IOSB
+        CLR     IOSB+2
+        QIOW$S  #IO.WVB,#RNLUN,#RNEFN,,#IOSB,,<R0,R1>
+        BCS     90$
+        .MSG    <"TESTRNDRV TRACE: IO.WVB IOSB=%P count=%D">,<IOSB,IOSB+2>
+10$:
+        CMPB    #IS.SUC,IOSB
+        BNE     90$
+        CMP     XFCNT,IOSB+2
+        BNE     90$
+        CLC
+        RETURN
+90$:    .MSG    <"TESTRNDRV: FAIL IOSB=%P count=%D">,<IOSB,IOSB+2>
+        SEC
+        RETURN
+
+;----------------------------------------------------------------------
+; DETRN - Verify RN0: Device Exists
+;
+; Uses GI.DEV to probe the RADIX-50 device name "RN and unit 0.  The
+; device name and unit are separate GIN$ parameters; they are not an
+; ASCII device string.  GIN$ sets C clear on success (device found).
+;
+; Inputs:  GINBK = 128-byte GIN result buffer
+;
+; Output:  C clear if RN0: present, C set if absent.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DETRN:
+        GIN$S   #GI.DEV,#GINBK,#2,#"RN,#0
+        RETURN
+
+        .DSABL  LSB
+
+        .END    START

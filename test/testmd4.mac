@@ -1,0 +1,78 @@
+;======================================================================
+;  TESTMD4.MAC TSTMD4
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTMD4 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTMD4
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTMD4 - MD4 Test
+	.IDENT	/V01.00/
+
+.INCLUDE /crypto.inc/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S
+
+.PSECT  DATA,D,RW
+
+CTX:    .BLKB   MD4CSZ
+OUT:    .BLKB   16.
+HEXBUF: .BLKB   33.
+.EVEN
+MSGEM4:     .ASCIZ /""/
+LENEM4      = 0.
+.EVEN
+EXPME4:     .ASCIZ /31D6CFE0D16AE931B73C59D7E0C089C0/
+.EVEN
+MSGAB4:     .ASCIZ /abc/
+LENAB4      = 3.
+.EVEN
+EXPMA4:     .ASCIZ /A448017AAF21D8525FC10AE87AA6729D/
+.EVEN
+LABEM4: .ASCIZ /MD4("") = /
+.EVEN
+LABAB4: .ASCIZ /MD4("abc") = /
+.EVEN
+MSG63A: .ASCIZ /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/
+LEN63A  = 63.
+.EVEN
+EXP63A: .ASCIZ /7EA3DA77432D44C323671097D1348FC8/
+.EVEN
+LAB63A: .ASCIZ /MD4(63 "a") = /
+.EVEN
+
+.MACRO TMD4TS MSG,LEN,EXP,LABEL
+        MOV     #CTX,R0
+        CALL    MD4INI
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        CALL    MD4UPD
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        CALL    MD4FIN
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #32.,R2
+        CALL    HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        CALL    VERIFY
+.ENDM
+
+.PSECT  CODE,I,RO
+.ENABL LSB
+MAIN::
+        TMD4TS MSGEM4,LENEM4,EXPME4,LABEM4
+        TMD4TS MSGAB4,LENAB4,EXPMA4,LABAB4
+        TMD4TS MSG63A,LEN63A,EXP63A,LAB63A
+
+        EXIT$S
+        .END MAIN

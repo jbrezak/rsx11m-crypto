@@ -1,0 +1,667 @@
+;======================================================================
+;  MD5.MAC MD5
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements MD5 cryptographic and helper routines for RSX-11M.
+;  IETF RFC 1321 compliant - https://datatracker.ietf.org/doc/html/rfc1321
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   MD5
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  MD5 Algorithm
+	.IDENT	/V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /CRYPTO/
+
+; 32-bit ADD: A += B
+.MACRO ADD32 AHI, ALO, BHI, BLO
+        ADD     BLO, ALO
+        ADC     AHI
+        ADD     BHI, AHI
+.ENDM
+
+; 32-bit MOV: D = A
+.MACRO MOV32 DHI, DLO, AHI, ALO
+        MOV     ALO, DLO
+        MOV     AHI, DHI
+.ENDM
+
+.MACRO PUSH L
+        .IRP X, <L>
+        MOV X, -(SP)
+        .ENDR
+.ENDM
+
+.MACRO POP L
+        .IRP X, <L>
+        MOV (SP)+, X
+        .ENDR
+.ENDM
+
+; F(x,y,z) = (x AND y) OR (~x AND z)
+.MACRO F32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        COM     R0
+        BIC     R0, DLO
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        COM     R0
+        BIC     R0, DHI
+        MOV     ZLO, R2
+        BIC     XLO, R2
+        MOV     ZHI, R0
+        BIC     XHI, R0
+        BIS     R2, DLO
+        BIS     R0, DHI
+.ENDM
+
+; G(x,y,z) = (x AND z) OR (y AND ~z)
+.MACRO G32MD5 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     XLO, DLO
+        MOV     ZLO, R0
+        COM     R0
+        BIC     R0, DLO
+        MOV     XHI, DHI
+        MOV     ZHI, R0
+        COM     R0
+        BIC     R0, DHI
+        MOV     YLO, R2
+        BIC     ZLO, R2
+        MOV     YHI, R0
+        BIC     ZHI, R0
+        BIS     R2, DLO
+        BIS     R0, DHI
+.ENDM
+
+; H(x,y,z) = x XOR y XOR z
+.MACRO H32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     XLO, DLO
+        MOV     YLO, R0
+        XOR     R0, DLO
+        MOV     ZLO, R0
+        XOR     R0, DLO
+        MOV     XHI, DHI
+        MOV     YHI, R0
+        XOR     R0, DHI
+        MOV     ZHI, R0
+        XOR     R0, DHI
+.ENDM
+
+; I(x,y,z) = y XOR (x OR ~z)
+.MACRO I32 DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        MOV     ZLO, R2
+        COM     R2
+        BIS     XLO, R2
+        MOV     YLO, DLO
+        XOR     R2, DLO
+        MOV     ZHI, R0
+        COM     R0
+        BIS     XHI, R0
+        MOV     YHI, DHI
+        XOR     R0, DHI
+.ENDM
+
+; MD5 step: a = b + ((a + FUNC(b,c,d) + X[k] + T[i]) <<< s)
+;
+; Loop is fully unrolled; SP = workspace base throughout all 64 steps.
+; XOF = byte offset of X[k] within X[] (0..60); X[k] is at X0OFF5+XOF.(SP).
+; SHFT = rotation count as immediate.
+; TLO, THI: assembly-time T constant words (RFC 1321 sine table).
+.MACRO  STPIN  A1, B1, C1, D1, XOF, SHFT, FUNC, TLO, THI
+        FUNC    R4, R5, B1+2(SP), B1(SP), C1+2(SP), C1(SP), D1+2(SP), D1(SP)
+        ADD     A1(SP), R5
+        ADC     R4
+        ADD     A1+2(SP), R4
+        ADD     X0OFF5+XOF(SP), R5
+        ADC     R4
+        ADD     X0OFF5+XOF+2(SP), R4
+        ADD     #TLO, R5
+        ADC     R4
+        ADD     #THI, R4
+        MOV     #SHFT, R3
+        JSR     PC, L32PRT
+        ADD     B1(SP), R5
+        ADC     R4
+        ADD     B1+2(SP), R4
+        MOV     R4, A1+2(SP)
+        MOV     R5, A1(SP)
+.ENDM
+
+;----------------------------------------------------------------------
+;  CONSTANTS -- MD5 T[1..64] (RFC 1321), 32-bit word pairs (low/high)
+;----------------------------------------------------------------------
+
+; Round 1
+T01L=^X0A478  ; d76aa478
+T01H=^X0D76A
+T02L=^X0B756  ; e8c7b756
+T02H=^X0E8C7
+T03L=^X70DB   ; 242070db
+T03H=^X2420
+T04L=^X0CEEE  ; c1bdceee
+T04H=^X0C1BD
+T05L=^X0FAF   ; f57c0faf
+T05H=^X0F57C
+T06L=^X0C62A  ; 4787c62a
+T06H=^X4787
+T07L=^X4613   ; a8304613
+T07H=^X0A830
+T08L=^X09501  ; fd469501
+T08H=^X0FD46
+T09L=^X098D8  ; 698098d8
+T09H=^X6980
+T10L=^X0F7AF  ; 8b44f7af
+T10H=^X08B44
+T11L=^X5BB1   ; ffff5bb1
+T11H=^X0FFFF
+T12L=^X0D7BE  ; 895cd7be
+T12H=^X895C
+T13L=^X1122   ; 6b901122
+T13H=^X6B90
+T14L=^X7193   ; fd987193
+T14H=^X0FD98
+T15L=^X438E   ; a679438e
+T15H=^X0A679
+T16L=^X0821   ; 49b40821
+T16H=^X49B4
+
+; Round 2
+T17L=^X2562   ; f61e2562
+T17H=^X0F61E
+T18L=^X0B340  ; c040b340
+T18H=^X0C040
+T19L=^X5A51   ; 265e5a51
+T19H=^X265E
+T20L=^X0C7AA  ; e9b6c7aa
+T20H=^X0E9B6
+T21L=^X105D   ; d62f105d
+T21H=^X0D62F
+T22L=^X1453   ; 02441453
+T22H=^X0244
+T23L=^X0E681  ; d8a1e681
+T23H=^X0D8A1
+T24L=^X0FBC8  ; e7d3fbc8
+T24H=^X0E7D3
+T25L=^X0CDE6  ; 21e1cde6
+T25H=^X21E1
+T26L=^X07D6   ; c33707d6
+T26H=^X0C337
+T27L=^X0D87   ; f4d50d87
+T27H=^X0F4D5
+T28L=^X14ED   ; 455a14ed
+T28H=^X455A
+T29L=^X0E905  ; a9e3e905
+T29H=^X0A9E3
+T30L=^X0A3F8  ; fcefa3f8
+T30H=^X0FCEF
+T31L=^X02D9   ; 676f02d9
+T31H=^X676F
+T32L=^X4C8A   ; 8d2a4c8a
+T32H=^X08D2A
+
+; Round 3
+T33L=^X3942   ; fffa3942
+T33H=^X0FFFA
+T34L=^X0F681  ; 8771f681
+T34H=^X8771
+T35L=^X6122   ; 6d9d6122
+T35H=^X6D9D
+T36L=^X380C   ; fde5380c
+T36H=^X0FDE5
+T37L=^X0EA44  ; a4beea44
+T37H=^X0A4BE
+T38L=^X0CFA9  ; 4bdecfa9
+T38H=^X4BDE
+T39L=^X4B60   ; f6bb4b60
+T39H=^X0F6BB
+T40L=^X0BC70  ; bebfbc70
+T40H=^X0BEBF
+T41L=^X7EC6   ; 289b7ec6
+T41H=^X289B
+T42L=^X27FA   ; eaa127fa
+T42H=^X0EAA1
+T43L=^X3085   ; d4ef3085
+T43H=^X0D4EF
+T44L=^X1D05   ; 04881d05
+T44H=^X0488
+T45L=^X0D039  ; d9d4d039
+T45H=^X0D9D4
+T46L=^X099E5  ; e6db99e5
+T46H=^X0E6DB
+T47L=^X7CF8   ; 1fa27cf8
+T47H=^X1FA2
+T48L=^X5665   ; c4ac5665
+T48H=^X0C4AC
+
+; Round 4
+T49L=^X2244   ; f4292244
+T49H=^X0F429
+T50L=^X0FF97  ; 432aff97
+T50H=^X432A
+T51L=^X23A7   ; ab9423a7
+T51H=^X0AB94
+T52L=^X0A039  ; fc93a039
+T52H=^X0FC93
+T53L=^X59C3   ; 655b59c3
+T53H=^X655B
+T54L=^X0CC92  ; 8f0ccc92
+T54H=^X8F0C
+T55L=^X0F47D  ; ffeff47d
+T55H=^X0FFEF
+T56L=^X5DD1   ; 85845dd1
+T56H=^X8584
+T57L=^X7E4F   ; 6fa87e4f
+T57H=^X6FA8
+T58L=^X0E6E0  ; fe2ce6e0
+T58H=^X0FE2C
+T59L=^X4314   ; a3014314
+T59H=^X0A301
+T60L=^X11A1   ; 4e0811a1
+T60H=^X4E08
+T61L=^X7E82   ; f7537e82
+T61H=^X0F753
+T62L=^X0F235  ; bd3af235
+T62H=^X0BD3A
+T63L=^X0D2BB  ; 2ad7d2bb
+T63H=^X2AD7
+T64L=^X0D391  ; eb86d391
+T64H=^X0EB86
+
+; Initial IV
+AIVLO5  =       ^X2301
+AIVHI5  =       ^X6745
+BIVLO5  =       ^X0AB89
+BIVHI5  =       ^X0EFCD
+CIVLO5  =       ^X0DCFE
+CIVHI5  =       ^X098BA
+DIVLO5  =       ^X5476
+DIVHI5  =       ^X1032
+
+;----------------------------------------------------------------------
+;  CONTEXT OFFSETS AND SIZE
+;----------------------------------------------------------------------
+
+AOFFS5   =       0.
+BOFFS5   =       4.
+COFFS5   =       8.
+DOFFS5   =       12.
+BCLOF5   =       16.
+BCHIF5   =       18.
+IDXOF5   =       20.
+BUFOF5   =       24.
+CTXSZ5   =       BUFOF5+64.        ; bytes: 16 (state) + 8 (count/idx) + 64 (buf) = 88.
+
+        .IF NE, <CTXSZ5-MD5CSZ>
+        .ERROR ; MD5 context size mismatch
+        .ENDC
+
+; Workspace on stack (SP):
+;   SP+0   .. SP+15:   working A,B,C,D   (4 x 32-bit, 16 bytes)
+;   SP+16  .. SP+79:   X[] message words (16 x 32-bit, 64 bytes)
+;   SP+80  .. SP+111:  JIT M-table       (16 words = 32 bytes, <= 64-byte limit)
+;   SP+112 .. SP+119:  JIT S-table       ( 4 words =  8 bytes)
+WAOFF5   =       0.
+WBOFF5   =       4.
+WCOFF5   =       8.
+WDOFF5   =       12.
+X0OFF5   =       16.
+X1OFF5   =       X0OFF5+4.
+X2OFF5   =       X1OFF5+4.
+X3OFF5   =       X2OFF5+4.
+X4OFF5   =       X3OFF5+4.
+X5OFF5   =       X4OFF5+4.
+X6OFF5   =       X5OFF5+4.
+X7OFF5   =       X6OFF5+4.
+X8OFF5   =       X7OFF5+4.
+X9OFF5   =       X8OFF5+4.
+X10OFF5  =       X9OFF5+4.
+X11OFF5  =       X10OFF5+4.
+X12OFF5  =       X11OFF5+4.
+X13OFF5  =       X12OFF5+4.
+X14OFF5  =       X13OFF5+4.
+X15OFF5  =       X14OFF5+4.
+SWRKSZ  =       X15OFF5+4.         ; workspace total: ABCD + X[]       (= 80.)
+
+WAH5    =       WAOFF5+2.
+WAL5    =       WAOFF5
+WBH5    =       WBOFF5+2.
+WBL5    =       WBOFF5
+WCH5    =       WCOFF5+2.
+WCL5    =       WCOFF5
+WDH5    =       WDOFF5+2.
+WDL5    =       WDOFF5
+
+X0H5    =       X0OFF5+2.
+X0L5    =       X0OFF5
+X1H5    =       X1OFF5+2.
+X1L5    =       X1OFF5
+X2H5    =       X2OFF5+2.
+X2L5    =       X2OFF5
+X3H5    =       X3OFF5+2.
+X3L5    =       X3OFF5
+X4H5    =       X4OFF5+2.
+X4L5    =       X4OFF5
+X5H5    =       X5OFF5+2.
+X5L5    =       X5OFF5
+X6H5    =       X6OFF5+2.
+X6L5    =       X6OFF5
+X7H5    =       X7OFF5+2.
+X7L5    =       X7OFF5
+X8H5    =       X8OFF5+2.
+X8L5    =       X8OFF5
+X9H5    =       X9OFF5+2.
+X9L5    =       X9OFF5
+X10H5   =       X10OFF5+2.
+X10L5   =       X10OFF5
+X11H5   =       X11OFF5+2.
+X11L5   =       X11OFF5
+X12H5   =       X12OFF5+2.
+X12L5   =       X12OFF5
+X13H5   =       X13OFF5+2.
+X13L5   =       X13OFF5
+X14H5   =       X14OFF5+2.
+X14L5   =       X14OFF5
+X15H5   =       X15OFF5+2.
+X15L5   =       X15OFF5
+
+;----------------------------------------------------------------------
+        .PSECT  CODE,I,RO
+
+;======================================================================
+;  ENTRY: MD5INI -- (JIT subroutines removed; tables now immediate operands)
+;======================================================================
+
+;======================================================================
+;  ENTRY: MD5INI
+;  R0 = CTX (base address of context buffer)
+;  Context buffer size required: CTXSZ5 bytes
+;======================================================================
+
+        .ENABL  LSB
+MD5INI::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        MOV     #AIVLO5,   AOFFS5(R0)
+        MOV     #AIVHI5,  AOFFS5+2(R0)
+        MOV     #BIVLO5,   BOFFS5(R0)
+        MOV     #BIVHI5,  BOFFS5+2(R0)
+        MOV     #CIVLO5,   COFFS5(R0)
+        MOV     #CIVHI5,  COFFS5+2(R0)
+        MOV     #DIVLO5,   DOFFS5(R0)
+        MOV     #DIVHI5,  DOFFS5+2(R0)
+        CLR     BCLOF5(R0)
+        CLR     BCHIF5(R0)
+        CLR     IDXOF5(R0)
+        CLR     IDXOF5+2(R0)
+
+        MOV     R0,R1
+        ADD     #BUFOF5,R1
+        MOV     #32.,R2
+10$:    CLR     (R1)+
+        SOB     R2,10$
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: MD5UPD
+;  R0 = CTX, R1 = SRC (byte ptr), R2 = LEN (byte count)
+;======================================================================
+
+        .ENABL  LSB
+MD5UPD::
+        PUSH    <R1,R2,R3,R4,R5>
+
+10$:    TST     R2
+        BEQ     90$
+
+        ; bitcount += 8
+        MOV     BCLOF5(R0),R3
+        ADD     #8.,R3
+        MOV     R3,BCLOF5(R0)
+        ADC     BCHIF5(R0)
+
+        ; store byte into buffer at index
+        MOVB    (R1)+,R3
+        MOV     IDXOF5(R0),R4
+        MOV     R0,R5
+        ADD     #BUFOF5,R5
+        ADD     R4,R5           ; R5 = pointer to byte
+        MOVB    R3,(R5)
+        INC     R4
+        MOV     R4,IDXOF5(R0)
+
+        ; buffer full?
+        CMP     R4,#64.
+        BLO     30$
+
+        ; transform
+        JSR     PC,MD5TRA
+
+        ; clear buffer, reset idx
+        MOV     R0,R5
+        ADD     #BUFOF5,R5
+        MOV     #32.,R4
+20$:    CLR     (R5)+
+        SOB     R4,20$
+        CLR     R4
+        MOV     R4,IDXOF5(R0)
+
+30$:    DEC     R2
+        BR      10$
+
+90$:    POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: MD5FIN
+;  R0 = CTX, R1 = DEST (16-byte output buffer)
+;======================================================================
+
+        .ENABL  LSB
+MD5FIN::
+        PUSH    <R1,R2,R3,R4,R5>
+
+        MOV     R0,R4                   ; ctx base
+        MOV     IDXOF5(R4),R3          ; idx
+        ; pad input buffer
+        ; append 0x80
+10$:    MOV     R4,R5
+        ADD     #BUFOF5,R5
+        ADD     R3,R5
+        MOVB    #^X80,(R5)
+        INC     R3
+        MOV     R3,IDXOF5(R4)
+
+        ; if idx > 56, pad to 64, transform, clear buffer
+15$:    CMP     R3,#56.
+        BLE     35$
+        MOV     R4,R5
+        ADD     #BUFOF5,R5
+        ADD     R3,R5           ; R5 points to next available byte in buffer
+        MOV     #64.,R0
+        SUB     R3,R0           ; R0 = number of bytes to reach 64
+        BEQ     25$
+20$:    MOVB    #0.,(R5)+
+        INC     R3
+        SOB     R0,20$
+25$:    MOV     R4,R0
+        JSR     PC,MD5TRA
+
+        ; Reset for padding to 56 in new block
+        MOV     R4,R5
+        ADD     #BUFOF5,R5
+        MOV     #32.,R0
+30$:    CLR     (R5)+
+        SOB     R0,30$
+        CLR     R3
+        MOV     R3,IDXOF5(R4)
+
+35$:    ; pad zeros to idx==56
+        CMP     R3,#56.
+        BEQ     45$
+        MOV     R4,R5
+        ADD     #BUFOF5,R5
+        ADD     R3,R5
+        MOV     #56.,R0
+        SUB     R3,R0
+40$:    MOVB    #0.,(R5)+
+        INC     R3
+        SOB     R0,40$
+        MOV     R3,IDXOF5(R4)
+
+45$:    ; append 64-bit length (lower 32 tracked)
+        MOV     BCLOF5(R4),R2
+        MOV     BCHIF5(R4),R5
+
+        MOV     R4,R0
+        ADD     #BUFOF5,R0
+        ADD     #56.,R0           ; byte offset for length (buffer[56..63])
+
+        MOV     R2,(R0)+
+        MOV     R5,(R0)+
+        CLR     (R0)+
+        CLR     (R0)+
+
+        MOV     R4,R0
+        JSR     PC,MD5TRA
+        ; emit digest A,B,C,D
+50$:    MOV     R4,R2
+        MOV     R1,R3
+        MOV     AOFFS5(R2),(R3)+
+        MOV     AOFFS5+2(R2),(R3)+
+        MOV     BOFFS5(R2),(R3)+
+        MOV     BOFFS5+2(R2),(R3)+
+        MOV     COFFS5(R2),(R3)+
+        MOV     COFFS5+2(R2),(R3)+
+        MOV     DOFFS5(R2),(R3)+
+        MOV     DOFFS5+2(R2),(R3)+
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;======================================================================
+;  ENTRY: MD5TRA
+;  R0 = CTX
+;======================================================================
+
+        .ENABL  LSB
+MD5TRA::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R2                   ; ctx base
+        SUB     #SWRKSZ, SP             ; allocate work area on stack
+
+        ; load state (A,B,C,D) into WA,WB,WC,WD on stack
+        MOV     AOFFS5(R2), WAL5(SP)
+        MOV     AOFFS5+2(R2), WAH5(SP)
+        MOV     BOFFS5(R2), WBL5(SP)
+        MOV     BOFFS5+2(R2), WBH5(SP)
+        MOV     COFFS5(R2), WCL5(SP)
+        MOV     COFFS5+2(R2), WCH5(SP)
+        MOV     DOFFS5(R2), WDL5(SP)
+        MOV     DOFFS5+2(R2), WDH5(SP)
+
+        ; load block into X0-X15 on stack
+        MOV     R2, R3
+        ADD     #BUFOF5, R3             ; R3 -> context buffer
+        MOV     SP, R4
+        ADD     #X0OFF5, R4             ; R4 -> stack message schedule
+        MOV     #32., R5                ; 32 words = 64 bytes
+10$:    MOV     (R3)+, (R4)+
+        SOB     R5, 10$
+
+        ; Round 1: F(b,c,d), k=0..15 sequential, shifts 7,12,17,22
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5,  0., 7., F32, T01L, T01H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5,  4.,12., F32, T02L, T02H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5,  8.,17., F32, T03L, T03H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 12.,22., F32, T04L, T04H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 16., 7., F32, T05L, T05H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 20.,12., F32, T06L, T06H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 24.,17., F32, T07L, T07H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 28.,22., F32, T08L, T08H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 32., 7., F32, T09L, T09H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 36.,12., F32, T10L, T10H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 40.,17., F32, T11L, T11H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 44.,22., F32, T12L, T12H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 48., 7., F32, T13L, T13H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 52.,12., F32, T14L, T14H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 56.,17., F32, T15L, T15H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 60.,22., F32, T16L, T16H
+
+        ; Round 2: G(b,c,d), k=(5i+1)mod16, shifts 5,9,14,20
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5,  4., 5., G32MD5, T17L, T17H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 24., 9., G32MD5, T18L, T18H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 44.,14., G32MD5, T19L, T19H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5,  0.,20., G32MD5, T20L, T20H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 20., 5., G32MD5, T21L, T21H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 40., 9., G32MD5, T22L, T22H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 60.,14., G32MD5, T23L, T23H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 16.,20., G32MD5, T24L, T24H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 36., 5., G32MD5, T25L, T25H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 56., 9., G32MD5, T26L, T26H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 12.,14., G32MD5, T27L, T27H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 32.,20., G32MD5, T28L, T28H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 52., 5., G32MD5, T29L, T29H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5,  8., 9., G32MD5, T30L, T30H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 28.,14., G32MD5, T31L, T31H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 48.,20., G32MD5, T32L, T32H
+
+        ; Round 3: H(b,c,d), k=(3i+5)mod16, shifts 4,11,16,23
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 20., 4., H32, T33L, T33H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 32.,11., H32, T34L, T34H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 44.,16., H32, T35L, T35H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 56.,23., H32, T36L, T36H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5,  4., 4., H32, T37L, T37H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 16.,11., H32, T38L, T38H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 28.,16., H32, T39L, T39H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 40.,23., H32, T40L, T40H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 52., 4., H32, T41L, T41H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5,  0.,11., H32, T42L, T42H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 12.,16., H32, T43L, T43H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 24.,23., H32, T44L, T44H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 36., 4., H32, T45L, T45H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 48.,11., H32, T46L, T46H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 60.,16., H32, T47L, T47H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5,  8.,23., H32, T48L, T48H
+
+        ; Round 4: I(b,c,d), k=(7i)mod16, shifts 6,10,15,21
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5,  0., 6., I32, T49L, T49H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 28.,10., I32, T50L, T50H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 56.,15., I32, T51L, T51H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 20.,21., I32, T52L, T52H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 48., 6., I32, T53L, T53H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 12.,10., I32, T54L, T54H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 40.,15., I32, T55L, T55H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5,  4.,21., I32, T56L, T56H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 32., 6., I32, T57L, T57H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 60.,10., I32, T58L, T58H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5, 24.,15., I32, T59L, T59H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 52.,21., I32, T60L, T60H
+        STPIN   WAOFF5,WBOFF5,WCOFF5,WDOFF5, 16., 6., I32, T61L, T61H
+        STPIN   WDOFF5,WAOFF5,WBOFF5,WCOFF5, 44.,10., I32, T62L, T62H
+        STPIN   WCOFF5,WDOFF5,WAOFF5,WBOFF5,  8.,15., I32, T63L, T63H
+        STPIN   WBOFF5,WCOFF5,WDOFF5,WAOFF5, 36.,21., I32, T64L, T64H
+
+        ; Restore CTX pointer (original R0, saved at SWRKSZ+10 from SP)
+        MOV     SWRKSZ+10.(SP), R2
+
+        ; Final additions
+20$:    ADD32   AOFFS5+2(R2), AOFFS5(R2), WAH5(SP), WAL5(SP)
+        ADD32   BOFFS5+2(R2), BOFFS5(R2), WBH5(SP), WBL5(SP)
+        ADD32   COFFS5+2(R2), COFFS5(R2), WCH5(SP), WCL5(SP)
+        ADD32   DOFFS5+2(R2), DOFFS5(R2), WDH5(SP), WDL5(SP)
+
+        ADD     #SWRKSZ, SP
+        POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+        .END

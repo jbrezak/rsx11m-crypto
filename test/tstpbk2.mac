@@ -1,0 +1,548 @@
+;======================================================================
+;  TSTPBK2.MAC TSTPBK2
+;  Direct SHA-1 boundary and PBKDF2-HMAC-SHA1 (PB2SH1) tests.
+;
+;  Expected values are host-generated (tools/genpbk2.py, Python hashlib),
+;  never computed on the target.  Each PBKDF2 case runs twice: with
+;  aligned inputs and with every input and the output at an odd address.
+;  Also checks the argument-error paths (output and workspace untouched),
+;  that the workspace is cleared after success, canaries, and timing.
+;
+;  Define LONG to add the iteration counts around 65536 (long run time).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTPBK2
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTPBK2 - SHA-1 and PBKDF2-HMAC-SHA1 tests
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP
+
+CNRSZ   =       16.             ; Canary words on each side
+CNRWD   =       052652
+FILLB   =       165.            ; 0xA5 output guard fill
+GUARD   =       24.             ; Guard bytes checked past the output
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+
+        .INCLUDE /pbk2vec.inc/
+
+BLK64:  .REPT   64.
+        .BYTE   ^X41
+        .ENDR
+PWBAD:  .ASCII  /password/
+        .EVEN
+PWZERO: .REPT   16.
+        .BYTE   0.
+        .ENDR
+PWONES: .REPT   16.
+        .BYTE   255.
+        .ENDR
+PWRAND: .BYTE   36.,63.,106.,136.,133.,163.,8.,211.
+        .BYTE   25.,19.,138.,46.,3.,112.,115.,68.
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+WSLO:   .BLKW   CNRSZ
+WS:     .BLKB   PB2CSZ
+WSHI:   .BLKW   CNRSZ
+SHLO:   .BLKW   CNRSZ
+SHCTX:  .BLKB   SH1CSZ
+SHHI:   .BLKW   CNRSZ
+ARGS:   .BLKB   PB.ASZ
+OUTB:    .BLKB   320.
+OODD:   .BLKB   320.
+PODD:   .BLKB   140.
+SODD:   .BLKB   80.
+MSGB:   .BLKB   140.
+DIG:    .BLKB   20.
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+NFAIL:  .BLKW   1
+NCASE:  .BLKW   1
+NPASS:  .BLKW   1
+LOOPCT: .BLKW   1
+ITRV:   .BLKW   1
+TPWD:   .BLKW   1               ; password pointer for TIMPB2 (16 bytes)
+RES:    .BLKW   1               ; result of the last check (0 = ok)
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #WSLO,R0
+        JSR     PC,CANINI
+        MOV     #WSHI,R0
+        JSR     PC,CANINI
+        MOV     #SHLO,R0
+        JSR     PC,CANINI
+        MOV     #SHHI,R0
+        JSR     PC,CANINI
+
+        ; ---- SHA-1 boundary lengths: whole message, then 1 byte at a time.
+        CLR     NCASE
+        MOV     #SHCASE,R4
+10$:    TST     (R4)
+        BEQ     20$
+        INC     NCASE
+        JSR     PC,SHATST
+        BNE     15$
+        ADD     #6.,R4
+        BR      10$
+15$:    MOV     NCASE,R0
+        .MSG    <"SHA-1 boundary case %D: FAIL">,R0
+        INC     NFAIL
+        ADD     #6.,R4
+        BR      10$
+20$:    .MSG    <"SHA-1 boundary lengths (whole and 1-byte updates): done">
+
+        ; ---- PBKDF2 vectors, aligned then odd-aligned.
+        CLR     NPASS
+30$:    CLR     NCASE
+        MOV     #PBCASE,R4
+35$:    TST     (R4)
+        BEQ     45$
+        INC     NCASE
+        MOV     NPASS,R3
+        JSR     PC,DOCASE
+        BEQ     40$
+        MOV     NCASE,R0
+        MOV     NPASS,R1
+        .MSG    <"PBKDF2 case %D (odd=%D): FAIL">,<R0,R1>
+        INC     NFAIL
+40$:    ADD     #16.,R4
+        BR      35$
+45$:    TST     NPASS
+        BNE     47$
+        .MSG    <"PBKDF2 vectors, aligned inputs: done">
+        INC     NPASS
+        BR      30$
+47$:    .MSG    <"PBKDF2 vectors, odd-aligned inputs/output: done">
+
+        .IF DF, LONG
+        CLR     NCASE
+        MOV     #PBLONG,R4
+50$:    TST     (R4)
+        BEQ     55$
+        INC     NCASE
+        CLR     R3
+        JSR     PC,DOCASE
+        BEQ     52$
+        MOV     NCASE,R0
+        .MSG    <"PBKDF2 32-bit iteration case %D: FAIL">,R0
+        INC     NFAIL
+52$:    ADD     #16.,R4
+        BR      50$
+55$:    .MSG    <"PBKDF2 32-bit iteration counts: done">
+        .ENDC
+
+        ; ---- Argument-error paths: SEC, output and workspace untouched.
+        JSR     PC,ERRTST
+        BEQ     60$
+        .MSG    <"PBKDF2 argument errors: FAIL">
+        INC     NFAIL
+        BR      65$
+60$:    .MSG    <"PBKDF2 argument errors: PASS">
+
+        ; ---- Canaries around the workspace and SHA-1 context.
+65$:    MOV     #WSLO,R0
+        JSR     PC,CANCHK
+        BNE     67$
+        MOV     #WSHI,R0
+        JSR     PC,CANCHK
+        BNE     67$
+        MOV     #SHLO,R0
+        JSR     PC,CANCHK
+        BNE     67$
+        MOV     #SHHI,R0
+        JSR     PC,CANCHK
+        BNE     67$
+        .MSG    <"PBKDF2 context canaries: PASS">
+        BR      70$
+67$:    .MSG    <"PBKDF2 context canaries: FAIL">
+        INC     NFAIL
+
+        ; ---- Performance (short windows).
+70$:    MOV     #SHCTX,R0
+        JSR     PC,SHA1INI
+        MOV     #2000.,LOOPCT
+        DIR$    #GTIMB
+72$:    MOV     #SHCTX,R0
+        MOV     #BLK64,R1
+        MOV     #64.,R2
+        JSR     PC,SHA1UPD
+        DEC     LOOPCT
+        BNE     72$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: SHA1 block x2000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        MOV     #128.,ITRV
+        MOV     #8.,LOOPCT
+        JSR     PC,TIMPB
+        .MSG    <"INFO: PB2SH1 128 iter x8 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #512.,ITRV
+        MOV     #3.,LOOPCT
+        JSR     PC,TIMPB
+        .MSG    <"INFO: PB2SH1 512 iter x3 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; Data classes: a constant-time kernel takes the same time for any
+        ; password bytes of the same length (compare these three lines).
+        MOV     #PWZERO,TPWD
+        MOV     #128.,ITRV
+        MOV     #4.,LOOPCT
+        JSR     PC,TIMPB2
+        .MSG    <"INFO: PB2SH1 pwd zeros 128 iter x4 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #PWONES,TPWD
+        MOV     #4.,LOOPCT
+        JSR     PC,TIMPB2
+        .MSG    <"INFO: PB2SH1 pwd ones 128 iter x4 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #PWRAND,TPWD
+        MOV     #4.,LOOPCT
+        JSR     PC,TIMPB2
+        .MSG    <"INFO: PB2SH1 pwd random 128 iter x4 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        TST     NFAIL
+        BNE     90$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+90$:    .MSG    <"Result: FAIL">
+        EXIT$S
+
+;----------------------------------------------------------------------
+; SHATST - SHA-1 of one boundary message, whole and byte-at-a-time.
+;
+; Inputs:
+;   R4 = table row (msg ptr, length, expected digest ptr)
+;
+; Output:
+;   Z set when both digests match
+;----------------------------------------------------------------------
+        .ENABL  LSB
+SHATST:
+        PUSH    <R0,R1,R2,R3,R5>
+        MOV     (R4),R5                 ; message
+        MOV     #SHCTX,R0
+        JSR     PC,SHA1INI
+        MOV     #SHCTX,R0
+        MOV     R5,R1
+        MOV     2.(R4),R2
+        JSR     PC,SHA1UPD
+        MOV     #SHCTX,R0
+        MOV     #DIG,R1
+        JSR     PC,SHA1FIN
+        MOV     #DIG,R0
+        MOV     4.(R4),R1
+        MOV     #20.,R2
+        JSR     PC,CMPBY
+        BNE     90$
+        MOV     #SHCTX,R0
+        JSR     PC,SHA1INI
+        MOV     2.(R4),R3
+        BEQ     30$
+20$:    MOV     #SHCTX,R0
+        MOV     R5,R1
+        MOV     #1.,R2
+        JSR     PC,SHA1UPD
+        INC     R5
+        SOB     R3,20$
+30$:    MOV     #SHCTX,R0
+        MOV     #DIG,R1
+        JSR     PC,SHA1FIN
+        MOV     #DIG,R0
+        MOV     4.(R4),R1
+        MOV     #20.,R2
+        JSR     PC,CMPBY
+90$:    POP     <R5,R3,R2,R1,R0>
+        TST     RES
+        RETURN
+
+;----------------------------------------------------------------------
+; DOCASE - run one PBKDF2 table row.
+;
+; Inputs:
+;   R4 = table row: pwd ptr, pwd len, salt ptr, salt len, iter lo, iter hi,
+;        dklen, expected ptr
+;   R3 = 0 for aligned buffers, nonzero to use odd addresses throughout
+;
+; Output:
+;   Z set when the derived key matches, the bytes past it are untouched
+;   and the workspace is cleared
+;----------------------------------------------------------------------
+        .ENABL  LSB
+DOCASE:
+        PUSH    <R0,R1,R2,R3,R5>
+        MOV     0.(R4),ARGS+PB.PWD
+        MOV     2.(R4),ARGS+PB.PLN
+        MOV     4.(R4),ARGS+PB.SLT
+        MOV     6.(R4),ARGS+PB.SLN
+        MOV     8.(R4),ARGS+PB.ITL
+        MOV     10.(R4),ARGS+PB.ITH
+        MOV     12.(R4),ARGS+PB.OLN
+        MOV     #OUTB,ARGS+PB.OUTB
+        MOV     #WS,ARGS+PB.WRK
+        TST     R3
+        BEQ     20$
+        MOV     0.(R4),R0               ; odd-aligned copies of the inputs
+        MOV     #PODD+1,R1
+        MOV     2.(R4),R2
+        JSR     PC,CPYBY
+        MOV     #PODD+1,ARGS+PB.PWD
+        MOV     4.(R4),R0
+        MOV     #SODD+1,R1
+        MOV     6.(R4),R2
+        JSR     PC,CPYBY
+        MOV     #SODD+1,ARGS+PB.SLT
+        MOV     #OODD+1,ARGS+PB.OUTB
+20$:    MOV     ARGS+PB.OUTB,R0          ; guard fill: output + guard bytes
+        MOV     12.(R4),R1
+        ADD     #GUARD,R1
+        MOV     #FILLB,R2
+        JSR     PC,FILLBY
+        MOV     #WS,R0                  ; garbage in the workspace
+        MOV     #PB2CSZ,R1
+        MOV     #^X5A,R2
+        JSR     PC,FILLBY
+        MOV     #ARGS,R0
+        JSR     PC,PB2SH1
+        BCS     80$
+        MOV     ARGS+PB.OUTB,R0
+        MOV     14.(R4),R1
+        MOV     12.(R4),R2
+        JSR     PC,CMPBY
+        BNE     90$
+        MOV     ARGS+PB.OUTB,R0          ; bytes past the output unchanged
+        ADD     12.(R4),R0
+        MOV     #GUARD,R2
+30$:    CMPB    (R0)+,#FILLB
+        BNE     80$
+        SOB     R2,30$
+        MOV     #WS,R0                  ; workspace cleared after success
+        MOV     #PB2CSZ,R2
+40$:    TSTB    (R0)+
+        BNE     80$
+        SOB     R2,40$
+        CLR     RES
+        BR      90$
+80$:    MOV     #1.,RES
+90$:    POP     <R5,R3,R2,R1,R0>
+        TST     RES
+        RETURN
+
+;----------------------------------------------------------------------
+; ERRTST - PB2SH1 argument errors.  Z set when all cases behave.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+ERRTST:
+        PUSH    <R0,R1,R2>
+        MOV     #PWBAD,ARGS+PB.PWD
+        MOV     #8.,ARGS+PB.PLN
+        MOV     #PWBAD,ARGS+PB.SLT
+        MOV     #8.,ARGS+PB.SLN
+        MOV     #WS,ARGS+PB.WRK
+        MOV     #OUTB,ARGS+PB.OUTB
+        ; output length 0
+        MOV     #2.,ARGS+PB.ITL
+        CLR     ARGS+PB.ITH
+        CLR     ARGS+PB.OLN
+        JSR     PC,ERRONE
+        BNE     90$
+        ; output length 256
+        MOV     #256.,ARGS+PB.OLN
+        JSR     PC,ERRONE
+        BNE     90$
+        ; iteration count 0
+        MOV     #20.,ARGS+PB.OLN
+        CLR     ARGS+PB.ITL
+        JSR     PC,ERRONE
+90$:    POP     <R2,R1,R0>
+        TST     RES
+        RETURN
+
+;----------------------------------------------------------------------
+; ERRONE - one PB2SH1 call that must fail with C set, leaving the output
+;          buffer and the workspace untouched.  Z set when it behaves.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+ERRONE:
+        PUSH    <R0,R1,R2>
+        MOV     #OUTB,R0
+        MOV     #64.,R1
+        MOV     #FILLB,R2
+        JSR     PC,FILLBY
+        MOV     #WS,R0
+        MOV     #PB2CSZ,R1
+        MOV     #^X5A,R2
+        JSR     PC,FILLBY
+        MOV     #ARGS,R0
+        JSR     PC,PB2SH1
+        BCC     80$
+        MOV     #OUTB,R0
+        MOV     #64.,R2
+10$:    CMPB    (R0)+,#FILLB
+        BNE     80$
+        SOB     R2,10$
+        MOV     #WS,R0
+        MOV     #PB2CSZ,R2
+20$:    CMPB    (R0)+,#^X5A
+        BNE     80$
+        SOB     R2,20$
+        CLR     RES
+        BR      90$
+80$:    MOV     #1.,RES
+90$:    POP     <R2,R1,R0>
+        TST     RES
+        RETURN
+
+;----------------------------------------------------------------------
+; TIMPB - time LOOPCT calls of PB2SH1 with ITRV iterations (password
+;         "password", salt "salt", 20 output bytes).
+; Output: R0,R1,R2 for the INFO line
+;----------------------------------------------------------------------
+        .ENABL  LSB
+TIMPB:
+        MOV     #PV01P,ARGS+PB.PWD
+        MOV     #8.,ARGS+PB.PLN
+        MOV     #PV01S,ARGS+PB.SLT
+        MOV     #4.,ARGS+PB.SLN
+        MOV     ITRV,ARGS+PB.ITL
+        CLR     ARGS+PB.ITH
+        MOV     #OUTB,ARGS+PB.OUTB
+        MOV     #20.,ARGS+PB.OLN
+        MOV     #WS,ARGS+PB.WRK
+        DIR$    #GTIMB
+10$:    MOV     #ARGS,R0
+        JSR     PC,PB2SH1
+        DEC     LOOPCT
+        BNE     10$
+        DIR$    #GTIME
+        JMP     PRFTIM
+
+
+;----------------------------------------------------------------------
+; TIMPB2 - like TIMPB but with the 16-byte password at TPWD.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+TIMPB2:
+        MOV     TPWD,ARGS+PB.PWD
+        MOV     #16.,ARGS+PB.PLN
+        MOV     #PV01S,ARGS+PB.SLT
+        MOV     #4.,ARGS+PB.SLN
+        MOV     ITRV,ARGS+PB.ITL
+        CLR     ARGS+PB.ITH
+        MOV     #OUTB,ARGS+PB.OUT
+        MOV     #20.,ARGS+PB.OLN
+        MOV     #WS,ARGS+PB.WRK
+        DIR$    #GTIMB
+10$:    MOV     #ARGS,R0
+        JSR     PC,PB2SH1
+        DEC     LOOPCT
+        BNE     10$
+        DIR$    #GTIME
+        JMP     PRFTIM
+
+;----------------------------------------------------------------------
+; Helpers
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CPYBY:                                  ; R0 = src, R1 = dst, R2 = count
+        TST     R2
+        BEQ     20$
+10$:    MOVB    (R0)+,(R1)+
+        SOB     R2,10$
+20$:    RETURN
+
+        .ENABL  LSB
+FILLBY:                                 ; R0 = dst, R1 = count, R2 = byte
+        PUSH    <R0,R1>
+        TST     R1
+        BEQ     20$
+10$:    MOVB    R2,(R0)+
+        SOB     R1,10$
+20$:    POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CMPBY:                                  ; R0,R1 = strings, R2 = count; Z = equal
+        PUSH    <R0,R1,R2>
+        TST     R2
+        BEQ     20$
+10$:    CMPB    (R0)+,(R1)+
+        BNE     30$
+        SOB     R2,10$
+20$:    CLR     RES
+        BR      40$
+30$:    MOV     #1.,RES
+40$:    POP     <R2,R1,R0>
+        TST     RES
+        RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R0,R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+        POP     <R1,R0>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        PUSH    <R1,R2>
+        MOV     #CNRSZ,R1
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R1,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R2,R1>
+        TST     R0
+        RETURN
+
+        .ENABL  LSB
+;----------------------------------------------------------------------
+; PRFTIM - elapsed ticks between the GTIMB and GTIME snapshots, from
+;          deltas of hour/minute/second/tick (safe across minute and
+;          hour boundaries; midnight is not handled).
+; Output: R0 = low word, R1 = high word, R2 = ticks per second
+;----------------------------------------------------------------------
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+
+        .END    START

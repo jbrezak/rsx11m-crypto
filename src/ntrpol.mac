@@ -1,0 +1,841 @@
+;======================================================================
+;  NTRPOL.MAC NTRPOL
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  sntrup761 low-level polynomial primitives for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   NTRPOL
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  NTRPOL - sntrup761 polynomial primitives
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; Constants
+;----------------------------------------------------------------------
+PVAL    = 761.
+PLAST   = 760.
+QVAL    = 4591.
+QHALF   = 2295.
+
+;----------------------------------------------------------------------
+; Context layout
+;----------------------------------------------------------------------
+ACCOF   = 0.              ; 761 long accumulators or 761 word accumulators
+FFOF    = 3044.           ; reciprocal scratch f[p+1]  (reserved for later)
+GGOF    = 4568.           ; reciprocal scratch g[p+1]  (reserved for later)
+VVOF    = 6092.           ; reciprocal scratch v[p+1]  (reserved for later)
+RROF    = 7616.           ; reciprocal scratch r[p+1]  (reserved for later)
+SCOF    = 9140.           ; spare
+NPMIN   = 12184.
+
+        .IF GT, <NPMIN-NTRCSZ>
+        .ERROR  ; sntrup761 context too small
+        .ENDC
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; NTRADD -- Add two R_q polynomials and reduce each coefficient.
+;
+;   R0 = context
+;   R1 = a (761 words)
+;   R2 = b (761 words)
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRADD::
+        PUSH    <R1,R2,R3,R4>
+        MOV     #PVAL,R4
+10$:
+        MOV     (R1)+,R0
+        ADD     (R2)+,R0
+        JSR     PC,FQADJ
+        MOV     R0,(R3)+
+        SOB     R4,10$
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRSUB -- Subtract two R_q polynomials and reduce each coefficient.
+;
+;   R0 = context
+;   R1 = a (761 words)
+;   R2 = b (761 words)
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRSUB::
+        PUSH    <R1,R2,R3,R4>
+        MOV     #PVAL,R4
+10$:
+        MOV     (R1)+,R0
+        SUB     (R2)+,R0
+        JSR     PC,FQADJ
+        MOV     R0,(R3)+
+        SOB     R4,10$
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRRND -- Round coefficients to multiples of 3.
+;
+;   R0 = context
+;   R1 = a (761 words)
+;   R2 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRRND::
+        PUSH    <R1,R2,R3,R4>
+        MOV     #PVAL,R4
+10$:
+        MOV     (R1)+,R3
+        MOV     R3,R0
+        JSR     PC,F3FRZ
+        SUB     R0,R3
+        MOV     R3,(R2)+
+        SOB     R4,10$
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRR3M -- Multiply two R_3 polynomials in Z[x]/(x^761 - x - 1).
+;
+;   R0 = context
+;   R1 = f (761 signed bytes)
+;   R2 = g (761 signed bytes)
+;   R3 = out (761 signed bytes)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRR3M::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #10.,SP
+        MOV     R0,R5
+        MOV     R2,0(SP)
+        MOV     R3,2(SP)
+        MOV     R1,8.(SP)
+        CLR     6(SP)
+
+        MOV     R5,R1
+        MOV     #PVAL,R2
+10$:
+        CLR     (R1)+
+        SOB     R2,10$
+
+15$:
+        CMP     6(SP),#PVAL
+        BEQ     20$
+        MOV     8.(SP),R1
+        MOVB    (R1)+,R0
+        MOV     R1,8.(SP)
+        MOV     R0,4(SP)
+        BEQ     25$
+        MOV     0(SP),R2
+        MOV     6(SP),R4
+        MOV     #PVAL,R3
+30$:
+        MOVB    (R2)+,R0
+        BEQ     35$
+        MOV     4(SP),R1
+        TST     R0
+        BPL     40$
+        NEG     R1
+40$:
+        CMP     R4,#PVAL
+        BLO     45$
+        MOV     R4,R0
+        SUB     #PVAL,R0
+        ASL     R0
+        ADD     R5,R0
+        ADD     R1,(R0)
+        ADD     #2.,R0
+        ADD     R1,(R0)
+        BR      35$
+45$:
+        MOV     R4,R0
+        ASL     R0
+        ADD     R5,R0
+        ADD     R1,(R0)
+35$:
+        INC     R4
+        SOB     R3,30$
+25$:
+        INC     6(SP)
+        BR      15$
+
+20$:
+        MOV     R5,R1
+        MOV     2(SP),R3
+        MOV     #PVAL,R2
+50$:
+        MOV     (R1)+,R0
+        JSR     PC,F3FRZ
+        MOVB    R0,(R3)+
+        SOB     R2,50$
+        ADD     #10.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRRQM -- Multiply an R_q polynomial by a small polynomial.
+;
+;   R0 = context
+;   R1 = f (761 words)
+;   R2 = g (761 signed bytes)
+;   R3 = out (761 words)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRRQM::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #10.,SP
+        MOV     R0,R5
+        MOV     R2,0(SP)
+        MOV     R3,2(SP)
+        MOV     R1,8.(SP)
+        CLR     6(SP)
+
+        MOV     R5,R1
+        MOV     #1521.,R2
+10$:
+        CLR     (R1)+
+        CLR     (R1)+
+        SOB     R2,10$
+
+15$:
+        CMP     6(SP),#PVAL
+        BEQ     20$
+        MOV     8.(SP),R1
+        MOV     (R1)+,R0
+        MOV     R1,8.(SP)
+        MOV     R0,4(SP)
+        BEQ     25$
+        MOV     0(SP),R2
+        MOV     6(SP),R4
+        MOV     #PVAL,R3
+30$:
+        MOVB    (R2)+,R1
+        BEQ     35$
+        MOV     4(SP),R0
+        TST     R1
+        BPL     40$
+        NEG     R0
+40$:
+        MOV     R4,R1
+        ASL     R1
+        ASL     R1
+        ADD     R5,R1
+        JSR     PC,A32ADD
+35$:
+        INC     R4
+        SOB     R3,30$
+25$:
+        INC     6(SP)
+        BR      15$
+
+20$:
+        MOV     R5,4(SP)
+        MOV     R5,R0
+        ADD     #4.,R0
+        MOV     R0,6(SP)
+        MOV     R5,R1
+        ADD     #3044.,R1
+        MOV     #760.,R4
+45$:
+        MOV     R1,R0
+        MOV     4(SP),R2
+        JSR     PC,A32A2
+        MOV     R1,R0
+        MOV     6(SP),R2
+        JSR     PC,A32A2
+        ADD     #4.,4(SP)
+        ADD     #4.,6(SP)
+        ADD     #4.,R1
+        SOB     R4,45$
+
+        MOV     R5,R2
+        MOV     2(SP),R3
+        MOV     #PVAL,R4
+50$:
+        MOV     (R2),R0
+        MOV     2(R2),R1
+        JSR     PC,FQ32F
+        MOV     R0,(R3)+
+        ADD     #4.,R2
+        SOB     R4,50$
+        ADD     #10.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRINV -- Compute a^-1 mod q for nonzero a in Z_q.
+;
+;   R0 = input coefficient
+;   R0 = inverse coefficient in signed Fq range
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRINV::
+        PUSH    <R1,R2,R3,R4>
+        JSR     PC,FQADJ
+        MOV     R0,R2
+        BGT     10$
+        ADD     #QVAL,R2
+10$:
+        MOV     R2,R3
+        MOV     #1.,R4
+20$:
+        CMP     R4,#4589.
+        BEQ     30$
+        MOV     R2,R0
+        MUL     R3,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        JSR     PC,FQ32F
+        MOV     R0,R3
+        INC     R4
+        BR      20$
+30$:
+        MOV     R3,R0
+        POP     <R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRR3I -- Reciprocal of small polynomial in R_3.
+;
+;   R0 = context
+;   R1 = input polynomial (761 signed bytes)
+;   R2 = output polynomial (761 signed bytes)
+;   R0 = 0 on success, -1 on failure
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRR3I::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #16.,SP
+        MOV     R0,R5
+        MOV     R1,0(SP)
+        MOV     R2,2(SP)
+        MOV     #1.,4(SP)
+
+        MOV     R5,R1
+        ADD     #VVOF,R1
+        MOV     #762.,R2
+10$:
+        CLR     (R1)+
+        SOB     R2,10$
+        MOV     R5,R1
+        ADD     #RROF,R1
+        MOV     #762.,R2
+12$:
+        CLR     (R1)+
+        SOB     R2,12$
+        MOV     R5,R1
+        ADD     #RROF,R1
+        MOV     #1.,(R1)
+
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     #762.,R2
+14$:
+        CLR     (R1)+
+        SOB     R2,14$
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     #1.,(R1)
+        MOV     #-1.,1520.(R1)
+        MOV     #-1.,1522.(R1)
+
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     #762.,R2
+16$:
+        CLR     (R1)+
+        SOB     R2,16$
+        MOV     0(SP),R1
+        MOV     R5,R2
+        ADD     #GGOF+1520.,R2
+        MOV     #PVAL,R3
+18$:
+        MOVB    (R1)+,R0
+        MOV     R0,(R2)
+        SUB     #2.,R2
+        SOB     R3,18$
+
+        MOV     #1521.,12.(SP)
+20$:
+        MOV     R5,R1
+        ADD     #VVOF+1522.,R1
+        MOV     #PVAL,R3
+22$:
+        MOV     -2.(R1),(R1)
+        SUB     #2.,R1
+        SOB     R3,22$
+        MOV     R5,R1
+        ADD     #VVOF,R1
+        CLR     (R1)
+
+        TST     4(SP)
+        BLE     24$
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        TST     (R1)
+        BEQ     24$
+        NEG     4(SP)
+        JSR     PC,R3SWP
+24$:
+        INC     4(SP)
+
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     (R1),R0
+        NEG     R0
+        MOV     R0,8.(SP)
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     (R1),6(SP)
+        TST     6(SP)
+        BEQ     26$
+        BGT     28$
+        NEG     8.(SP)
+        BR      28$
+26$:
+        CLR     8.(SP)
+28$:
+        TST     8.(SP)
+        BEQ     30$
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     R5,R2
+        ADD     #FFOF,R2
+        MOV     R5,R3
+        ADD     #RROF,R3
+        MOV     R5,R4
+        ADD     #VVOF,R4
+        MOV     #762.,14.(SP)
+32$:
+        MOV     (R1),10.(SP)
+        TST     8.(SP)
+        BGT     34$
+        SUB     (R2),10.(SP)
+        BR      36$
+34$:
+        ADD     (R2),10.(SP)
+36$:
+        MOV     10.(SP),R0
+        JSR     PC,F3FRZ
+        MOV     R0,(R1)+
+
+        MOV     (R3),10.(SP)
+        TST     8.(SP)
+        BGT     38$
+        SUB     (R4),10.(SP)
+        BR      40$
+38$:
+        ADD     (R4),10.(SP)
+40$:
+        MOV     10.(SP),R0
+        JSR     PC,F3FRZ
+        MOV     R0,(R3)+
+        ADD     #2.,R2
+        ADD     #2.,R4
+        DEC     14.(SP)
+        BNE     32$
+30$:
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     #PVAL,R3
+42$:
+        MOV     2.(R1),(R1)+
+        SOB     R3,42$
+        CLR     (R1)
+        DEC     12.(SP)
+        BEQ     44$
+        JMP     20$
+44$:
+
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     (R1),6(SP)
+        MOV     R5,R1
+        ADD     #VVOF+1520.,R1
+        MOV     2(SP),R2
+        MOV     #PVAL,R3
+46$:
+        MOV     (R1),10.(SP)
+        TST     6(SP)
+        BGE     48$
+        NEG     10.(SP)
+48$:
+        MOV     10.(SP),R0
+        JSR     PC,F3FRZ
+        MOVB    R0,(R2)+
+        SUB     #2.,R1
+        SOB     R3,46$
+
+        TST     4(SP)
+        BNE     50$
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        TST     (R1)
+        BEQ     50$
+        CLR     R0
+        BR      90$
+50$:
+        MOV     #-1.,R0
+90$:
+        ADD     #16.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; NTRRQI -- Reciprocal of 3*f in R_q for small polynomial f.
+;
+;   R0 = context
+;   R1 = input polynomial (761 signed bytes)
+;   R2 = output polynomial (761 words)
+;   R0 = 0 on success, -1 on failure
+;----------------------------------------------------------------------
+        .ENABL  LSB
+NTRRQI::
+        PUSH    <R1,R2,R3,R4,R5>
+        SUB     #22.,SP
+        MOV     R0,R5
+        MOV     R1,0(SP)
+        MOV     R2,2(SP)
+        MOV     #1.,4(SP)
+
+        MOV     R5,R1
+        ADD     #VVOF,R1
+        MOV     #762.,R2
+10$:
+        CLR     (R1)+
+        SOB     R2,10$
+        MOV     R5,R1
+        ADD     #RROF,R1
+        MOV     #762.,R2
+15$:
+        CLR     (R1)+
+        SOB     R2,15$
+        MOV     #3.,R0
+        JSR     PC,NTRINV
+        MOV     R5,R1
+        ADD     #RROF,R1
+        MOV     R0,(R1)
+
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     #762.,R2
+20$:
+        CLR     (R1)+
+        SOB     R2,20$
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     #1.,(R1)
+        MOV     #-1.,1520.(R1)
+        MOV     #-1.,1522.(R1)
+
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     #762.,R2
+25$:
+        CLR     (R1)+
+        SOB     R2,25$
+        MOV     0(SP),R1
+        MOV     R5,R2
+        ADD     #GGOF+1520.,R2
+        MOV     #PVAL,R3
+30$:
+        MOVB    (R1)+,R0
+        MOV     R0,(R2)
+        SUB     #2.,R2
+        SOB     R3,30$
+
+        MOV     #1521.,R4
+35$:
+        MOV     R5,R1
+        ADD     #VVOF+1522.,R1
+        MOV     #PVAL,R3
+40$:
+        MOV     -2.(R1),(R1)
+        SUB     #2.,R1
+        SOB     R3,40$
+        MOV     R5,R1
+        ADD     #VVOF,R1
+        CLR     (R1)
+
+        TST     4(SP)
+        BLE     45$
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        TST     (R1)
+        BEQ     45$
+        NEG     4(SP)
+        JSR     PC,RQSWP
+45$:
+        INC     4(SP)
+
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     (R1),6(SP)
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     (R1),8.(SP)
+        TST     8.(SP)
+        BEQ     50$
+        MOV     R5,14.(SP)
+        ADD     #GGOF,14.(SP)
+        MOV     R5,16.(SP)
+        ADD     #FFOF,16.(SP)
+        MOV     R5,18.(SP)
+        ADD     #RROF,18.(SP)
+        MOV     R5,20.(SP)
+        ADD     #VVOF,20.(SP)
+        MOV     #762.,12.(SP)
+55$:
+        MOV     14.(SP),R1
+        MOV     (R1),R0
+        MOV     6(SP),R1
+        JSR     PC,FQMUL
+        MOV     R0,10.(SP)
+        MOV     16.(SP),R1
+        MOV     (R1),R0
+        MOV     8.(SP),R1
+        JSR     PC,FQMUL
+        SUB     R0,10.(SP)
+        MOV     10.(SP),R0
+        JSR     PC,FQADJ
+        MOV     14.(SP),R1
+        MOV     R0,(R1)
+
+        MOV     18.(SP),R1
+        MOV     (R1),R0
+        MOV     6(SP),R1
+        JSR     PC,FQMUL
+        MOV     R0,10.(SP)
+        MOV     20.(SP),R1
+        MOV     (R1),R0
+        MOV     8.(SP),R1
+        JSR     PC,FQMUL
+        SUB     R0,10.(SP)
+        MOV     10.(SP),R0
+        JSR     PC,FQADJ
+        MOV     18.(SP),R1
+        MOV     R0,(R1)
+
+        ADD     #2.,14.(SP)
+        ADD     #2.,16.(SP)
+        ADD     #2.,18.(SP)
+        ADD     #2.,20.(SP)
+        DEC     12.(SP)
+        BNE     55$
+50$:
+        MOV     R5,R1
+        ADD     #GGOF,R1
+        MOV     #PVAL,R3
+60$:
+        MOV     2.(R1),(R1)+
+        SOB     R3,60$
+        CLR     (R1)
+        DEC     R4
+        BEQ     65$
+        JMP     35$
+65$:
+
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     (R1),R0
+        JSR     PC,NTRINV
+        MOV     R0,6(SP)
+        MOV     R5,8.(SP)
+        ADD     #VVOF+1520.,8.(SP)
+        MOV     2(SP),R2
+        MOV     #PVAL,10.(SP)
+70$:
+        MOV     8.(SP),R1
+        MOV     (R1),R0
+        MOV     6(SP),R1
+        JSR     PC,FQMUL
+        MOV     R0,(R2)+
+        SUB     #2.,8.(SP)
+        DEC     10.(SP)
+        BNE     70$
+
+        TST     4(SP)
+        BNE     75$
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        TST     (R1)
+        BEQ     75$
+        CLR     R0
+        BR      90$
+75$:
+        MOV     #-1.,R0
+90$:
+        ADD     #22.,SP
+        POP     <R5,R4,R3,R2,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; F3FRZ -- Reduce signed word into {-1,0,1}.
+;
+;   R0 = value
+;----------------------------------------------------------------------
+        .ENABL  LSB
+F3FRZ:
+10$:
+        CMP     R0,#1.
+        BLE     20$
+        SUB     #3.,R0
+        BR      10$
+20$:
+        CMP     R0,#-1.
+        BGE     30$
+        ADD     #3.,R0
+        BR      20$
+30$:
+        RETURN
+
+;----------------------------------------------------------------------
+; FQADJ -- Reduce signed word into [-2295,2295].
+;
+;   R0 = value
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FQADJ:
+10$:
+        CMP     R0,#QHALF
+        BLE     20$
+        SUB     #QVAL,R0
+        BR      10$
+20$:
+        CMP     R0,#-QHALF
+        BGE     30$
+        ADD     #QVAL,R0
+        BR      20$
+30$:
+        RETURN
+
+;----------------------------------------------------------------------
+; FQ32F -- Reduce signed 32-bit value into [-2295,2295].
+;
+;   R0 = low word
+;   R1 = high word
+;   R0 = reduced word
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FQ32F:
+        PUSH    <R2,R3>
+        MOV     R1,R2
+        MOV     R0,R3
+        DIV     #QVAL,R2
+        MOV     R3,R0
+        JSR     PC,FQADJ
+        POP     <R3,R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; FQMUL -- Multiply two F_q coefficients and reduce.
+;
+;   R0 = a
+;   R1 = b
+;   R0 = reduced product
+;----------------------------------------------------------------------
+        .ENABL  LSB
+FQMUL:
+        MUL     R1,R0
+        MOV     R0,-(SP)
+        MOV     R1,R0
+        MOV     (SP)+,R1
+        JSR     PC,FQ32F
+        RETURN
+
+;----------------------------------------------------------------------
+; A32ADD -- Add signed word to 32-bit accumulator.
+;
+;   R0 = signed word value
+;   R1 = accumulator address (low word, high word)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+A32ADD:
+        PUSH    <R2,R3>
+        MOV     R0,R2
+        TST     R2
+        BPL     10$
+        MOV     #-1.,R3
+        BR      20$
+10$:
+        CLR     R3
+20$:
+        ADD     R2,(R1)
+        ADC     2(R1)
+        ADD     R3,2(R1)
+        POP     <R3,R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; A32A2 -- Add one 32-bit accumulator into another.
+;
+;   R0 = source address (low word, high word)
+;   R2 = destination address (low word, high word)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+A32A2:
+        PUSH    <R1,R3>
+        MOV     (R0),R1
+        ADD     R1,(R2)
+        MOV     2(R0),R3
+        ADC     R3
+        ADD     R3,2(R2)
+        POP     <R3,R1>
+        RETURN
+
+;----------------------------------------------------------------------
+; R3SWP -- Swap F/G and V/R arrays for R_3 reciprocal.
+;
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+R3SWP:
+        PUSH    <R0,R1,R2,R3>
+        MOV     R5,R1
+        ADD     #FFOF,R1
+        MOV     R5,R2
+        ADD     #GGOF,R2
+        MOV     #762.,R3
+10$:
+        MOV     (R1),R0
+        MOV     (R2),(R1)+
+        MOV     R0,(R2)+
+        SOB     R3,10$
+        MOV     R5,R1
+        ADD     #VVOF,R1
+        MOV     R5,R2
+        ADD     #RROF,R2
+        MOV     #762.,R3
+20$:
+        MOV     (R1),R0
+        MOV     (R2),(R1)+
+        MOV     R0,(R2)+
+        SOB     R3,20$
+        POP     <R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; RQSWP -- Swap F/G and V/R arrays for R_q reciprocal.
+;
+;   R5 = context
+;----------------------------------------------------------------------
+        .ENABL  LSB
+RQSWP:
+        JSR     PC,R3SWP
+        RETURN
+
+        .END

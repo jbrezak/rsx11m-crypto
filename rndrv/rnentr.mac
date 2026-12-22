@@ -1,0 +1,65 @@
+;======================================================================
+; RNENTR.MAC - bounded system-state entropy-source harvester
+;
+; This module is deliberately CODE-only.  Its complete call graph is this
+; one routine: no directive, EMT/TRAP, .MSG, library, or data-psect access.
+;
+; Input:
+;   R5 = context mapped through kernel D APR5
+;   R4 = SAB address mapped through kernel D APR6, or zero
+;
+; Output:
+;   Context time/counter snapshot always refreshed when EHABTP is nonzero.
+;   Selected accounting doublewords copied only when F2.ACN, EHSABV, and R4
+;   all indicate an available mapping.  R4 and R5 preserved; R0-R3 clobbered.
+;======================================================================
+
+        .TITLE  RNENTR
+        .IDENT  /V01.00/
+        .ENABL  LC
+
+        .MCALL  ACNDF$,RETURN
+        ACNDF$
+
+        .INCLUDE /RNENT.INC/
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+ENTHAR::
+        CLR     EHSTAT(R5)
+        MOV     EHABTP(R5),R0
+        BEQ     30$
+10$:    MOV     -2(R0),R1              ; high word before low-word sample
+        MOV     (R0),R2                ; low word
+        CMP     R1,-2(R0)              ; retry across low-word rollover
+        BNE     10$
+        MOV     R2,EHTIME(R5)
+        MOV     R1,EHTIME+2(R5)
+        INC     EHCNTR(R5)
+        BNE     20$
+        INC     EHCNTR+2(R5)
+20$:    BIS     #ES.TIM,EHSTAT(R5)
+
+30$:    BIT     #EF.ACN,EHFEAT(R5)
+        BEQ     90$
+        TST     EHSABV(R5)
+        BEQ     90$
+        TST     R4
+        BEQ     90$
+
+        MOV     B.SHF(R4),EHSHF(R5)
+        MOV     B.SHF+2(R4),EHSHF+2(R5)
+        MOV     B.DIR(R4),EHDIR(R5)
+        MOV     B.DIR+2(R4),EHDIR+2(R5)
+        MOV     B.QIO(R4),EHQIO(R5)
+        MOV     B.QIO+2(R4),EHQIO+2(R5)
+        MOV     B.CPU(R4),EHCPU(R5)
+        MOV     B.CPU+2(R4),EHCPU+2(R5)
+        MOV     B.RND(R4),EHRND(R5)
+        MOV     B.RND+2(R4),EHRND+2(R5)
+        BIS     #ES.ACN,EHSTAT(R5)
+90$:    RETURN
+
+        .DSABL  LSB
+        .END

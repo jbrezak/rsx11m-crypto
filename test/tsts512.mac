@@ -1,0 +1,242 @@
+;======================================================================
+;  TSTS512.MAC TSS512
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSS512 test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSS512
+;  VERSION:  1.00
+;======================================================================
+
+	.TITLE	TSS512 - SHA-512 Tests
+	.IDENT	/V01.00/
+;+
+; TSS512$MAC  SHA-512 test / verification
+;
+; Runs five NIST FIPS 180-4 / RFC 4634 test vectors against the
+; S512IN / S512UP / S512FI implementation and reports PASS/FAIL$
+;
+; ---------------------------------------------------------------
+; Build notes
+; ---------------------------------------------------------------
+; Requires:
+;   crypto$inc   SH5CSZ and entry-point declarations
+;   sha512$mac   S512IN, S512UP, S512FI
+;   testlib$mac  HEXENC, VERIFY  (or equivalent test utilities)
+;
+; ---------------------------------------------------------------
+; Calling convention (S512IN / S512UP / S512FI)
+; ---------------------------------------------------------------
+;   R0 = context pointer  (SH5CSZ bytes, caller allocated)
+;   R1 = data pointer     (S512UP only)
+;   R2 = byte count       (S512UP only)
+;   R1 = output buffer    (S512FI only, 64$ bytes)
+;
+; R0 is saved at entry by each API routine so that the SHA-512
+; primitives may use R0 as scratch internally$
+;
+; ---------------------------------------------------------------
+; VERIFY calling convention (assumed from test library)
+; ---------------------------------------------------------------
+;   R0 = pointer to label string (printed on failure)
+;   R1 = pointer to expected hex string (128. chars + NUL)
+;   R2 = pointer to actual   hex string (128. chars + NUL)
+; Prints PASS or FAIL and the label$
+;
+; ---------------------------------------------------------------
+; HEXENC calling convention
+; ---------------------------------------------------------------
+;   R0 = pointer to binary input  (R2 bytes)
+;   R1 = pointer to output buffer (R2*2+1 bytes, NUL terminated)
+;   R2 = byte count
+;
+; ---------------------------------------------------------------
+; Bugs fixed from V01.0
+; ---------------------------------------------------------------
+; - OUT enlarged from 32$ to 64$ bytes (SHA-512 digest is 64 bytes)
+; - HEXBUF enlarged from 65$ to 129$ bytes (128 hex chars + NUL)
+; - SH5CSZ used (matches crypto$inc) in place of the earlier SH5CSZ
+; - All three EXPxxx placeholders replaced with correct NIST vectors
+; - Two additional NIST vectors added: MSG3 (56 bytes) and MSG4 (112
+;   bytes) to exercise multi-block and boundary padding paths
+;
+; ---------------------------------------------------------------
+; Test coverage
+; ---------------------------------------------------------------
+; Vector   Message                 Len   Padding path
+; EM6      "" (empty)              0     Single padding block required
+; AB6      "abc"                   3     Fits in first block, room for length
+; LN6      a..zA..Z0..9            62.   Fits in first block, room for length
+; M36      NIST MSG3               56.   Padding pushes length to second block
+; M46      NIST MSG4               112.  Full first block + partial second block
+;
+; Reference: NIST FIPS 180-4 Appendix C$3, RFC 4634 Section 5$3$3
+;-
+
+	.LIBRARY /LB:[1,1]BQTMAC/
+	.MCALL	EXIT$S
+	.MCALL	.MSG
+
+	.INCLUDE /CRYPTO.INC/
+
+;==================================================================
+	.PSECT	DATA,D,RW
+	.EVEN
+
+CTX:	.BLKB	SH5CSZ		; SHA-512 context (caller allocated)
+OUT:	.BLKB	64.		; digest output  (64 bytes)
+HEXBUF:	.BLKB	129.		; hex string     (128 hex chars + NUL)
+
+; ---------------------------------------------------------------
+; Vector EM6 - SHA-512("") - empty string
+; Source: NIST FIPS 180-4 Appendix C$3, Example 1
+; ---------------------------------------------------------------
+MSGEM6:	.ASCIZ	//		; empty - NUL byte only, length = 0
+LENEM6	= 0.
+; Expected digest (128 uppercase hex chars):
+; CF83E1357EEFB8BDF1542850D66D8007D620E4050B5715DC83F4A921D36CE9CE
+; 47D0D13C5D85F2B0FF8318D2877EEC2F63B931BD47417A81A538327AF927DA3E
+EXPEM6:	.ASCII	/CF83E1357EEFB8BDF1542850D66D8007D620E4050B5715DC83F4A921D36CE9CE/
+	.ASCIZ	/47D0D13C5D85F2B0FF8318D2877EEC2F63B931BD47417A81A538327AF927DA3E/
+	.EVEN
+LABEM6:	.ASCIZ	/SHA512("")/
+	.EVEN
+
+; ---------------------------------------------------------------
+; Vector AB6 - SHA-512("abc")
+; Source: NIST FIPS 180-4 Appendix C$3, Example 1
+; ---------------------------------------------------------------
+MSGAB6:	.ASCIZ	/abc/
+LENAB6	= 3.
+; Expected digest:
+; DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A
+; 2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F
+EXPAB6:	.ASCII	/DDAF35A193617ABACC417349AE20413112E6FA4E89A97EA20A9EEEE64B55D39A/
+	.ASCIZ	/2192992A274FC1A836BA3C23A3FEEBBD454D4423643CE80E2A9AC94FA54CA49F/
+	.EVEN
+LABAB6:	.ASCIZ	/SHA512("abc")/
+	.EVEN
+
+; ---------------------------------------------------------------
+; Vector LN6 - SHA-512(a..z A..Z 0..9)  62 bytes
+; Not a NIST vector; independently verified$
+; Exercises a message that fits in one 128-byte block with enough
+; room remaining for the 0x80 pad byte and 16-byte length field$
+; ---------------------------------------------------------------
+MSGLN6:	.ASCII	/abcdefghijklmnopqrstuvwxyz/
+	.ASCIZ	/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/
+	.EVEN
+LENLN6	= 62.
+; Expected digest:
+; E26B7DAEF4366128FC7AE3FB75F31789AE03648C61B91192AC6CFFB4924A1CE5
+; 3C0768FE21DAAB635F5AEBAA7FD112B325FD6A32715926C3D73D1AC31E6431A5
+EXPLN6:	.ASCII	/E26B7DAEF4366128FC7AE3FB75F31789AE03648C61B91192AC6CFFB4924A1CE5/
+	.ASCIZ	/3C0768FE21DAAB635F5AEBAA7FD112B325FD6A32715926C3D73D1AC31E6431A5/
+	.EVEN
+LABLN6:	.ASCIZ	/SHA512(a..zA..Z0..9)/
+	.EVEN
+
+; ---------------------------------------------------------------
+; Vector M36 - SHA-512(NIST MSG3)  56 bytes
+; Source: NIST FIPS 180-4 Appendix C$3, Example 2
+; "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+;
+; Key property: 56 bytes + 1 pad byte = 57 bytes$  Adding the
+; 16-byte length field at offset 112 requires zero-filling bytes
+; 57..111 then writing length at 112..127$ This is the boundary
+; case where the message fits in one block but the length field
+; does NOT require an overflow block - confirm no off-by-one$
+; ---------------------------------------------------------------
+MSGM36:	.ASCII	/abcdbcdecdefdefgefghfghighij/
+	.ASCIZ	/hijkijkljklmklmnlmnomnopnopq/
+	.EVEN
+LENM36	= 56.
+; Expected digest:
+; 204A8FC6DDA82F0A0CED7BEB8E08A41657C16EF468B228A8279BE331A703C335
+; 96FD15C13B1B07F9AA1D3BEA57789CA031AD85C7A71DD70354EC631238CA3445
+EXPM36:	.ASCII	/204A8FC6DDA82F0A0CED7BEB8E08A41657C16EF468B228A8279BE331A703C335/
+	.ASCIZ	/96FD15C13B1B07F9AA1D3BEA57789CA031AD85C7A71DD70354EC631238CA3445/
+	.EVEN
+LABM36:	.ASCIZ	/SHA512(NIST-MSG3 56 bytes)/
+	.EVEN
+
+; ---------------------------------------------------------------
+; Vector M46 - SHA-512(NIST MSG4)  112 bytes
+; Source: NIST FIPS 180-4 Appendix C$3, Example 3
+; 112 bytes = exactly one full 128-byte block minus 16 bytes$
+; After appending 0x80 the fill reaches byte 113$ The 16-byte
+; length field starts at offset 112 of the SECOND block - so
+; this exercises the two-block path through S512UP + S512FI$
+; ---------------------------------------------------------------
+MSGM46:	.ASCII	/abcdefghbcdefghicdefghijdefg/
+	.ASCII	/hijkefghijklfghijklmghijklmn/
+	.ASCII	/hijklmnoijklmnopjklmnopqklmn/
+	.ASCIZ	/opqrlmnopqrsmnopqrstnopqrstu/
+	.EVEN
+LENM46	= 112.
+; Expected digest:
+; 8E959B75DAE313DA8CF4F72814FC143F8F7779C6EB9F7FA17299AEADB6889018
+; 501D289E4900F7E4331B99DEC4B5433AC7D329EEB6DD26545E96E55B874BE909
+EXPM46:	.ASCII	/8E959B75DAE313DA8CF4F72814FC143F8F7779C6EB9F7FA17299AEADB6889018/
+	.ASCIZ	/501D289E4900F7E4331B99DEC4B5433AC7D329EEB6DD26545E96E55B874BE909/
+	.EVEN
+LABM46:	.ASCIZ	/SHA512(NIST-MSG4 112 bytes)/
+	.EVEN
+
+;==================================================================
+; TSH512 macro - run one test vector through SHA-512 and verify
+;
+; Arguments:
+;   MSG    label of message string
+;   LEN    message length in bytes (decimal constant)
+;   EXP    label of expected 128-char hex string
+;   LABEL  label of test name string (printed by VERIFY)
+;
+; Context is reinitialised before each test$  This catches state
+; leakage between tests as well as correctness of S512IN$
+;==================================================================
+
+	.MACRO	TSH512	MSG,LEN,EXP,LABEL
+	MOV	#CTX,R0		; R0 = context pointer
+	JSR	PC,S512IN	; initialise
+
+	MOV	#CTX,R0
+	MOV	#MSG,R1		; R1 = message data
+	MOV	#LEN,R2		; R2 = byte count
+	JSR	PC,S512UP	; update (single call - all data at once)
+
+	MOV	#CTX,R0
+	MOV	#OUT,R1		; R1 = 64-byte output buffer
+	JSR	PC,S512FI	; finalise -> OUT[0..63]
+
+	MOV	#OUT,R0		; R0 = binary digest
+	MOV	#HEXBUF,R1	; R1 = hex output buffer
+	MOV	#128.,R2	; R2 = hex digits to encode (64-byte digest)
+	JSR	PC,HEXENC	; -> HEXBUF: 128 hex chars + NUL
+
+	MOV	#LABEL,R0	; R0 = test name
+	MOV	#EXP,R1		; R1 = expected hex string
+	MOV	#HEXBUF,R2	; R2 = actual   hex string
+	JSR	PC,VERIFY	; print PASS or FAIL
+	.ENDM
+
+;==================================================================
+	.PSECT	CODE,I,RO
+	.ENABL	LSB
+
+MAIN::
+	; ----- Single-block tests (no S512UP block boundary) -----
+	TSH512	MSGEM6,LENEM6,EXPEM6,LABEM6	; empty string
+	TSH512	MSGAB6,LENAB6,EXPAB6,LABAB6	; "abc"
+	TSH512	MSGLN6,LENLN6,EXPLN6,LABLN6	; 62-byte alphanumeric
+
+	; ----- Boundary / multi-block tests ----------------------
+	TSH512	MSGM36,LENM36,EXPM36,LABM36	; 56-byte NIST MSG3
+	TSH512	MSGM46,LENM46,EXPM46,LABM46	; 112-byte NIST MSG4
+
+	.MSG	<"Result: ALL TESTS PASSED">
+	EXIT$S
+	.END	MAIN

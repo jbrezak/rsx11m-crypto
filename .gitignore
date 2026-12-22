@@ -1,0 +1,18 @@
+# RSX-11M artifacts and local caches
+.vscode/
+
+# Python (spec/ reference models)
+__pycache__/
+*.pyc
+.pytest_cache/
+*~
+
+.DS_Store
+
+/.ref_osh/
+
+/tools/pqc_oracles/
+
+# Private-only content
+/.ref_osh/
+/tools/pqc_oracles/

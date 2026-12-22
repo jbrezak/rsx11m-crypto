@@ -1,0 +1,886 @@
+;======================================================================
+;  P256FLD.MAC P256FLD
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  P-256 field arithmetic modulo
+;  p = FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF.
+;
+;  All constants are equates and are copied into caller-owned or stack
+;  storage with MOV instructions.  No data psect or tables are used.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   P256FLD
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  P256FLD - P-256 field arithmetic
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+P2P00 = 177777
+P2P01 = 177777
+P2P02 = 177777
+P2P03 = 177777
+P2P04 = 177777
+P2P05 = 177777
+P2P06 = 000000
+P2P07 = 000000
+P2P08 = 000000
+P2P09 = 000000
+P2P10 = 000000
+P2P11 = 000000
+P2P12 = 000001
+P2P13 = 000000
+P2P14 = 177777
+P2P15 = 177777
+
+P2PRO   = 0.                    ; 34-word product buffer
+P2PRS   = 34.
+P2HI    = 66.                   ; signed high word after product use
+P2ACC   = 68.                   ; 16-word reduction accumulator
+P2TMP   = 100.                  ; 16-word temporary summand
+P2END   = 132.
+
+;----------------------------------------------------------------------
+; P2LDP -- load P-256 prime into 32-byte destination
+;
+; Input:
+;   R0 = destination
+;----------------------------------------------------------------------
+P2LDP::
+        .ENABL  LSB
+        MOV     #P2P00,(R0)
+        MOV     #P2P01,2.(R0)
+        MOV     #P2P02,4.(R0)
+        MOV     #P2P03,6.(R0)
+        MOV     #P2P04,8.(R0)
+        MOV     #P2P05,10.(R0)
+        MOV     #P2P06,12.(R0)
+        MOV     #P2P07,14.(R0)
+        MOV     #P2P08,16.(R0)
+        MOV     #P2P09,18.(R0)
+        MOV     #P2P10,20.(R0)
+        MOV     #P2P11,22.(R0)
+        MOV     #P2P12,24.(R0)
+        MOV     #P2P13,26.(R0)
+        MOV     #P2P14,28.(R0)
+        MOV     #P2P15,30.(R0)
+        RETURN
+
+;----------------------------------------------------------------------
+; P256ADD -- field addition modulo p
+;
+; Inputs:
+;   R1 = a, R2 = b, R3 = dst
+;----------------------------------------------------------------------
+P256ADD::
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #64.,SP
+        MOV     SP,R0
+        JSR     PC,P2LDP
+        MOV     68.(SP),R3
+        JSR     PC,MPADD
+        MOV     #0,R4
+        ADC     R4
+        MOV     68.(SP),R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #32.,R3
+        JSR     PC,MPSUB
+        MOV     #0,R0
+        ADC     R0
+        MOV     #1.,R5
+        XOR     R0,R5
+        BIS     R4,R5
+        MOV     68.(SP),R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        MOV     R5,R3
+        JSR     PC,CSWAP
+        ADD     #64.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        ADD     #2.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; P256SUB -- field subtraction modulo p
+;
+; Inputs:
+;   R1 = a, R2 = b, R3 = dst
+;----------------------------------------------------------------------
+P256SUB::
+        .ENABL  LSB
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        SUB     #64.,SP
+        MOV     SP,R0
+        JSR     PC,P2LDP
+        JSR     PC,MPSUB
+        MOV     #0,R4
+        ADC     R4
+        MOV     66.(SP),R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #32.,R3
+        JSR     PC,MPADD
+        MOV     66.(SP),R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        JSR     PC,CSWAP
+        ADD     #64.,SP
+        MOV     (SP)+,R4
+        ADD     #2.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; P2ADDT / P2SUBT -- acc +=/-= tmp, with signed high word at (R5)
+;
+; Inputs:
+;   R4 = workspace base, R5 = pointer to signed high word
+;----------------------------------------------------------------------
+P2ADDT:
+        .ENABL  LSB
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     R4,R2
+        ADD     #P2TMP,R2
+        MOV     R4,R3
+        ADD     #P2ACC,R3
+        JSR     PC,MPADD
+        MOV     #0,R0
+        ADC     R0
+        ADD     R0,(R5)
+        RETURN
+
+P2SUBT:
+        .ENABL  LSB
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     R4,R2
+        ADD     #P2TMP,R2
+        MOV     R4,R3
+        ADD     #P2ACC,R3
+        JSR     PC,MPSUB
+        MOV     #0,R0
+        ADC     R0
+        SUB     R0,(R5)
+        RETURN
+
+;----------------------------------------------------------------------
+; P2NORM -- normalise signed accumulator modulo p
+;
+; O6: pass counts tightened from the original fixed 12+4 to a proven
+; 5+1, per the P-256 performance optimization plan's O6 section.
+; Derivation (verified in Python: exhaustive corner-case search over
+; every 0/all-ones combination of the reduction's c8-c15 input chunks,
+; plus 300k+ random/adversarial trials of the full 9-summand P256RED
+; accumulation, zero mismatches against independent bigint arithmetic):
+;
+;   Loop 1 (this loop): each of P256RED's 9 summands folds at most one
+;   carry/borrow bit into the signed high word (R5) per MPADD/MPSUB
+;   call -- 6 add-contributing calls (s2 x2, s3 x2, s4, s5) and 4
+;   sub-contributing calls (s6-s9) -- so |hi| is bounded, but the two
+;   directions are not independent (summands share overlapping product
+;   chunks c8-c15): the proven/observed range is hi in [-4, +4], never
+;   wider. Each iteration of this loop changes the represented value by
+;   exactly +-p; since p = 2^256 - delta with delta ~= 2^224 (far
+;   smaller than p), at most one "no borrow/carry" iteration can ever
+;   occur before the next iteration is forced to borrow/carry (a skip
+;   leaves acc < delta, which is always < p), so from a start of |hi|=H
+;   at most H+1 iterations are needed. With max |hi|=4, 5 iterations
+;   always suffice -- proven for the standalone recurrence and never
+;   exceeded across the accumulation-phase search above, but 5 (not
+;   the empirically-observed max of 4) is used as the fixed count to
+;   keep the proof, not just the sample, the basis for correctness.
+;
+;   Loop 2 (canonicalization): acc is a 256-bit register, so acc <
+;   2^256 always; since 2^256 < 2*p (p is just under 2^256, so 2*p is
+;   just under 2^257), at most one "subtract p if acc >= p" pass is
+;   ever needed to bring any 256-bit acc into [0, p) -- this is exact,
+;   not a sample-based bound.
+;
+; Gated during O6 development by test/tstnrm1.mac against the frozen
+; pre-O6 P2NRMO (test/oracle/p256fldo.mac) over every reachable hi in
+; [-4, 4] crossed with acc extremes, plus pseudorandom (hi, acc) pairs.
+; That differential-test infrastructure was removed 2026-09-15 once O6
+; shipped verified; recoverable from git history if needed again.
+;
+; Inputs:
+;   R4 = workspace base, R5 = pointer to signed high word
+;----------------------------------------------------------------------
+P2NORM::
+        .ENABL  LSB
+        SUB     #104.,SP
+        MOV     SP,R0
+        JSR     PC,P2LDP
+
+        MOV     #5.,R0
+10$:    MOV     (R5),R3                ; neg flag = hi < 0
+        ASL     R3
+        MOV     #0,R3
+        ADC     R3
+        MOV     R3,96.(SP)
+
+        MOV     (R5),R3                ; nonzero flag via x | -x
+        MOV     R3,R2
+        NEG     R2
+        BIS     R2,R3
+        ASL     R3
+        MOV     #0,R3
+        ADC     R3
+        MOV     96.(SP),R2
+        XOR     R2,R3                  ; pos flag = nonzero XOR neg
+        MOV     R3,98.(SP)
+
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #32.,R3
+        JSR     PC,MPADD
+        MOV     #0,R2
+        ADC     R2
+        MOV     R2,100.(SP)
+
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #64.,R3
+        JSR     PC,MPSUB
+        MOV     #0,R2
+        ADC     R2
+        MOV     R2,102.(SP)
+
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        MOV     96.(SP),R3
+        JSR     PC,CSWAP
+
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        ADD     #64.,R2
+        MOV     98.(SP),R3
+        JSR     PC,CSWAP
+
+        MOV     96.(SP),R2             ; if neg and add carried, hi++
+        NEG     R2
+        COM     R2
+        MOV     100.(SP),R3
+        BIC     R2,R3
+        ADD     R3,(R5)
+
+        MOV     98.(SP),R2             ; if pos and sub borrowed, hi--
+        NEG     R2
+        COM     R2
+        MOV     102.(SP),R3
+        BIC     R2,R3
+        SUB     R3,(R5)
+
+        DEC     R0
+        BEQ     20$
+        JMP     10$
+
+20$:
+        MOV     #1.,R0
+30$:    MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        MOV     SP,R3
+        ADD     #32.,R3
+        JSR     PC,MPSUB
+        MOV     #0,R3
+        ADC     R3                     ; borrow: 1 means keep original
+        MOV     #1.,R2
+        XOR     R2,R3
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     SP,R2
+        ADD     #32.,R2
+        JSR     PC,CSWAP
+        SOB     R0,30$
+
+        ADD     #104.,SP
+        RETURN
+
+;----------------------------------------------------------------------
+; P256RED -- reduce 512-bit product in workspace modulo p
+;
+; Inputs:
+;   R0 = workspace base; product at P2PRO
+;   R3 = destination
+;----------------------------------------------------------------------
+P256RED::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     6.(SP),R4              ; workspace base
+        CLR     P2HI(R4)               ; signed high word
+        MOV     R4,R5
+        ADD     #P2HI,R5
+
+        MOV     R4,R1
+        ADD     #P2PRO,R1
+        MOV     R4,R2
+        ADD     #P2ACC,R2
+        JSR     PC,MPCPY               ; acc = s1 = low 256 bits
+
+        ; Build each reduction term with fixed-offset MOV/CLR pairs.
+
+        ; s2: 0,0,0,c11,c12,c13,c14,c15
+        CLR     P2TMP(R4)
+        CLR     P2TMP+2.(R4)
+        CLR     P2TMP+4.(R4)
+        CLR     P2TMP+6.(R4)
+        CLR     P2TMP+8.(R4)
+        CLR     P2TMP+10.(R4)
+        MOV     P2PRO+44.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+46.(R4),P2TMP+14.(R4)
+        MOV     P2PRO+48.(R4),P2TMP+16.(R4)
+        MOV     P2PRO+50.(R4),P2TMP+18.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+20.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+22.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+26.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+30.(R4)
+        JSR     PC,P2ADDT
+        JSR     PC,P2ADDT
+
+        ; s3: 0,0,0,c12,c13,c14,c15,0
+        CLR     P2TMP(R4)
+        CLR     P2TMP+2.(R4)
+        CLR     P2TMP+4.(R4)
+        CLR     P2TMP+6.(R4)
+        CLR     P2TMP+8.(R4)
+        CLR     P2TMP+10.(R4)
+        MOV     P2PRO+48.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+50.(R4),P2TMP+14.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+16.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+18.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+20.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+22.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+26.(R4)
+        CLR     P2TMP+28.(R4)
+        CLR     P2TMP+30.(R4)
+        JSR     PC,P2ADDT
+        JSR     PC,P2ADDT
+
+        ; s4: c8,c9,c10,0,0,0,c14,c15
+        MOV     P2PRO+32.(R4),P2TMP(R4)
+        MOV     P2PRO+34.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+36.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+38.(R4),P2TMP+6.(R4)
+        MOV     P2PRO+40.(R4),P2TMP+8.(R4)
+        MOV     P2PRO+42.(R4),P2TMP+10.(R4)
+        CLR     P2TMP+12.(R4)
+        CLR     P2TMP+14.(R4)
+        CLR     P2TMP+16.(R4)
+        CLR     P2TMP+18.(R4)
+        CLR     P2TMP+20.(R4)
+        CLR     P2TMP+22.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+26.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+30.(R4)
+        JSR     PC,P2ADDT
+
+        ; s5: c9,c10,c11,c13,c14,c15,c13,c8
+        MOV     P2PRO+36.(R4),P2TMP(R4)
+        MOV     P2PRO+38.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+40.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+42.(R4),P2TMP+6.(R4)
+        MOV     P2PRO+44.(R4),P2TMP+8.(R4)
+        MOV     P2PRO+46.(R4),P2TMP+10.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+14.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+16.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+18.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+20.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+22.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+26.(R4)
+        MOV     P2PRO+32.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+34.(R4),P2TMP+30.(R4)
+        JSR     PC,P2ADDT
+
+        ; s6: c11,c12,c13,0,0,0,c8,c10
+        MOV     P2PRO+44.(R4),P2TMP(R4)
+        MOV     P2PRO+46.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+48.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+50.(R4),P2TMP+6.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+8.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+10.(R4)
+        CLR     P2TMP+12.(R4)
+        CLR     P2TMP+14.(R4)
+        CLR     P2TMP+16.(R4)
+        CLR     P2TMP+18.(R4)
+        CLR     P2TMP+20.(R4)
+        CLR     P2TMP+22.(R4)
+        MOV     P2PRO+32.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+34.(R4),P2TMP+26.(R4)
+        MOV     P2PRO+40.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+42.(R4),P2TMP+30.(R4)
+        JSR     PC,P2SUBT
+
+        ; s7: c12,c13,c14,c15,0,0,c9,c11
+        MOV     P2PRO+48.(R4),P2TMP(R4)
+        MOV     P2PRO+50.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+6.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+8.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+10.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+14.(R4)
+        CLR     P2TMP+16.(R4)
+        CLR     P2TMP+18.(R4)
+        CLR     P2TMP+20.(R4)
+        CLR     P2TMP+22.(R4)
+        MOV     P2PRO+36.(R4),P2TMP+24.(R4)
+        MOV     P2PRO+38.(R4),P2TMP+26.(R4)
+        MOV     P2PRO+44.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+46.(R4),P2TMP+30.(R4)
+        JSR     PC,P2SUBT
+
+        ; s8: c13,c14,c15,c8,c9,c10,0,c12
+        MOV     P2PRO+52.(R4),P2TMP(R4)
+        MOV     P2PRO+54.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+56.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+58.(R4),P2TMP+6.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+8.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+10.(R4)
+        MOV     P2PRO+32.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+34.(R4),P2TMP+14.(R4)
+        MOV     P2PRO+36.(R4),P2TMP+16.(R4)
+        MOV     P2PRO+38.(R4),P2TMP+18.(R4)
+        MOV     P2PRO+40.(R4),P2TMP+20.(R4)
+        MOV     P2PRO+42.(R4),P2TMP+22.(R4)
+        CLR     P2TMP+24.(R4)
+        CLR     P2TMP+26.(R4)
+        MOV     P2PRO+48.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+50.(R4),P2TMP+30.(R4)
+        JSR     PC,P2SUBT
+
+        ; s9: c14,c15,0,c9,c10,c11,0,c13
+        MOV     P2PRO+56.(R4),P2TMP(R4)
+        MOV     P2PRO+58.(R4),P2TMP+2.(R4)
+        MOV     P2PRO+60.(R4),P2TMP+4.(R4)
+        MOV     P2PRO+62.(R4),P2TMP+6.(R4)
+        CLR     P2TMP+8.(R4)
+        CLR     P2TMP+10.(R4)
+        MOV     P2PRO+36.(R4),P2TMP+12.(R4)
+        MOV     P2PRO+38.(R4),P2TMP+14.(R4)
+        MOV     P2PRO+40.(R4),P2TMP+16.(R4)
+        MOV     P2PRO+42.(R4),P2TMP+18.(R4)
+        MOV     P2PRO+44.(R4),P2TMP+20.(R4)
+        MOV     P2PRO+46.(R4),P2TMP+22.(R4)
+        CLR     P2TMP+24.(R4)
+        CLR     P2TMP+26.(R4)
+        MOV     P2PRO+52.(R4),P2TMP+28.(R4)
+        MOV     P2PRO+54.(R4),P2TMP+30.(R4)
+        JSR     PC,P2SUBT
+
+        JSR     PC,P2NORM
+        MOV     R4,R1
+        ADD     #P2ACC,R1
+        MOV     4.(SP),R2
+        JSR     PC,MPCPY
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P256MUL -- field multiplication modulo p
+;
+; Inputs:
+;   R0 = caller workspace (FLDWSZ bytes)
+;   R1 = a, R2 = b, R3 = dst
+;----------------------------------------------------------------------
+P256MUL::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4
+        MOV     R4,R5
+        ADD     #P2ACC,R5              ; end of product/headroom area
+
+        MOV     R4,R0
+        MOV     #P2PRS,R2
+10$:    CLR     (R0)+
+        SOB     R2,10$
+
+        MOV     8.(SP),R1
+        MOV     #16.,R2
+20$:    MOV     (R1)+,R0
+        MOV     R2,-(SP)
+        MOV     R1,-(SP)
+        MOV     10.(SP),R2
+        MOV     #16.,R3
+30$:    MOV     R0,-(SP)
+        MOV     (R2)+,R1
+        JSR     PC,UMUL
+        MOV     R1,-(SP)               ; save low product word
+        MOV     R2,-(SP)
+        MOV     R4,R1
+        ADD     #4.,R1
+        MOV     R5,R2
+        SUB     R1,R2
+        ASR     R2
+        ADD     2.(SP),(R4)
+        ADC     R0
+40$:    ADC     (R1)+
+        SOB     R2,40$
+        MOV     R4,R1
+        ADD     #4.,R1
+        MOV     R5,R2
+        SUB     R1,R2
+        ASR     R2
+        ADD     R0,2.(R4)
+50$:    ADC     (R1)+
+        SOB     R2,50$
+        MOV     (SP)+,R2
+        ADD     #2.,SP
+60$:    MOV     (SP)+,R0
+        ADD     #2.,R4
+        DEC     R3
+        BEQ     70$
+        JMP     30$
+70$:
+        MOV     (SP)+,R1
+        MOV     (SP)+,R2
+        SUB     #30.,R4
+        DEC     R2
+        BEQ     80$
+        JMP     20$
+80$:
+        SUB     #32.,R4
+
+        MOV     10.(SP),R0
+        MOV     4.(SP),R3
+        JSR     PC,P256RED
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+;----------------------------------------------------------------------
+; P2ACM -- accumulate one UMUL(hi,lo) result into the product buffer,
+; via the same carry-propagation-into-headroom idiom P256MUL's own
+; inline accumulation already uses (factored out here so P256SQR can
+; call it once per diagonal term and twice per off-diagonal term,
+; instead of duplicating the block inline).
+;
+; Inputs:
+;   R4 = product word pointer (word position i+j within P2PRO; not
+;        advanced by this routine)
+;   R5 = headroom-end pointer (workspace base + P2ACC)
+;   R0 = hi, R1 = lo
+;
+; Output:
+;   Product buffer updated in place.
+;   R0, R1, R2 clobbered; R3, R4, R5 preserved.
+;----------------------------------------------------------------------
+P2ACM:
+        .ENABL  LSB
+        MOV     R1,-(SP)
+        MOV     R4,R1
+        ADD     #4.,R1
+        MOV     R5,R2
+        SUB     R1,R2
+        ASR     R2
+        ADD     (SP)+,(R4)
+        ADC     R0
+10$:    ADC     (R1)+
+        SOB     R2,10$
+        MOV     R4,R1
+        ADD     #4.,R1
+        MOV     R5,R2
+        SUB     R1,R2
+        ASR     R2
+        ADD     R0,2.(R4)
+20$:    ADC     (R1)+
+        SOB     R2,20$
+        RETURN
+
+;----------------------------------------------------------------------
+; P256SQR -- field square modulo p (Optimization Phase O4)
+;
+; Math:
+;   dst = a^2 mod p, via a dedicated 136-unique-product schedule (16
+;   diagonal a[i]^2 terms added once, 120 off-diagonal a[i]*a[j] terms
+;   (i<j) computed once and added twice at word position i+j) instead
+;   of the generic 256-product schoolbook multiply P256MUL uses for
+;   a*b. The resulting full-width product is passed to P256RED.
+;
+; Inputs:
+;   R0 = caller workspace (FLDWSZ bytes, same as P256MUL)
+;   R1 = a, R3 = dst
+;----------------------------------------------------------------------
+P256SQR::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #8.,SP                  ; OUTOFF, ROWOFF, ROWLEN, INNERTMP
+
+        MOV     18.(SP),R4              ; ws
+        MOV     R4,R0
+        MOV     #P2PRS,R2
+10$:    CLR     (R0)+
+        SOB     R2,10$
+
+        MOV     R4,R5
+        ADD     #P2ACC,R5               ; R5 = headroom-end (fixed all routine)
+
+        CLR     (SP)                    ; OUTOFF = 0
+        CLR     2.(SP)                  ; ROWOFF = 0
+        MOV     #16.,4.(SP)             ; ROWLEN = 16
+
+20$:    ; ---- R4 = product pointer for this row's diagonal ------------
+        MOV     18.(SP),R4
+        ADD     2.(SP),R4
+
+        ; ---- diagonal: a[i]^2, added once ------------------------------
+        MOV     16.(SP),R0              ; a
+        ADD     (SP),R0
+        MOV     (R0),R0                 ; a[i]
+        MOV     R0,R1
+        JSR     PC,UMUL                 ; R0=hi, R1=lo
+        JSR     PC,P2ACM
+
+        ; ---- off-diagonal: a[i]*a[j], j=i+1..15, added twice each ------
+        MOV     16.(SP),R3
+        ADD     (SP),R3
+        ADD     #2.,R3                  ; &a[i+1]
+        ADD     #2.,R4                  ; product word (i)+(i+1)
+
+        MOV     4.(SP),R0
+        DEC     R0
+        MOV     R0,6.(SP)               ; INNERTMP = ROWLEN-1
+        TST     6.(SP)
+        BEQ     40$
+
+30$:    MOV     16.(SP),R0
+        ADD     (SP),R0
+        MOV     (R0),R0                 ; a[i] (reloaded each iteration)
+        MOV     (R3)+,R1                ; a[j], advance
+        JSR     PC,UMUL                 ; R0=hi, R1=lo
+
+        MOV     R1,-(SP)
+        MOV     R0,-(SP)                ; stack: 0=hi, 2=lo
+        MOV     (SP),R0
+        MOV     2.(SP),R1
+        JSR     PC,P2ACM                ; first add
+        MOV     (SP),R0
+        MOV     2.(SP),R1
+        JSR     PC,P2ACM                ; second add
+        ADD     #4.,SP
+
+        ADD     #2.,R4
+        DEC     6.(SP)
+        BNE     30$
+40$:
+
+        ADD     #2.,(SP)                ; OUTOFF += 2
+        ADD     #4.,2.(SP)              ; ROWOFF += 4
+        DEC     4.(SP)                  ; ROWLEN -= 1
+        BNE     20$
+
+        MOV     18.(SP),R0
+        MOV     12.(SP),R3              ; dst
+        JSR     PC,P256RED
+
+        ADD     #8.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+P6RES   = 0.                    ; running result, 32 bytes
+P6EXP   = 32.                   ; p-2, materialized once, 32 bytes
+P6A2    = 64.                   ; a^2, precomputed, held for whole loop
+P6A3    = 96.                   ; a^3, precomputed, held for whole loop
+P6HIB   = 128.                  ; descending high-bit-of-window index
+P6END   = 130.                  ; workspace bytes required by P256INV
+
+;----------------------------------------------------------------------
+; P256INV -- Fermat inverse a^(p-2) modulo p
+;
+; 5b: replaced the original per-bit binary (LSB-first) schedule with a
+; Uses a fixed 2-bit sliding window over the public constant p-2.
+;
+; Verified in Python before this was written (an independent schedule
+; model, formerly spec/p256.py -- removed 2026-09-15 along with the
+; differential-test infrastructure it fed, recoverable from git history
+; -- cross-checked against O2b's exact shipped call count for n-2 before
+; being applied to p-2): popcount(p-2)=128, so the original
+; per-bit schedule costs a fixed 384 P256MUL/P256SQR-equivalent calls
+; (256 squarings + 128 multiplies); the 2-bit window reduces this to a
+; fixed 323 calls (256 squarings -- now via the dedicated P256SQR,
+; itself O4-optimized, in place of SCALINV-style self-multiply -- plus
+; 65 window multiplies plus 2 precomputes for a^2/a^3).
+;----------------------------------------------------------------------
+P256INV::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        SUB     #P6END,SP
+
+        ; result = 1
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        JSR     PC,MPZER
+        MOV     #1.,P6RES(SP)
+
+        ; a2 = a * a
+        MOV     P6END+10.(SP),R0        ; ws
+        MOV     P6END+8.(SP),R1         ; a
+        MOV     SP,R3
+        ADD     #P6A2,R3
+        JSR     PC,P256SQR
+
+        ; a3 = a2 * a
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6A2,R1
+        MOV     P6END+8.(SP),R2         ; a
+        MOV     SP,R3
+        ADD     #P6A3,R3
+        JSR     PC,P256MUL
+
+        ; expo = p - 2
+        MOV     SP,R0
+        ADD     #P6EXP,R0
+        JSR     PC,P2LDP
+        SUB     #2.,P6EXP(SP)
+
+        MOV     #255.,P6HIB(SP)
+
+10$:    ; ---- square result twice (dedicated P256SQR, not self-multiply) --
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     R1,R3
+        JSR     PC,P256SQR
+
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     R1,R3
+        JSR     PC,P256SQR
+
+        ; ---- w = 2*bit(hibit) + bit(hibit-1) -- both bits of the ------
+        ; ---- public constant p-2, so branching on w is public-data- ---
+        ; ---- only, same as the original per-bit branch. ---------------
+        MOV     SP,R1
+        ADD     #P6EXP,R1
+        MOV     P6HIB(SP),R2
+        JSR     PC,EXTRBT               ; R0 = high bit of the window
+        MOV     R0,R4
+
+        MOV     SP,R1
+        ADD     #P6EXP,R1
+        MOV     P6HIB(SP),R2
+        DEC     R2
+        JSR     PC,EXTRBT               ; R0 = low bit of the window
+
+        ASL     R4                      ; R4 = hi*2
+        ADD     R0,R4                   ; R4 = w (0..3)
+
+        CMP     R4,#0
+        BEQ     90$
+        CMP     R4,#1
+        BEQ     50$
+        CMP     R4,#2
+        BEQ     60$
+
+        ; w == 3: result *= a3
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     SP,R2
+        ADD     #P6A3,R2
+        MOV     SP,R3
+        ADD     #P6RES,R3
+        JSR     PC,P256MUL
+        BR      90$
+
+50$:    ; w == 1: result *= a
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     P6END+8.(SP),R2         ; a
+        MOV     SP,R3
+        ADD     #P6RES,R3
+        JSR     PC,P256MUL
+        BR      90$
+
+60$:    ; w == 2: result *= a2
+        MOV     P6END+10.(SP),R0
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     SP,R2
+        ADD     #P6A2,R2
+        MOV     SP,R3
+        ADD     #P6RES,R3
+        JSR     PC,P256MUL
+
+90$:    SUB     #2.,P6HIB(SP)
+        CMP     P6HIB(SP),#0
+        BGT     10$
+
+        MOV     SP,R1
+        ADD     #P6RES,R1
+        MOV     P6END+4.(SP),R2         ; dst
+        JSR     PC,MPCPY
+
+        ADD     #P6END,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+
+        .END

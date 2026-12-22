@@ -1,0 +1,258 @@
+;======================================================================
+;  M32OPS.MAC M32OPS
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements M32OPS cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   M32OPS
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  M32OPS - 32-bit Arithmetic Operations
+	.IDENT	/V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  PUSH, POP
+
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+R32PRC::
+        TST     R2
+        BEQ     90$
+10$:    CLC
+        ROR     R1
+        ROR     R0
+        BCC     20$
+        BIS     #100000, R1
+20$:    SOB     R2, 10$
+90$:    RETURN
+
+        .ENABL  LSB
+L32PRC::
+        TST     R2
+        BEQ     90$
+10$:    ASL     R0
+        ROL     R1
+        ADC     R0
+        SOB     R2, 10$
+90$:    RETURN
+
+; MD4/MD5 flavor: R4:R5 state, R3 count
+        .ENABL  LSB
+L32PRT::
+        TST     R3
+        BEQ     90$
+10$:    ASL     R5
+        ROL     R4
+        ADC     R5
+        SOB     R3, 10$
+90$:    RTS     PC
+
+        .ENABL  LSB
+S32PRC::
+        TST     R2
+        BEQ     90$
+10$:    CLC
+        ROR     R1
+        ROR     R0
+        SOB     R2, 10$
+90$:    RETURN
+
+        .ENABL  LSB
+CHPRC::
+        ; Input: R1:R0=X, R3:R2=Y, R5:R4=Z
+        ; Formula: R = Z ^ (X & (Y ^ Z))
+        PUSH    <R2, R3>
+        XOR     R5, R3          ; R3 = Y_high ^ Z_high
+        XOR     R4, R2          ; R2 = Y_low ^ Z_low
+        COM     R3
+        BIC     R3, R1          ; R1 = X_high & (Y^Z)_high
+        COM     R2
+        BIC     R2, R0          ; R0 = X_low & (Y^Z)_low
+        XOR     R5, R1
+        XOR     R4, R0
+        POP     <R3, R2>
+        RETURN
+
+        .ENABL  LSB
+MAJPRC::
+        ; Input: R1:R0=X, R3:R2=Y, R5:R4=Z
+        ; Formula: R = (X & Y) ^ (Z & (X ^ Y))
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        XOR     R3, R1
+        XOR     R2, R0          ; R1:R0 = X ^ Y
+        COM     R1
+        BIC     R1, R5
+        COM     R0
+        BIC     R0, R4          ; R5:R4 = Z & (X ^ Y)
+        MOV     8.(SP), R1
+        MOV     10.(SP), R0      ; Restore X
+        MOV     4.(SP), R3
+        MOV     6.(SP), R2       ; Restore Y
+        COM     R3
+        BIC     R3, R1
+        COM     R2
+        BIC     R2, R0          ; R1:R0 = X & Y
+        XOR     R5, R1
+        XOR     R4, R0
+        ADD     #12., SP
+        RETURN
+
+        .ENABL  LSB
+SG0PRC::
+        ; ROTR(x, 2) ^ ROTR(x, 13) ^ ROTR(x, 22)
+        PUSH    <R2, R3, R4, R5>
+        MOV     R1, R5
+        MOV     R0, R4          ; R5:R4 = X
+        MOV     #2., R2
+        JSR     PC, R32PRC
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #13., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #22., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        POP     <R5, R4, R3, R2>
+        RETURN
+
+        .ENABL  LSB
+SG1PRC::
+        ; ROTR(x, 6) ^ ROTR(x, 11) ^ ROTR(x, 25)
+        PUSH    <R2, R3, R4, R5>
+        MOV     R1, R5
+        MOV     R0, R4          ; R5:R4 = X
+        MOV     #6., R2
+        JSR     PC, R32PRC
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #11., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #25., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        POP     <R5, R4, R3, R2>
+        RETURN
+
+        .ENABL  LSB
+S0PRC::
+        ; ROTR(x, 7) ^ ROTR(x, 18) ^ SHR(x, 3)
+        PUSH    <R2, R3, R4, R5>
+        MOV     R1, R5
+        MOV     R0, R4          ; R5:R4 = X
+        MOV     #7., R2
+        JSR     PC, R32PRC
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #18., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #3., R2
+        JSR     PC, S32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        POP     <R5, R4, R3, R2>
+        RETURN
+
+        .ENABL  LSB
+S1PRC::
+        ; ROTR(x, 17) ^ ROTR(x, 19) ^ SHR(x, 10)
+        PUSH    <R2, R3, R4, R5>
+        MOV     R1, R5
+        MOV     R0, R4          ; R5:R4 = X
+        MOV     #17., R2
+        JSR     PC, R32PRC
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #19., R2
+        JSR     PC, R32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        PUSH    R1
+        PUSH    R0
+        MOV     R5, R1
+        MOV     R4, R0
+        MOV     #10., R2
+        JSR     PC, S32PRC
+        MOV     (SP)+, R2
+        XOR     R2, R0
+        MOV     (SP)+, R2
+        XOR     R2, R1
+        POP     <R5, R4, R3, R2>
+        RETURN
+
+;----------------------------------------------------------------------
+; BREV32 - reverse 32 bytes in-place
+;
+; Inputs:
+;   R1 = pointer to 32-byte buffer
+;
+; Output:
+;   R1 advanced 16 bytes past start; R2, R3, R4 clobbered
+;----------------------------------------------------------------------
+        .ENABL LSB
+BREV32::
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R1,R2
+        ADD     #31.,R2         ; R2 -> last byte
+        MOV     #16.,R4         ; 16 byte-pair swaps
+10$:    MOVB    (R1),R3         ; R3.lo = head byte
+        MOVB    (R2),(R1)+      ; head = tail; advance head
+        MOVB    R3,(R2)         ; tail = saved head
+        DEC     R2              ; retreat tail
+        SOB     R4,10$
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        RETURN
+
+        .DSABL  LSB
+        .END

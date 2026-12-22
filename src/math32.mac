@@ -1,0 +1,235 @@
+;======================================================================
+;  MATH32.MAC MATH32
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  This file implements MATH32 cryptographic and helper routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   MATH32
+;  VERSION:  2.04
+;======================================================================
+
+.TITLE  MATH32 - 32-bit Arithmetic Macros
+	.IDENT	/V02.04/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  PUSH, POP
+
+.MACRO ADD32 AHI, ALO, BHI, BLO
+        ADD     BLO, ALO
+        ADC     AHI
+        ADD     BHI, AHI
+.ENDM
+
+.MACRO SUB32 AHI, ALO, BHI, BLO
+        SUB     BLO, ALO
+        SBC     AHI
+        SUB     BHI, AHI
+.ENDM
+
+.MACRO MOV32 DHI, DLO, AHI, ALO
+        MOV     ALO, DLO
+        MOV     AHI, DHI
+.ENDM
+
+.MACRO NOT32 DHI, DLO, AHI, ALO
+        MOV     ALO, DLO
+        COM     DLO
+        MOV     AHI, DHI
+        COM     DHI
+.ENDM
+
+.MACRO XOR32 DHI, DLO, AHI, ALO, BHI, BLO
+        PUSH    <R0, R1>
+        MOV     ALO, R0
+        MOV     AHI, R1
+        PUSH    R2
+        MOV     BLO, R2
+        XOR     R2, R0
+        MOV     BHI, R2
+        XOR     R2, R1
+        POP     R2
+        MOV     R1, 0(SP)
+        MOV     R0, 2(SP)
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO AND32 DHI, DLO, AHI, ALO, BHI, BLO
+        PUSH    <R0, R1>
+        MOV     ALO, R0
+        MOV     AHI, R1
+        PUSH    R2
+        MOV     BLO, R2
+        COM     R2
+        BIC     R2, R0
+        MOV     BHI, R2
+        COM     R2
+        BIC     R2, R1
+        POP     R2
+        MOV     R1, 0(SP)
+        MOV     R0, 2(SP)
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO ROTR32 AHI, ALO, N, DHI, DLO
+        PUSH    <R0, R1, R2>
+        MOV     AHI, R1
+        MOV     ALO, R0
+        MOV     #N, R2
+        JSR     PC, R32PRC
+        MOV     R1, 4(SP)
+        MOV     R0, 2(SP)
+        POP     R2
+        POP     DLO
+        POP     DHI
+.ENDM
+
+.MACRO ROTL32 AHI, ALO, N, DHI, DLO
+        PUSH    <R0, R1, R2>
+        MOV     AHI, R1
+        MOV     ALO, R0
+        MOV     #N, R2
+        JSR     PC, L32PRC
+        MOV     R1, 4(SP)
+        MOV     R0, 2(SP)
+        POP     R2
+        POP     DLO
+        POP     DHI
+.ENDM
+
+.MACRO SHR32 AHI, ALO, N, DHI, DLO
+        PUSH    <R0, R1, R2>
+        MOV     AHI, R1
+        MOV     ALO, R0
+        MOV     #N, R2
+        JSR     PC, S32PRC
+        MOV     R1, 4(SP)
+        MOV     R0, 2(SP)
+        POP     R2
+        POP     DLO
+        POP     DHI
+.ENDM
+
+.MACRO CH DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments (resolve addresses before clobbering registers)
+        PUSH    ZLO
+        PUSH    ZHI
+        PUSH    YLO
+        PUSH    YHI
+        PUSH    XLO
+        PUSH    XHI
+        MOV     (SP)+, R1       ; XHI
+        MOV     (SP)+, R0       ; XLO
+        MOV     (SP)+, R3       ; YHI
+        MOV     (SP)+, R2       ; YLO
+        MOV     (SP)+, R5       ; ZHI
+        MOV     (SP)+, R4       ; ZLO
+        JSR     PC, CHPRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO MAJ DHI, DLO, XHI, XLO, YHI, YLO, ZHI, ZLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments
+        PUSH    ZLO
+        PUSH    ZHI
+        PUSH    YLO
+        PUSH    YHI
+        PUSH    XLO
+        PUSH    XHI
+        MOV     (SP)+, R1       ; XHI
+        MOV     (SP)+, R0       ; XLO
+        MOV     (SP)+, R3       ; YHI
+        MOV     (SP)+, R2       ; YLO
+        MOV     (SP)+, R5       ; ZHI
+        MOV     (SP)+, R4       ; ZLO
+        JSR     PC, MAJPRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO SIGMA0 AHI, ALO, DHI, DLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments
+        PUSH    ALO
+        PUSH    AHI
+        MOV     (SP)+, R1       ; AHI
+        MOV     (SP)+, R0       ; ALO
+        JSR     PC, SG0PRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO SIGMA1 AHI, ALO, DHI, DLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments
+        PUSH    ALO
+        PUSH    AHI
+        MOV     (SP)+, R1       ; AHI
+        MOV     (SP)+, R0       ; ALO
+        JSR     PC, SG1PRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO SIG0 AHI, ALO, DHI, DLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments
+        PUSH    ALO
+        PUSH    AHI
+        MOV     (SP)+, R1       ; AHI
+        MOV     (SP)+, R0       ; ALO
+        JSR     PC, S0PRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.MACRO SIG1 AHI, ALO, DHI, DLO
+        PUSH    R0              ; Result Low slot
+        PUSH    R0              ; Result High slot
+        PUSH    <R0, R1, R2, R3, R4, R5>
+        ; Safe load of arguments
+        PUSH    ALO
+        PUSH    AHI
+        MOV     (SP)+, R1       ; AHI
+        MOV     (SP)+, R0       ; ALO
+        JSR     PC, S1PRC
+        MOV     R1, 12.(SP)     ; Result High -> HighSlot
+        MOV     R0, 14.(SP)     ; Result Low -> LowSlot
+        POP     <R5, R4, R3, R2, R1, R0>
+        POP     DHI
+        POP     DLO
+.ENDM
+
+.END

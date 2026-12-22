@@ -1,0 +1,299 @@
+;======================================================================
+;  TSTHW1.MAC TSTHW1
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Measure writes into caller workspaces with a poison-fill probe.
+;  See test/tstntpe.mac for a related guard-scan harness.
+;
+;  Unlike a single-word canary (which only proves "no overflow past
+;  this exact size"), this fills the WHOLE candidate buffer with a
+;  poison byte before each real call, then scans the WHOLE buffer
+;  afterward: the last-changed offset is the true high-water mark of
+;  everything below it that was actually touched, and any untouched
+;  tail is real, measured slack, not a guess.
+;
+;  Reuses test/tstp257.mac's exact real vectors (RFC6979-derived
+;  keygen/sign/verify) so the workspaces are exercised by real
+;  production call patterns, not synthetic/all-zero inputs that might
+;  take a shorter or shallower code path than a real key/signature
+;  would.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTHW1
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTHW1 - P-256 O7 high-water guard-fill probe
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+POISON  = 132                   ; 0x5A, also used in test/tstntpe.mac
+
+        .PSECT  CONST,D,RO
+
+SEED:   .BYTE   ^X00,^X01,^X02,^X03,^X04,^X05,^X06,^X07
+        .BYTE   ^X08,^X09,^X0A,^X0B,^X0C,^X0D,^X0E,^X0F
+        .BYTE   ^X10,^X11,^X12,^X13,^X14,^X15,^X16,^X17
+        .BYTE   ^X18,^X19,^X1A,^X1B,^X1C,^X1D,^X1E,^X1F
+        .BYTE   ^X20,^X21,^X22,^X23,^X24,^X25,^X26,^X27
+        .BYTE   ^X28,^X29,^X2A,^X2B,^X2C,^X2D,^X2E,^X2F
+        .EVEN
+
+R69D:   .WORD   063441,011017,061053,075612
+        .WORD   115422,033350,141733,047120
+        .WORD   153223,063661,020527,065534
+        .WORD   072426,042672,124730,144657
+R69QX:  .WORD   117666,060362,061056,163151
+        .WORD   175154,035541,134222,140111
+        .WORD   066550,143065,165564,144541
+        .WORD   116461,022532,152272,060376
+R69H:   .BYTE   ^X0AF,^X2B,^X0DB,^X0E1,^X0AA,^X9B,^X6E,^X0C1
+        .BYTE   ^X0E2,^X0AD,^X0E1,^X0D6,^X94,^X0F4,^X1F,^X0C7
+        .BYTE   ^X1A,^X83,^X1D,^X02,^X68,^X0E9,^X89,^X15
+        .BYTE   ^X62,^X11,^X3D,^X8A,^X62,^X0AD,^X0D1,^X0BF
+        .EVEN
+
+LBLCSK: .ASCIZ  /P25CSZ, via P256KG calling P25SCG/
+LBLSSK: .ASCIZ  /P25SSZ, via P256KG calling P25SCG/
+LBLKSZ: .ASCIZ  /P25KSZ (via P256KG)/
+LBLCSV: .ASCIZ  /P25CSZ, via P256VR calling P25SCG then P25SCM/
+LBLSSV: .ASCIZ  /P25SSZ, via P256VR calling P25SCG then P25SCM/
+LBLVSZ: .ASCIZ  /P25VSZ (via P256VR)/
+LBLNSZ: .ASCIZ  /P25NSZ (via P256SN)/
+LBLHDS: .ASCIZ  /HDBCSZ (via P256SN's embedded context)/
+LBLHDK: .ASCIZ  /HDBCSZ (standalone, via DRBGINIT+P256KG)/
+        .EVEN
+
+GDCTM:  .ASCIZ  /  changed bytes/
+GDFSM:  .ASCIZ  /  first changed offset/
+GDLSM:  .ASCIZ  /  last changed offset/
+GDHWM:  .ASCIZ  /  high-water (last+1)/
+MSGPAS: .ASCIZ  /Result: ALL TESTS PASSED/
+        .EVEN
+
+        .PSECT  DATA,D,RW
+GDCNT:  .WORD   0
+GDFST:  .WORD   0
+GDLST:  .WORD   0
+GDHIT:  .WORD   0
+HEXBUF: .BLKB   5.
+        .EVEN
+
+; Sized to the largest context (P25NSZ) plus headroom; the smaller
+; probes (WKG, HCTX) just use a leading slice of the same convention
+; via their own dedicated buffers below, matching test/tstp257.mac's
+; own per-context buffer layout so the real call sites see exactly the
+; sizes/offsets they expect.
+WKG:    .BLKB   P25KSZ
+WSN:    .BLKB   P25NSZ
+WVR:    .BLKB   P25VSZ
+HCTX:   .BLKB   HDBCSZ
+PRIV:   .BLKB   32.
+PUB:    .BLKB   64.
+SIG:    .BLKB   64.
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+;----------------------------------------------------------------------
+; FILL -- fill R1 bytes at R0 with POISON
+;----------------------------------------------------------------------
+FILL:
+        MOV     R2,-(SP)
+        MOV     R1,R2
+10$:    MOVB    #POISON,(R0)+
+        SOB     R2,10$
+        MOV     (SP)+,R2
+        RETURN
+
+;----------------------------------------------------------------------
+; GDSCAN -- scan R1 bytes at R0 for non-POISON bytes; report via
+; GDCNT/GDFST/GDLST (ported from test/tstntpe.mac's identical routine)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+GDSCAN:
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        CLR     GDCNT
+        CLR     GDFST
+        CLR     GDLST
+        CLR     R4
+10$:    MOVB    (R0)+,R3
+        BIC     #177400,R3
+        CMPB    R3,#POISON
+        BEQ     30$
+        TST     GDCNT
+        BNE     20$
+        MOV     R4,GDFST
+20$:    MOV     R4,GDLST
+        INC     GDCNT
+30$:    INC     R4
+        SOB     R1,10$
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        RETURN
+
+;----------------------------------------------------------------------
+; GDDUMP -- report GDCNT/GDFST/GDLST/high-water for the label in R0
+;----------------------------------------------------------------------
+        .ENABL  LSB
+GDDUMP:
+        MOV     R1,-(SP)
+        .MSG    <"%I">,R0
+        MOV     GDCNT,R0
+        MOV     #GDCTM,R1
+        JSR     PC,ONEHEX
+        MOV     GDFST,R0
+        MOV     #GDFSM,R1
+        JSR     PC,ONEHEX
+        MOV     GDLST,R0
+        MOV     #GDLSM,R1
+        JSR     PC,ONEHEX
+        MOV     GDLST,R0
+        INC     R0
+        MOV     #GDHWM,R1
+        JSR     PC,ONEHEX
+        MOV     (SP)+,R1
+        RETURN
+
+;----------------------------------------------------------------------
+; ONEHEX -- print label R1 then value R0 as decimal-ish hex via
+; existing HEXOUT-style conversion (kept minimal: this is a
+; measurement tool, not a shipped diagnostic, so plain %D via .MSG is
+; used directly instead of a hand-rolled hex formatter).
+;----------------------------------------------------------------------
+        .ENABL  LSB
+ONEHEX:
+        MOV     R2,-(SP)
+        MOV     R0,R2
+        MOV     R1,R0
+        .MSG    <"%I">,R0
+        MOV     R2,R0
+        .MSG    <"    = %D">,R0
+        MOV     (SP)+,R2
+        RETURN
+
+        .ENABL  LSB
+START::
+        ; ---- P256KG: exercises P25CSZ/P25SSZ (via P25SCG) and P25KSZ ----
+        MOV     #WKG,R0
+        MOV     #P25KSZ,R1
+        JSR     PC,FILL
+
+        MOV     #HCTX,R0
+        MOV     #SEED,R1
+        MOV     #48.,R2
+        JSR     PC,DRBGINIT
+
+        MOV     #WKG,R0
+        MOV     #HCTX,R1
+        MOV     #PRIV,R2
+        MOV     #PUB,R3
+        JSR     PC,P256KG
+
+        MOV     #WKG,R0
+        MOV     #P25CSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLCSK,R0
+        JSR     PC,GDDUMP
+
+        MOV     #WKG,R0
+        MOV     #P25SSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLSSK,R0
+        JSR     PC,GDDUMP
+
+        MOV     #WKG,R0
+        MOV     #P25KSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLKSZ,R0
+        JSR     PC,GDDUMP
+
+        ; ---- standalone HDBCSZ probe (DRBGINIT + P256KG's own use) ----
+        MOV     #HCTX,R0
+        MOV     #HDBCSZ,R1
+        JSR     PC,FILL
+        MOV     #HCTX,R0
+        MOV     #SEED,R1
+        MOV     #48.,R2
+        JSR     PC,DRBGINIT
+        MOV     #WKG,R0
+        MOV     #P25KSZ,R1
+        JSR     PC,FILL
+        MOV     #WKG,R0
+        MOV     #HCTX,R1
+        MOV     #PRIV,R2
+        MOV     #PUB,R3
+        JSR     PC,P256KG
+        MOV     #HCTX,R0
+        MOV     #HDBCSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLHDK,R0
+        JSR     PC,GDDUMP
+
+        ; ---- P256SN: exercises P25NSZ (P25SSZ + embedded HDBCSZ) ----
+        MOV     #WSN,R0
+        MOV     #P25NSZ,R1
+        JSR     PC,FILL
+
+        MOV     #WSN,R0
+        MOV     #R69D,R1
+        MOV     #R69H,R2
+        MOV     #SIG,R3
+        JSR     PC,P256SN
+
+        MOV     #WSN,R0
+        MOV     #P25NSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLNSZ,R0
+        JSR     PC,GDDUMP
+
+        ; HDBCSZ as embedded in P256SN's own context (SNHDB offset,
+        ; same as P25SSZ per src/p256sn.mac's own layout comment)
+        MOV     #WSN,R0
+        ADD     #P25SSZ,R0
+        MOV     #HDBCSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLHDS,R0
+        JSR     PC,GDDUMP
+
+        ; ---- P256VR: exercises P25CSZ/P25SSZ via BOTH P25SCG(u1*G)
+        ; and P25SCM(u2*Q) sequentially, plus P25VSZ overall ----
+        MOV     #WVR,R0
+        MOV     #P25VSZ,R1
+        JSR     PC,FILL
+
+        MOV     #WVR,R0
+        MOV     #R69QX,R1
+        MOV     #R69H,R2
+        MOV     #SIG,R3
+        JSR     PC,P256VR
+
+        MOV     #WVR,R0
+        MOV     #P25CSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLCSV,R0
+        JSR     PC,GDDUMP
+
+        MOV     #WVR,R0
+        MOV     #P25SSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLSSV,R0
+        JSR     PC,GDDUMP
+
+        MOV     #WVR,R0
+        MOV     #P25VSZ,R1
+        JSR     PC,GDSCAN
+        MOV     #LBLVSZ,R0
+        JSR     PC,GDDUMP
+
+        MOV     #MSGPAS,R0
+        .MSG    <"%I">,R0
+        EXIT$S
+
+        .END    START

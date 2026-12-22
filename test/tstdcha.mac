@@ -1,0 +1,246 @@
+;======================================================================
+;  TSTDCHA.MAC -- Driver ChaCha20 Permutation Test
+;
+;  Tests CHAQR and CHA20 from rncha.mac against RFC 8439 test vectors.
+;
+;  rnpre.mac is assembled before this file (listed first in TKB link
+;  order); it calls $UCBDF to define U.END, UXPL0, UXSCR, UXSIZ.
+;  TCTX is a fake UCB-sized block; R5 = #TCTX before each call.
+;
+;  Two test cases:
+;    1. QR  -- RFC 8439 Section 2.1.1 quarter-round vector
+;    2. BLK -- RFC 8439 Section 2.3.2 block function
+;               (permute via CHA20 + manual add-back in test code)
+;
+;  Pool word format: lo:hi (each 32-bit word stored as two consecutive
+;  16-bit words; lower address = lo half).
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see BSD).
+;======================================================================
+
+        .TITLE  TSTDCHA - Driver ChaCha20 permutation test
+        .IDENT  /V01.01/
+        .INCLUDE /rnpre.mac/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN, PUSH, POP
+
+; ================================================================
+; READ-ONLY TEST VECTORS
+; ================================================================
+
+; ----------------------------------------------------------------
+; RFC 8439 Section 2.1.1 -- Quarter-Round test
+;
+; Input (a,b,c,d):
+;   a = 0x11111111   b = 0x01020304
+;   c = 0x9b8d6f43   d = 0x01234567
+;
+; Expected output:
+;   a = 0xea2a92f4   b = 0xcb1cf8ce
+;   c = 0x4581472e   d = 0x5881c4bb
+;
+; Placed at pool slots 0,1,2,3 in QRST (64-byte scratch buffer).
+; UXSCR(R5) is loaded with slot addresses inside QRST before CHAQR.
+; ----------------------------------------------------------------
+
+LBLQR:  .ASCIZ  /RFC 8439 s2.1.1 quarter-round/
+        .EVEN
+
+; Expected output hex (HEXENC reads bytes in memory order):
+; Each 32-bit word is lo:hi, so lo byte comes first in the hex string.
+;   a=0xea2a92f4 -> lo=0x92f4 -> bytes f4,92; hi=0xea2a -> bytes 2a,ea -> F4922AEA
+;   b=0xcb1cf8ce -> lo=0xf8ce -> bytes ce,f8; hi=0xcb1c -> bytes 1c,cb -> CEF81CCB
+;   c=0x4581472e -> lo=0x472e -> bytes 2e,47; hi=0x4581 -> bytes 81,45 -> 2E478145
+;   d=0x5881c4bb -> lo=0xc4bb -> bytes bb,c4; hi=0x5881 -> bytes 81,58 -> BBC48158
+EXQR:   .ASCIZ  /F4922AEACEF81CCB2E478145BBC48158/
+        .EVEN
+
+; ----------------------------------------------------------------
+; RFC 8439 Section 2.3.2 -- Block function (permute + add-back)
+;
+; Initial state (lo:hi, 16 x 32-bit words):
+;   word  0: 0x61707865  word  1: 0x3320646e
+;   word  2: 0x79622d32  word  3: 0x6b206574
+;   word  4: 0x03020100  word  5: 0x07060504
+;   word  6: 0x0b0a0908  word  7: 0x0f0e0d0c
+;   word  8: 0x13121110  word  9: 0x17161514
+;   word 10: 0x1b1a1918  word 11: 0x1f1e1d1c
+;   word 12: 0x00000001  word 13: 0x09000000
+;   word 14: 0x4a000000  word 15: 0x00000000
+;
+; Expected block function output (RFC 8439 Section 2.3.2):
+; ----------------------------------------------------------------
+
+LBLBK:  .ASCIZ  /RFC 8439 s2.3.2 block (permute+add)/
+        .EVEN
+
+; Initial state bytes stored lo byte first per 16-bit half, lo half first.
+INIBK:
+        ; words 0-3: "expa nd 3 2-by te k"
+        .BYTE   ^X65,^X78,^X70,^X61    ; 0x61707865
+        .BYTE   ^X6E,^X64,^X20,^X33    ; 0x3320646e
+        .BYTE   ^X32,^X2D,^X62,^X79    ; 0x79622d32
+        .BYTE   ^X74,^X65,^X20,^X6B    ; 0x6b206574
+        ; words 4-11: key 0x00010203...0x1f1e1d1c
+        .BYTE   ^X00,^X01,^X02,^X03    ; 0x03020100
+        .BYTE   ^X04,^X05,^X06,^X07    ; 0x07060504
+        .BYTE   ^X08,^X09,^X0A,^X0B    ; 0x0b0a0908
+        .BYTE   ^X0C,^X0D,^X0E,^X0F    ; 0x0f0e0d0c
+        .BYTE   ^X10,^X11,^X12,^X13    ; 0x13121110
+        .BYTE   ^X14,^X15,^X16,^X17    ; 0x17161514
+        .BYTE   ^X18,^X19,^X1A,^X1B    ; 0x1b1a1918
+        .BYTE   ^X1C,^X1D,^X1E,^X1F    ; 0x1f1e1d1c
+        ; word 12: counter = 1
+        .BYTE   ^X01,^X00,^X00,^X00    ; 0x00000001
+        ; words 13-15: nonce
+        .BYTE   ^X00,^X00,^X00,^X09    ; 0x09000000
+        .BYTE   ^X00,^X00,^X00,^X4A    ; 0x4a000000
+        .BYTE   ^X00,^X00,^X00,^X00    ; 0x00000000
+        .EVEN
+
+; Expected block output hex (RFC 8439 Section 2.3.2 / Appendix A.1)
+EXBK:
+        .ASCII  /10F1E7E4D13B5915500FDD1FA32071C4/
+        .ASCII  /C7D1F4C733C068030422AA9AC3D46C4E/
+        .ASCII  /D2826446079FAA0914C2D705D98B02A2/
+        .ASCIZ  /B5129CD1DE164EB9CBD083E8A2503C4E/
+        .EVEN
+
+; ================================================================
+; READ-WRITE DATA
+; ================================================================
+
+        .PSECT  DATA,D,RW
+
+; Fake UCB context block.
+; Sized to hold the standard UCB prefix (U.END bytes, mostly zeros)
+; plus the full UCB extension (UXSIZ bytes).  R5 = #TCTX before calls.
+;   TCTX + UXPL0  = 64-byte pool (used by CHA20/CHADR)
+;   TCTX + UXSCR  = 8-byte CHAQR address scratch
+;   TCTX + UXINI  = init flag (left zero in tests; driver not used here)
+TCTX:   .BLKB   UXPL0+UXSIZ
+        .EVEN
+
+; Separate 64-byte state buffer for the quarter-round test.
+; Slot addresses inside QRST are loaded into UXSCR(R5) before CHAQR.
+QRST:   .BLKB   64.
+        .EVEN
+
+; Hex output buffers
+HXQR:   .BLKB   33.         ; 32 hex chars + NUL (16 bytes = slots 0-3)
+        .EVEN
+HXBK:   .BLKB   129.        ; 128 hex chars + NUL (64 bytes)
+        .EVEN
+
+; ================================================================
+; CODE
+; ================================================================
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+
+TSTDCHA::
+
+; ----------------------------------------------------------------
+; Test 1: RFC 8439 Section 2.1.1 quarter-round
+;
+; Clear QRST, load a/b/c/d into slots 0-3, set UXSCR(TCTX) with
+; their addresses, call CHAQR, hex-encode first 16 bytes, verify.
+; ----------------------------------------------------------------
+
+        ; Zero QRST
+        MOV     #QRST,R0
+        MOV     #64.,R1
+10$:    CLRB    (R0)+
+        SOB     R1,10$
+
+        ; Load input words into QRST slots 0-3 (4 bytes each, lo:hi)
+        ; a = 0x11111111: lo=0x1111, hi=0x1111
+        MOV     #^X1111,QRST+0          ; slot 0 lo
+        MOV     #^X1111,QRST+2          ; slot 0 hi
+        ; b = 0x01020304: lo=0x0304, hi=0x0102
+        MOV     #^X0304,QRST+4          ; slot 1 lo
+        MOV     #^X0102,QRST+6          ; slot 1 hi
+        ; c = 0x9b8d6f43: lo=0x6f43, hi=0x9b8d
+        MOV     #^X6F43,QRST+8.         ; slot 2 lo
+        MOV     #^X9B8D,QRST+10.        ; slot 2 hi
+        ; d = 0x01234567: lo=0x4567, hi=0x0123
+        MOV     #^X4567,QRST+12.        ; slot 3 lo
+        MOV     #^X0123,QRST+14.        ; slot 3 hi
+
+        ; Point R5 at fake UCB context
+        MOV     #TCTX,R5
+
+        ; Load UXSCR(R5) with slot addresses within QRST
+        MOV     #QRST+0.,UXSCR+0(R5)   ; &A = slot 0
+        MOV     #QRST+4.,UXSCR+2(R5)   ; &B = slot 1
+        MOV     #QRST+8.,UXSCR+4(R5)   ; &C = slot 2
+        MOV     #QRST+12.,UXSCR+6(R5)  ; &D = slot 3
+
+        CALL    CHAQR
+
+        ; Hex-encode first 16 bytes (slots 0-3 = 32 hex chars)
+        MOV     #QRST,R0
+        MOV     #HXQR,R1
+        MOV     #32.,R2
+        CALL    HEXENC
+
+        MOV     #LBLQR,R0
+        MOV     #EXQR,R1
+        MOV     #HXQR,R2
+        CALL    VERIFY
+
+; ----------------------------------------------------------------
+; Test 2: RFC 8439 Section 2.3.2 block function
+;
+; Copy INIBK into TCTX+UXPL0 (pool), call CHA20 (R5=TCTX),
+; add-back INIBK word-by-word, hex-encode 64 bytes, verify.
+; ----------------------------------------------------------------
+
+        ; Zero the fake UCB context
+        MOV     #TCTX,R0
+        MOV     #UXPL0+UXSIZ,R1
+20$:    CLRB    (R0)+
+        SOB     R1,20$
+
+        ; Copy initial state into pool area at TCTX+UXPL0
+        MOV     #INIBK,R0
+        MOV     #TCTX+UXPL0,R1
+        MOV     #32.,R2                 ; 32 words = 64 bytes
+30$:    MOV     (R0)+,(R1)+
+        SOB     R2,30$
+
+        ; Permute in place (R5=TCTX, pool at TCTX+UXPL0)
+        MOV     #TCTX,R5
+        CALL    CHA20
+
+        ; Add-back: pool[i] += initial[i] for 16 x 32-bit words.
+        ; Each 32-bit word = lo at lower addr, hi at lower+2.
+        ; ADD lo halves, ADC carry into hi, ADD hi halves.
+        MOV     #INIBK,R0               ; R0 = original state source
+        MOV     #TCTX+UXPL0,R1          ; R1 = permuted pool (dest)
+        MOV     #16.,R2                 ; 16 32-bit words
+40$:    ADD     (R0)+,(R1)+             ; add lo halves (R0,R1 both advance)
+        ADC     (R1)                    ; carry into dest hi (R1 = &dest_hi)
+        ADD     (R0)+,(R1)+             ; add hi halves
+        SOB     R2,40$
+
+        ; Hex-encode 64 bytes of pool (128 hex chars)
+        MOV     #TCTX+UXPL0,R0
+        MOV     #HXBK,R1
+        MOV     #128.,R2
+        CALL    HEXENC
+
+        MOV     #LBLBK,R0
+        MOV     #EXBK,R1
+        MOV     #HXBK,R2
+        CALL    VERIFY
+
+        EXIT$S
+
+        .DSABL  LSB
+
+        .END    TSTDCHA

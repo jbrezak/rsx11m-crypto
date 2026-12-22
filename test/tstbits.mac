@@ -1,0 +1,220 @@
+;======================================================================
+;  TSTBITS.MAC TSTBITS
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  This file implements TSTBITS test harness and verification routines for RSX-11M.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTBITS
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTBITS - Curve25519 Bit/Swap/Clamp Unit Tests
+	.IDENT	/V01.00/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  .MSG, EXIT$S, RETURN
+
+        .PSECT  CONST,D,RO
+LBL1:   .ASCIZ  /EXTRBT set-bit boundary check/
+        .EVEN
+LBL2:   .ASCIZ  /EXTRBT clear-bit boundary check/
+        .EVEN
+LBL3:   .ASCIZ  /CSWAP swap=0 should not change/
+        .EVEN
+LBL4:   .ASCIZ  /CSWAP swap=1 should exchange/
+        .EVEN
+LBL5:   .ASCIZ  /CLAMP byte boundary check/
+        .EVEN
+LBL6:   .ASCIZ  /CLAMP byte0 expected 370/
+        .EVEN
+LBL7:   .ASCIZ  /CLAMP byte31 expected 177/
+        .EVEN
+LBL8:   .ASCIZ  /CLAMP bit255 expected 0/
+        .EVEN
+LBL9:   .ASCIZ  /CLAMP bit254 expected 1/
+        .EVEN
+
+BITPAT: .BYTE   ^X81,^X81,^X01,^X80,^X01,^X00,^X00,^X80
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X80
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X00
+        .BYTE   ^X00,^X00,^X00,^X00,^X00,^X00,^X00,^X40
+
+SETIX:  .WORD   0.,7.,8.,15.,16.,31.,32.,63.,127.,254.
+CLRIX:  .WORD   1.,6.,9.,14.,17.,30.,33.,62.,126.,253.,255.
+
+AIN:    .WORD   1.,2.,3.,4.
+        .WORD   5.,6.,7.,8.
+        .WORD   9.,10.,11.,12.
+        .WORD   13.,14.,15.,16.
+
+BIN:    .WORD   101.,102.,103.,104.
+        .WORD   105.,106.,107.,108.
+        .WORD   109.,110.,111.,112.
+        .WORD   113.,114.,115.,116.
+
+CLIN:   .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+
+        .PSECT  DATA,D,RW
+        .EVEN
+AWRK:   .BLKB   32.
+BWRK:   .BLKB   32.
+CLWK:   .BLKB   32.
+        .EVEN
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+START::
+        ; Test 1: set bits
+        MOV     #SETIX,R4
+        MOV     #10.,R5
+10$:    MOV     #BITPAT,R1
+        MOV     (R4)+,R2
+        JSR     PC,EXTRBT
+        CMP     R0,#1.
+        BEQ     15$
+        MOV     #LBL1,R0
+        JMP     FAIL
+15$:    SOB     R5,10$
+
+        ; Test 2: clear bits
+        MOV     #CLRIX,R4
+        MOV     #11.,R5
+20$:    MOV     #BITPAT,R1
+        MOV     (R4)+,R2
+        JSR     PC,EXTRBT
+        TST     R0
+        BEQ     25$
+        MOV     #LBL2,R0
+        JMP     FAIL
+25$:    SOB     R5,20$
+
+        ; Test 3: CSWAP with swap=0 leaves values unchanged
+        MOV     #AIN,R1
+        MOV     #AWRK,R2
+        JSR     PC,CPY32
+        MOV     #BIN,R1
+        MOV     #BWRK,R2
+        JSR     PC,CPY32
+        MOV     #AWRK,R1
+        MOV     #BWRK,R2
+        CLR     R3
+        JSR     PC,CSWAP
+        MOV     #AWRK,R1
+        MOV     #AIN,R2
+        MOV     #32.,R0
+        JSR     PC,CMPN
+        TST     R0
+        BEQ     30$
+        MOV     #LBL3,R0
+        JMP     FAIL
+30$:    MOV     #BWRK,R1
+        MOV     #BIN,R2
+        MOV     #32.,R0
+        JSR     PC,CMPN
+        TST     R0
+        BEQ     35$
+        MOV     #LBL3,R0
+        JMP     FAIL
+35$:
+
+        ; Test 4: CSWAP with swap=1 exchanges values
+        MOV     #AIN,R1
+        MOV     #AWRK,R2
+        JSR     PC,CPY32
+        MOV     #BIN,R1
+        MOV     #BWRK,R2
+        JSR     PC,CPY32
+        MOV     #AWRK,R1
+        MOV     #BWRK,R2
+        MOV     #1.,R3
+        JSR     PC,CSWAP
+        MOV     #AWRK,R1
+        MOV     #BIN,R2
+        MOV     #32.,R0
+        JSR     PC,CMPN
+        TST     R0
+        BEQ     40$
+        MOV     #LBL4,R0
+        JMP     FAIL
+40$:    MOV     #BWRK,R1
+        MOV     #AIN,R2
+        MOV     #32.,R0
+        JSR     PC,CMPN
+        TST     R0
+        BEQ     45$
+        MOV     #LBL4,R0
+        JMP     FAIL
+45$:
+
+        ; Test 5: clamp behavior on 0xFF...0xFF
+        MOV     #CLIN,R1
+        MOV     #CLWK,R2
+        JSR     PC,CPY32
+        MOV     #CLWK,R1
+        JSR     PC,X25CLM
+        CMPB    #370,CLWK
+        BEQ     50$
+        MOV     #LBL6,R0
+        JMP     FAIL
+50$:    CMPB    #177,CLWK+31.
+        BEQ     55$
+        MOV     #LBL7,R0
+        JMP     FAIL
+55$:    MOV     #CLWK,R1
+        MOV     #255.,R2
+        JSR     PC,EXTRBT
+        TST     R0
+        BEQ     60$
+        MOV     #LBL8,R0
+        JMP     FAIL
+60$:    MOV     #CLWK,R1
+        MOV     #254.,R2
+        JSR     PC,EXTRBT
+        CMP     R0,#1.
+        BEQ     65$
+        MOV     #LBL9,R0
+        JMP     FAIL
+
+65$:    .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+
+        .ENABL  LSB
+FAIL:
+        .MSG    <"INFO: %I">,R0
+        .MSG    <"FAIL">
+        EXIT$S
+
+; --------------------------------------------------------------------
+; CPY32 - copy 32 bytes
+; In : R1 src, R2 dst
+; --------------------------------------------------------------------
+        .ENABL  LSB
+CPY32:
+        MOV     #32.,R0
+10$:    MOVB    (R1)+,(R2)+
+        SOB     R0,10$
+        RETURN
+
+; --------------------------------------------------------------------
+; CMPN - compare R0 bytes
+; In : R1 a, R2 b, R0 count
+; Out: R0 = 0 equal, 1 different
+; --------------------------------------------------------------------
+        .ENABL  LSB
+CMPN:
+10$:    CMPB    (R1)+,(R2)+
+        BNE     20$
+        SOB     R0,10$
+        CLR     R0
+        RETURN
+20$:    MOV     #1.,R0
+        RETURN
+
+        .END    START

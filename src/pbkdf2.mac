@@ -1,0 +1,371 @@
+;======================================================================
+;  PBKDF2.MAC PBKDF2
+;  DEC/RSX-11M MACRO-11 Implementation
+;
+;  PBKDF2-HMAC-SHA1 (RFC 8018) in a single call with cached HMAC pad
+;  states, for Kerberos string-to-key (RFC 3962) and other callers.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   PBKDF2
+;  VERSION:  1.00
+;----------------------------------------------------------------------
+;  Why this exists: a PBKDF2 iteration is HMAC-SHA1 over exactly 20
+;  message bytes.  The generic HMSH1 routines re-key the HMAC (two pad
+;  blocks) on every iteration, so each iteration cost four SHA-1
+;  compressions.  Here the ipad/opad compressions are done once, and
+;  each iteration is two compressions of fixed-shape blocks built
+;  directly from the SHA-1 state words (no buffering, padding loop or
+;  byte swapping).
+;
+;  Implementation notes:
+;   * One code psect, no static data, no stack parameters; the whole
+;     state is in the caller-owned PB2CSZ workspace (reentrant).
+;   * Every branch depends only on public values (lengths, counts); the
+;     password and salt are never used as an index or branch condition.
+;   * The workspace holds password-derived secrets and is cleared before
+;     return (not on the argument-error path, where it is untouched).
+;======================================================================
+
+        .TITLE  PBKDF2 - PBKDF2-HMAC-SHA1
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .MCALL  RETURN, PUSH, POP
+
+;----------------------------------------------------------------------
+; WORKSPACE LAYOUT (bytes from the PB.WRK pointer)
+;----------------------------------------------------------------------
+PWSHA   =       0.                      ; SHA-1 context (SH1CSZ)
+PWHIN   =       PWSHA+SH1CSZ            ; inner (ipad) state H0..H4
+PWHOU   =       PWHIN+20.               ; outer (opad) state H0..H4
+PWU     =       PWHOU+20.               ; U, five 32-bit words
+PWT     =       PWU+20.                 ; T, five 32-bit words
+PWDIG   =       PWT+20.                 ; digest / output staging bytes
+PWINT   =       PWDIG+20.               ; INT(i), four bytes
+PWCNL   =       PWINT+4.                ; remaining iterations, low
+PWCNH   =       PWCNL+2.                ; remaining iterations, high
+PWBLK   =       PWCNH+2.                ; block index i (1..)
+PWREM   =       PWBLK+2.                ; output bytes still to produce
+PWOUT   =       PWREM+2.                ; output write pointer
+PWEND   =       PWOUT+2.
+
+        .IF GT, <PWEND-PB2CSZ>
+        .ERROR  ; PB2CSZ is too small for the PBKDF2 workspace
+        .ENDC
+
+; W5 = 0x80000000 and W15 = 672 (84 message bytes * 8) for both the inner
+; (ipad block + 20 bytes) and outer (opad block + 20 bytes) hashes.
+W5HI    =       100000
+W15LO   =       672.
+
+        .PSECT  CODE,I,RO
+
+;----------------------------------------------------------------------
+; CP10 - copy ten words (a 20-byte state) between workspace fields.
+;----------------------------------------------------------------------
+        .MACRO  CP10    S,D
+        MOV     S+0.(R5),D+0.(R5)
+        MOV     S+2.(R5),D+2.(R5)
+        MOV     S+4.(R5),D+4.(R5)
+        MOV     S+6.(R5),D+6.(R5)
+        MOV     S+8.(R5),D+8.(R5)
+        MOV     S+10.(R5),D+10.(R5)
+        MOV     S+12.(R5),D+12.(R5)
+        MOV     S+14.(R5),D+14.(R5)
+        MOV     S+16.(R5),D+16.(R5)
+        MOV     S+18.(R5),D+18.(R5)
+        .ENDM
+
+;----------------------------------------------------------------------
+; PB2SH1 - PBKDF2-HMAC-SHA1
+;
+; Computes DK = T1 || T2 || ... truncated to PB.OLN bytes where
+; T_i = U_1 ^ ... ^ U_c, U_1 = HMAC(P, S || INT_32_BE(i)), U_j = HMAC(P, U_j-1).
+;
+; Inputs:
+;   R0 = argument block (PB.*, word aligned)
+;          PB.PWD/PB.PLN  password pointer and length (any length, any alignment)
+;          PB.SLT/PB.SLN  salt pointer and length (any length, any alignment)
+;          PB.ITL/PB.ITH  iteration count, 32 bits (low word first); must be > 0
+;          PB.OUT/PB.OLN  output pointer (any alignment) and length, 1..255
+;          PB.WRK         PB2CSZ-byte workspace, word aligned, caller-owned
+;
+; Output:
+;   PB.OLN bytes at PB.OUT.  CLC.  R0-R5 preserved.
+;
+; Errors:
+;   C set   PB.OLN is 0 or above 255, or the iteration count is zero;
+;           the output and the workspace are untouched
+;----------------------------------------------------------------------
+        .ENABL  LSB
+PB2SH1::
+        PUSH    <R0,R1,R2,R3,R4,R5>
+        MOV     R0,R4                   ; R4 = argument block
+        MOV     PB.WRK(R4),R5           ; R5 = workspace
+
+        MOV     PB.OLN(R4),R0
+        BEQ     5$
+        CMP     R0,#255.
+        BHI     5$
+        MOV     PB.ITL(R4),R0
+        BIS     PB.ITH(R4),R0
+        BNE     8$
+5$:     SEC                             ; argument error: nothing touched
+        JMP     90$
+8$:
+
+        MOV     PB.OLN(R4),PWREM(R5)
+        MOV     PB.OUT(R4),PWOUT(R5)
+        MOV     #1.,PWBLK(R5)
+
+        ; Phase 1: assemble the 64-byte key block K in the SHA-1 buffer.
+        ; A password longer than the block is replaced by its SHA-1.
+        MOV     R5,R0
+        JSR     PC,SHA1INI              ; clears state and buffer
+        MOV     PB.PLN(R4),R2
+        MOV     PB.PWD(R4),R1
+        CMP     R2,#64.
+        BLOS    20$
+        MOV     R5,R0
+        JSR     PC,SHA1UPD              ; R1 = password, R2 = length
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #PWDIG,R1
+        JSR     PC,SHA1FIN
+        MOV     R5,R0
+        JSR     PC,SHA1INI              ; fresh state, cleared buffer
+        MOV     R5,R1
+        ADD     #PWDIG,R1               ; key = 20-byte digest
+        MOV     #20.,R2
+20$:    MOV     R5,R3
+        ADD     #SH1BUF,R3
+        TST     R2
+        BEQ     30$
+25$:    MOVB    (R1)+,(R3)+
+        SOB     R2,25$
+
+        ; Phase 2: inner and outer pad states (one compression each).
+30$:    MOV     #^X3636,R2
+        JSR     PC,PBKW                 ; W[0..15] = K ^ ipad (numeric words)
+        MOV     R5,R0
+        JSR     PC,SHA1CR               ; H was left at the SHA-1 IV
+        CP10    PWSHA,PWHIN
+        MOV     #^X6A6A,R2              ; ipad ^ opad
+        JSR     PC,PBXW                 ; W[0..15] = K ^ opad
+        MOV     R5,R0
+        JSR     PC,SHA1INI              ; H = IV again (W is untouched)
+        MOV     R5,R0
+        JSR     PC,SHA1CR
+        CP10    PWSHA,PWHOU
+
+        ; Phase 3: one output block T_i per pass.
+40$:    ; U_1 = HMAC(P, S || INT(i)): inner hash continues from the ipad state.
+        MOV     R5,R0
+        JSR     PC,SHA1INI
+        CP10    PWHIN,PWSHA
+        MOV     #512.,SH1LEN(R5)        ; 64 key-block bytes already hashed
+        CLR     PWINT(R5)
+        MOV     PWBLK(R5),R0
+        SWAB    R0
+        MOV     R0,PWINT+2.(R5)         ; bytes 0,0,0,i
+        MOV     R5,R0
+        MOV     PB.SLT(R4),R1
+        MOV     PB.SLN(R4),R2
+        JSR     PC,SHA1UPD
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #PWINT,R1
+        MOV     #4.,R2
+        JSR     PC,SHA1UPD
+        MOV     R5,R0
+        MOV     R5,R1
+        ADD     #PWDIG,R1
+        JSR     PC,SHA1FIN              ; inner digest bytes
+        JSR     PC,PBDW                 ; W[0..4] = digest, W[5..15] = padding
+        CP10    PWHOU,PWSHA
+        MOV     R5,R0
+        JSR     PC,SHA1CR               ; H = U_1
+        CP10    PWSHA,PWU
+        CP10    PWSHA,PWT
+
+        MOV     PB.ITL(R4),PWCNL(R5)
+        MOV     PB.ITH(R4),PWCNH(R5)
+        SUB     #1.,PWCNL(R5)
+        SBC     PWCNH(R5)
+
+        ; Iterations 2..c: two fixed-shape compressions each.
+50$:    MOV     PWCNL(R5),R0
+        BIS     PWCNH(R5),R0
+        BNE     55$
+        JMP     60$
+55$:    CP10    PWHIN,PWSHA
+        CP10    PWU,SH1WOF              ; W[0..4] = U (W[5..15] persist)
+        MOV     R5,R0
+        JSR     PC,SHA1CR               ; H = inner digest
+        CP10    PWSHA,SH1WOF            ; W[0..4] = inner digest
+        CP10    PWHOU,PWSHA
+        MOV     R5,R0
+        JSR     PC,SHA1CR               ; H = U_j
+        MOV     0.(R5),R0
+        MOV     R0,PWU+0.(R5)
+        XOR     R0,PWT+0.(R5)
+        MOV     2.(R5),R0
+        MOV     R0,PWU+2.(R5)
+        XOR     R0,PWT+2.(R5)
+        MOV     4.(R5),R0
+        MOV     R0,PWU+4.(R5)
+        XOR     R0,PWT+4.(R5)
+        MOV     6.(R5),R0
+        MOV     R0,PWU+6.(R5)
+        XOR     R0,PWT+6.(R5)
+        MOV     8.(R5),R0
+        MOV     R0,PWU+8.(R5)
+        XOR     R0,PWT+8.(R5)
+        MOV     10.(R5),R0
+        MOV     R0,PWU+10.(R5)
+        XOR     R0,PWT+10.(R5)
+        MOV     12.(R5),R0
+        MOV     R0,PWU+12.(R5)
+        XOR     R0,PWT+12.(R5)
+        MOV     14.(R5),R0
+        MOV     R0,PWU+14.(R5)
+        XOR     R0,PWT+14.(R5)
+        MOV     16.(R5),R0
+        MOV     R0,PWU+16.(R5)
+        XOR     R0,PWT+16.(R5)
+        MOV     18.(R5),R0
+        MOV     R0,PWU+18.(R5)
+        XOR     R0,PWT+18.(R5)
+        SUB     #1.,PWCNL(R5)
+        SBC     PWCNH(R5)
+        JMP     50$
+
+        ; T_i to big-endian bytes, then copy min(20, remaining) to the output.
+60$:    MOV     R5,R1
+        ADD     #PWT,R1
+        MOV     R5,R2
+        ADD     #PWDIG,R2
+        MOV     #5.,R3
+65$:    MOV     2.(R1),R0               ; high word: bytes 0,1
+        SWAB    R0
+        MOVB    R0,(R2)+
+        SWAB    R0
+        MOVB    R0,(R2)+
+        MOV     (R1),R0                 ; low word: bytes 2,3
+        SWAB    R0
+        MOVB    R0,(R2)+
+        SWAB    R0
+        MOVB    R0,(R2)+
+        ADD     #4.,R1
+        SOB     R3,65$
+
+        MOV     PWREM(R5),R3
+        CMP     R3,#20.
+        BLOS    70$
+        MOV     #20.,R3
+70$:    MOV     R5,R1
+        ADD     #PWDIG,R1
+        MOV     PWOUT(R5),R2
+        SUB     R3,PWREM(R5)
+        ADD     R3,PWOUT(R5)
+75$:    MOVB    (R1)+,(R2)+
+        SOB     R3,75$
+        TST     PWREM(R5)
+        BEQ     80$
+        INC     PWBLK(R5)
+        JMP     40$
+
+        ; Success: clear the password-derived workspace.
+80$:    MOV     R5,R1
+        MOV     #PB2CSZ/2,R2
+82$:    CLR     (R1)+
+        SOB     R2,82$
+        CLC
+90$:    POP     <R5,R4,R3,R2,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; PBKW - W[0..15] = big-endian words of the key block in the SHA-1
+;        buffer, XORed with the pad word in R2.
+;
+; Inputs:
+;   R5 = workspace, R2 = pad word (0x3636 or 0x6A6A)
+;----------------------------------------------------------------------
+        .ENABL  LSB
+PBKW:
+        PUSH    <R0,R1,R3,R4>
+        MOV     R5,R1
+        ADD     #SH1BUF,R1
+        MOV     R5,R3
+        ADD     #SH1WOF,R3
+        MOV     #16.,R4
+10$:    MOV     (R1)+,R0
+        SWAB    R0
+        XOR     R2,R0
+        MOV     R0,2.(R3)               ; high word = bytes 0,1
+        MOV     (R1)+,R0
+        SWAB    R0
+        XOR     R2,R0
+        MOV     R0,(R3)                 ; low word = bytes 2,3
+        ADD     #4.,R3
+        SOB     R4,10$
+        POP     <R4,R3,R1,R0>
+        RETURN
+
+;----------------------------------------------------------------------
+; PBXW - XOR the 32 words of W[0..15] with the word in R2.
+;
+; Inputs:
+;   R5 = workspace, R2 = XOR word
+;----------------------------------------------------------------------
+        .ENABL  LSB
+PBXW:
+        PUSH    <R3,R4>
+        MOV     R5,R3
+        ADD     #SH1WOF,R3
+        MOV     #32.,R4
+10$:    XOR     R2,(R3)+
+        SOB     R4,10$
+        POP     <R4,R3>
+        RETURN
+
+;----------------------------------------------------------------------
+; PBDW - build the fixed-shape message block for a 20-byte HMAC input:
+;        W[0..4] = the 20 digest bytes at PWDIG as big-endian words,
+;        W[5] = 0x80000000, W[6..14] = 0, W[15] = 672.
+;
+; Inputs:
+;   R5 = workspace
+;----------------------------------------------------------------------
+        .ENABL  LSB
+PBDW:
+        PUSH    <R0,R1,R3,R4>
+        MOV     R5,R1
+        ADD     #PWDIG,R1
+        MOV     R5,R3
+        ADD     #SH1WOF,R3
+        MOV     #5.,R4
+10$:    MOV     (R1)+,R0
+        SWAB    R0
+        MOV     R0,2.(R3)
+        MOV     (R1)+,R0
+        SWAB    R0
+        MOV     R0,(R3)
+        ADD     #4.,R3
+        SOB     R4,10$
+        ; R3 = &W[5]
+        CLR     (R3)+                   ; W5 low
+        MOV     #W5HI,(R3)+             ; W5 high
+        MOV     #18.,R4
+20$:    CLR     (R3)+                   ; W6..W14
+        SOB     R4,20$
+        MOV     #W15LO,(R3)+            ; W15 low
+        CLR     (R3)                    ; W15 high
+        POP     <R4,R3,R1,R0>
+        RETURN
+
+        .END

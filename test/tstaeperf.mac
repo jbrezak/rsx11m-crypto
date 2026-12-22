@@ -1,0 +1,231 @@
+; Direct-linked AEAD-XR performance across the P0/P1 Poly1305 cores.
+; One timed operation is AEXENC followed by AEXDEC on the same buffer,
+; restoring the plaintext for the next iteration. Expected final tags are
+; from spec/chacha20poly1305.py. Keep source and counts fixed across phases.
+        .TITLE  TSTAPF - AEAD-XR round-trip performance
+        .IDENT  /V01.00/
+        .INCLUDE /crypto.inc/
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN, PUSH, POP
+
+CNRSZ   = 16.
+CNRWD   = 052652
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+KEY:    .BYTE   ^X01C,^X092,^X040,^X0A5,^X0EB,^X055,^X0D3,^X08A
+        .BYTE   ^X0F3,^X033,^X088,^X086,^X004,^X0F6,^X0B5,^X0F0
+        .BYTE   ^X047,^X039,^X017,^X0C1,^X040,^X02B,^X080,^X009
+        .BYTE   ^X09D,^X0CA,^X05C,^X0BC,^X020,^X070,^X075,^X0C0
+NONCE:  .BYTE   ^X000,^X000,^X000,^X000,^X001,^X002,^X003,^X004
+        .BYTE   ^X005,^X006,^X007,^X008
+AAD:    .BYTE   ^X050,^X051,^X052,^X053,^X0C0,^X0C1,^X0C2,^X0C3
+        .BYTE   ^X0C4,^X0C5,^X0C6,^X0C7
+TAG0:   .BYTE   ^X011,^X060,^X090,^X0D2,^X088,^X002,^X037,^X0A8
+        .BYTE   ^X0D2,^X050,^X0A2,^X09D,^X00D,^X0AE,^X0C4,^X08A
+TAG16:  .BYTE   ^X018,^X01C,^X06C,^X079,^X02E,^X046,^X094,^X0FE
+        .BYTE   ^X0B0,^X0A1,^X074,^X0AB,^X0C0,^X071,^X052,^X078
+TAG64:  .BYTE   ^X058,^X08D,^X038,^X059,^X0D5,^X002,^X0D7,^X01B
+        .BYTE   ^X0E5,^X0A4,^X06B,^X08D,^X085,^X0FE,^X0D7,^X0E7
+TAG1K:  .BYTE   ^X0E8,^X062,^X0F1,^X0D1,^X049,^X0CB,^X018,^X0DF
+        .BYTE   ^X005,^X03B,^X04E,^X003,^X0AA,^X004,^X092,^X0B1
+        .EVEN
+
+        .PSECT  DATA,D,RW
+        .EVEN
+CTXLO:  .BLKW   CNRSZ
+CTX:    .BLKB   AEXCSZ
+CTXHI:  .BLKW   CNRSZ
+BUFLO:  .BLKW   CNRSZ
+BUF:    .BLKB   1040.
+BUFHI:  .BLKW   CNRSZ
+AEARG:  .BLKB   AE.ASZ
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+TIKLO:  .BLKW
+TIKHI:  .BLKW
+TPS:    .BLKW
+STATUS: .BLKW
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+START::
+        MOV     #CTX,AEARG+AE.CTX
+        MOV     #KEY,AEARG+AE.KEY
+        MOV     #NONCE,AEARG+AE.NON
+        MOV     #AAD,AEARG+AE.AAD
+        MOV     #BUF,AEARG+AE.DAT
+        MOV     #12.,AEARG+AE.ALN
+
+        MOV     #0.,R2
+        MOV     #TAG0,R3
+        MOV     #400.,R4
+        JSR     PC,TIMROW
+        TST     R0
+        BEQ     10$
+        JMP     80$
+10$:    .MSG    <"INFO: AEAD roundtrip 0B x400 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #16.,R2
+        MOV     #TAG16,R3
+        MOV     #200.,R4
+        JSR     PC,TIMROW
+        TST     R0
+        BEQ     20$
+        JMP     80$
+20$:    .MSG    <"INFO: AEAD roundtrip 16B x200 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #64.,R2
+        MOV     #TAG64,R3
+        MOV     #120.,R4
+        JSR     PC,TIMROW
+        TST     R0
+        BEQ     30$
+        JMP     80$
+30$:    .MSG    <"INFO: AEAD roundtrip 64B x120 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+
+        MOV     #1024.,R2
+        MOV     #TAG1K,R3
+        MOV     #12.,R4
+        JSR     PC,TIMROW
+        TST     R0
+        BEQ     40$
+        JMP     80$
+40$:    .MSG    <"INFO: AEAD roundtrip 1024B x12 ticks=%P.%P tps=%D">,<TIKHI,TIKLO,TPS>
+        .MSG    <"Result: ALL TESTS PASSED">
+        BR      90$
+80$:    .MSG    <"Result: SOME TESTS FAILED">
+90$:    EXIT$S
+
+; R2=plaintext length, R3=oracle tag, R4=round trips. Return R0=0 on pass.
+        .ENABL  LSB
+TIMROW:
+        PUSH    <R3,R4,R5>
+        MOV     R2,R4
+        MOV     R4,AEARG+AE.DLN
+        MOV     #CTXLO,R0
+        JSR     PC,CANINI
+        MOV     #CTXHI,R0
+        JSR     PC,CANINI
+        MOV     #BUFLO,R0
+        JSR     PC,CANINI
+        MOV     #BUFHI,R0
+        JSR     PC,CANINI
+
+        ; Plaintext byte i = i mod 256; the round trip restores it.
+        MOV     #BUF,R0
+        CLR     R1
+        MOV     R4,R2
+        BEQ     20$
+10$:    MOVB    R1,(R0)+
+        INC     R1
+        SOB     R2,10$
+20$:    MOV     2.(SP),R5             ; saved iteration count
+        DIR$    #GTIMB
+30$:    MOV     #AEARG,R0
+        JSR     PC,AEXENC
+        MOV     #AEARG,R0
+        JSR     PC,AEXDEC
+        SOB     R5,30$
+        MOV     R0,STATUS
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        MOV     R0,TIKLO
+        MOV     R1,TIKHI
+        MOV     R2,TPS
+        TST     STATUS
+        BNE     80$
+
+        MOV     #BUF,R0
+        CLR     R1
+        MOV     R4,R2
+        BEQ     50$
+40$:    CMPB    (R0)+,R1
+        BNE     80$
+        INC     R1
+        SOB     R2,40$
+50$:    MOV     #BUF,R0
+        ADD     R4,R0
+        MOV     4.(SP),R1             ; saved expected-tag pointer
+        JSR     PC,CHK16
+        TST     R0
+        BNE     80$
+        MOV     #CTXLO,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        MOV     #CTXHI,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        MOV     #BUFLO,R0
+        JSR     PC,CANCHK
+        TST     R0
+        BNE     80$
+        MOV     #BUFHI,R0
+        JSR     PC,CANCHK
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    POP     <R5,R4,R3>
+        RETURN
+
+        .ENABL  LSB
+CHK16:
+        MOV     #16.,R2
+10$:    CMPB    (R0)+,(R1)+
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+
+        .ENABL  LSB
+CANINI:
+        PUSH    <R1>
+        MOV     #CNRSZ,R1
+10$:    MOV     #CNRWD,(R0)+
+        SOB     R1,10$
+90$:    POP     <R1>
+        RETURN
+
+        .ENABL  LSB
+CANCHK:
+        MOV     #CNRSZ,R2
+10$:    CMP     (R0)+,#CNRWD
+        BNE     80$
+        SOB     R2,10$
+        CLR     R0
+        BR      90$
+80$:    MOV     #1.,R0
+90$:    RETURN
+
+; GTIM$ delta across second/minute/hour boundaries, from tstpperf.mac.
+        .ENABL  LSB
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1
+        MOV     TMEND+G.TICP,R2
+        MOV     R1,R0
+        MUL     R2,R0
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3
+        MOV     R1,R0
+        MOV     R3,R1
+90$:    POP     <R4,R3>
+        RETURN
+        .END    START

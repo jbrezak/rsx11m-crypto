@@ -1,0 +1,156 @@
+.TITLE  THSH1 HMAC-SHA1 tests
+.IDENT  /V01.0/
+
+.INCLUDE /CRYPTO.INC/
+
+.LIBRARY /LB:[1,1]BQTMAC/
+.MCALL  EXIT$S, .MSG
+
+.PSECT  DATA,D,RW
+.EVEN
+
+CTX:    .BLKB   HS1CSZ
+OUT:    .BLKB   20.
+HEXBUF: .BLKB   41.
+        .EVEN
+
+; Test Case 1 - RFC 2202
+KEYT01:      .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+             .BYTE   ^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B,^X0B
+             .EVEN
+KLEN01       = 20.
+MSGT01:      .ASCIZ  /Hi There/
+        .EVEN
+LENT01       = 8.
+EXPT01:      .ASCIZ  /B617318655057264E28BC0B6FB378C8EF146BE00/
+        .EVEN
+
+; Test Case 2 - RFC 2202
+KEYT02:      .ASCIZ  /Jefe/
+        .EVEN
+KLEN02       = 4.
+MSGT02:      .ASCIZ  /what do ya want for nothing?/
+        .EVEN
+LENT02       = 28.
+EXPT02:      .ASCIZ  /EFFCDF6AE5EB2FA2D27416D5F184DF9C259A7C79/
+        .EVEN
+
+; Test Case 3 - RFC 2202
+KEYT03:      .REPT   20.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN03       = 20.
+MSGT03:      .REPT   50.
+             .BYTE   ^X0DD
+             .ENDR
+             .EVEN
+LENT03       = 50.
+EXPT03:      .ASCIZ  /125D7342B9AC11CD91A39AF48AA17B4F63F175D3/
+        .EVEN
+
+; Test Case 4 - RFC 2202
+KEYT04:      .BYTE   ^X01,^X02,^X03,^X04,^X05,^X06,^X07,^X08,^X09,^X0A
+             .BYTE   ^X0B,^X0C,^X0D,^X0E,^X0F,^X10,^X11,^X12,^X13,^X14
+             .BYTE   ^X15,^X16,^X17,^X18,^X19
+        .EVEN
+KLEN04       = 25.
+MSGT04:      .REPT   50.
+             .BYTE   ^X0CD
+             .ENDR
+             .EVEN
+LENT04       = 50.
+EXPT04:      .ASCIZ  /4C9007F4026250C6BC8414F9BF50C86C2D7235DA/
+        .EVEN
+
+; Test Case 5 - RFC 2202 (full digest)
+KEYT05:      .REPT   20.
+             .BYTE   ^X0C
+             .ENDR
+             .EVEN
+KLEN05       = 20.
+MSGT05:      .ASCIZ  /Test With Truncation/
+        .EVEN
+LENT05       = 20.
+EXPT05:      .ASCIZ  /4C1A03424B55E07FE7F27BE1D58BB9324A9A5A04/
+        .EVEN
+
+; Test Case 6 - RFC 2202 (Large key)
+KEYT06:      .REPT   80.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN06       = 80.
+MSGT06:      .ASCIZ  /Test Using Larger Than Block-Size Key - Hash Key First/
+        .EVEN
+LENT06       = 54.
+EXPT06:      .ASCIZ  /AA4AE5E15272D00E95705637CE8A3B55ED402112/
+        .EVEN
+
+; Test Case 7 - RFC 2202 (Large key and data)
+KEYT07:      .REPT   80.
+             .BYTE   ^X0AA
+             .ENDR
+             .EVEN
+KLEN07       = 80.
+MSGT07:      .ASCII  /Test Using Larger Than Block-Size Key and Larger/
+             .ASCIZ  / Than One Block-Size Data/
+        .EVEN
+LENT07       = 73.
+EXPT07:      .ASCIZ  /E8E99D0F45237D786D6BBAA7965C7808BBFF1A91/
+        .EVEN
+
+
+LABT01:      .ASCIZ  /TC1: HMAC-SHA1(Hi There)/
+        .EVEN
+LABT02:      .ASCIZ  /TC2: HMAC-SHA1(Jefe)/
+        .EVEN
+LABT03:      .ASCIZ  /TC3: HMAC-SHA1(0xAA*20, 0xDD*50)/
+        .EVEN
+LABT04:      .ASCIZ  /TC4: HMAC-SHA1(0x01..0x19, 0xCD*50)/
+        .EVEN
+LABT05:      .ASCIZ  /TC5: HMAC-SHA1(Test With Truncation)/
+        .EVEN
+LABT06:      .ASCIZ  /TC6: HMAC-SHA1(Large Key)/
+        .EVEN
+LABT07:      .ASCIZ  /TC7: HMAC-SHA1(Large Key&Data)/
+        .EVEN
+
+
+.MACRO THSH1 MSG,LEN,KEY,KLEN,EXP,LABEL
+        MOV     #CTX,R0
+        MOV     #KEY,R1
+        MOV     #KLEN,R2
+        JSR     PC,HMSH1I
+
+        MOV     #CTX,R0
+        MOV     #MSG,R1
+        MOV     #LEN,R2
+        JSR     PC,HMSH1U
+        MOV     #CTX,R0
+        MOV     #OUT,R1
+        JSR     PC,HMSH1F
+        MOV     #OUT,R0
+        MOV     #HEXBUF,R1
+        MOV     #40.,R2
+        JSR     PC,HEXENC
+        MOV     #LABEL,R0
+        MOV     #EXP,R1
+        MOV     #HEXBUF,R2
+        JSR     PC,VERIFY
+.ENDM
+
+        .PSECT  CODE,I,RO
+        .ENABL  LSB
+
+MAIN::
+        THSH1 MSGT01,LENT01,KEYT01,KLEN01,EXPT01,LABT01
+        THSH1 MSGT02,LENT02,KEYT02,KLEN02,EXPT02,LABT02
+        THSH1 MSGT03,LENT03,KEYT03,KLEN03,EXPT03,LABT03
+        THSH1 MSGT04,LENT04,KEYT04,KLEN04,EXPT04,LABT04
+        THSH1 MSGT05,LENT05,KEYT05,KLEN05,EXPT05,LABT05
+        THSH1 MSGT06,LENT06,KEYT06,KLEN06,EXPT06,LABT06
+        THSH1 MSGT07,LENT07,KEYT07,KLEN07,EXPT07,LABT07
+
+        EXIT$S
+        .END MAIN
