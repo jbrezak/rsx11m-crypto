@@ -35,6 +35,12 @@ SNT1    = 2792.
 SNT2    = 2824.
 SNEND   = 2856.
 
+; The multiply reuses SNHDB, finished with once k exists: a retry that
+; needs the RFC 6979 state again must not rely on it surviving.
+        .IF GT, <P25MSZ-SNSCW>
+        .ERROR ; the comb multiply overruns the P-256 sign workspace
+        .ENDC
+
         .IF GT, <SNEND-P25NSZ>
         .ERROR ; P-256 sign context size mismatch
         .ENDC
@@ -143,7 +149,7 @@ P256SN::
         ADD     #SNK,R1
         MOV     R4,R3
         ADD     #SNPNT,R3
-        JSR     PC,P25SCG
+        JSR     PC,P25SC4              ; also overwrites SNHDB: k is made
 
         MOV     R4,R1
         ADD     #SNPNT,R1

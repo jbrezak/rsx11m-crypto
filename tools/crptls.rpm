@@ -1,0 +1,28 @@
+-NAME
+CRPTLS
+CRYPTO-11 supervisor library for TLS
+-VERSION
+V1.05
+-DESCR
+; CRPTLS, the supervisor-mode crypto library for TLS.
+-DEP
+CRYPTO
+-FILES
+LB:[CRYPKG]CRPTLS.TSK=SY:[CRYPTO]CRPTLS.TSK(TLSTSK)
+LB:[CRYPKG]CRPTLS.STB=SY:[CRYPTO]CRPTLS.STB(TLSSTB)
+-BOOT
+        DFL LB:[CRYPKG]=CRYPTO$LIB/GBL
+        .TESTPARTITION CRPTLS
+        .TEST <EXSTRI> ",NSP,"
+        .IF <STRLEN> = 0 REM CRPTLS/REG
+        INS CRYPTO$LIB:CRPTLS/RON=YES
+-SHUT
+.; The region cannot be removed while a task linked to it is installed: take the consumers out first (their BOOT, or
+.; RPM BOOT, puts them back), then REM the region, so that an update installs the new, differently sized, library.
+        .IFINS WWS$$$ IFC REM TCP PORT 443
+        .IFINS WWS$$$ REM WWS$$$
+        .IFINS ...CUR REM ...CUR
+        .TESTPARTITION CRPTLS
+        .TEST <EXSTRI> ",NSP,"
+        .IF <STRLEN> <> 0 .EXIT
+        REM CRPTLS/REG

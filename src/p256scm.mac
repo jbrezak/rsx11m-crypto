@@ -115,6 +115,8 @@ G2Y15 = 047743
 ; Input:
 ;   R0 = destination, 64 bytes
 ;----------------------------------------------------------------------
+; P25GEN -- load the affine generator: R0 = 64-byte destination.
+P25GEN::
 SCLG:
         .ENABL  LSB
         MOV     #G2X00,(R0)
@@ -1806,5 +1808,668 @@ P25SCG::
         MOV     (SP)+,R1
         MOV     (SP)+,R0
         RETURN
+
+;----------------------------------------------------------------------
+; P25SC4 -- fixed-generator multiply by a four-tooth comb
+;
+; As P25SCG, with 64 doubles and 64 mixed adds in place of 256 and 86.
+; Each round takes scalar bits i, i+64, i+128 and i+192.  Constant time:
+; the select reads all 15 entries.  Needs P25MSZ bytes, more than
+; P25SCG, so it serves callers that have them to spare (P256SN).
+;
+; Inputs:
+;   R0 = P25MSZ-byte caller workspace
+;   R1 = scalar, 32 bytes little-endian, below n
+;   R3 = affine result, 64 bytes
+;
+; Layout: P25JDB/MADDGA workspace 0, accumulator 714, double 810,
+; sum 906, selected entry 1002, table 1066 (960 bytes).
+;----------------------------------------------------------------------
+CMACC   = 714.
+CMDBL   = 810.
+CMADD   = 906.
+CMSEL   = 1002.
+CMTAB   = 1066.
+CMEND   = 2026.
+
+        .IF NE, <CMEND-P25MSZ>
+        .ERROR ; P25MSZ does not match the comb layout
+        .ENDC
+
+P25SC4::
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R4,-(SP)
+        MOV     R5,-(SP)
+        MOV     10.(SP),R4              ; R4 = workspace base
+
+        MOV     R4,R0
+        ADD     #CMTAB,R0
+        JSR     PC,P25CMB
+        MOV     R4,R1
+        ADD     #CMACC,R1
+        JSR     PC,SCJZER               ; Q = infinity
+        MOV     #63.,-(SP)              ; (SP) = round's low bit index
+
+10$:    MOV     R4,R0
+        MOV     R4,R1
+        ADD     #CMACC,R1
+        MOV     R4,R3
+        ADD     #CMDBL,R3
+        JSR     PC,P25JDB               ; D = 2*Q
+
+        MOV     10.(SP),R1              ; scalar
+        MOV     (SP),R2
+        ADD     #192.,R2
+        CLR     R5                      ; R5 = table index
+        MOV     #4.,R3
+20$:    JSR     PC,EXTRBT
+        ASL     R5
+        BIS     R0,R5
+        SUB     #64.,R2
+        SOB     R3,20$
+
+        MOV     R5,-(SP)                ; (SP) = index, 2.(SP) = bit
+        JSR     PC,CMSELE
+
+        MOV     R4,R0
+        MOV     R4,R1
+        ADD     #CMDBL,R1
+        MOV     R4,R2
+        ADD     #CMSEL,R2
+        MOV     R4,R3
+        ADD     #CMADD,R3
+        JSR     PC,MADDGA               ; A = D + entry
+
+        MOV     (SP)+,R0
+        SUB     #1.,R0                  ; C set if the index is zero
+        MOV     #1.,R3                  ; keeps C
+        SBC     R3                      ; R3 = index is nonzero
+        MOV     R4,R1
+        ADD     #CMDBL,R1
+        MOV     R4,R2
+        ADD     #CMADD,R2
+        JSR     PC,PTCSJ                ; if nonzero: D <-> A
+
+        MOV     R4,R1
+        ADD     #CMDBL,R1
+        MOV     R4,R2
+        ADD     #CMACC,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY                ; Q = D
+        DEC     (SP)
+        BPL     10$
+        TST     (SP)+
+
+        MOV     R4,R0
+        MOV     R4,R1
+        ADD     #CMACC,R1
+        MOV     4.(SP),R2               ; affine output
+        JSR     PC,P256AFF
+
+        MOV     (SP)+,R5
+        MOV     (SP)+,R4
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CMSELE -- copy table entry R5 to CMSEL, reading every entry
+;
+; Index 0 takes entry 1, whose sum the caller discards.
+;
+; Inputs:
+;   R4 = workspace base
+;   R5 = index, 0..15
+;
+; Clobbers R0-R3 and R5.
+;----------------------------------------------------------------------
+CMSELE:
+        .ENABL  LSB
+        MOV     R5,R0
+        SUB     #1.,R0                  ; C set if the index is zero
+        ADC     R5                      ; then take entry 1
+        MOV     R4,R1
+        ADD     #CMSEL,R1
+        MOV     #32.,R0
+10$:    CLR     (R1)+
+        SOB     R0,10$
+        MOV     R4,R1
+        ADD     #CMTAB,R1               ; R1 runs through the table
+        MOV     #1.,-(SP)               ; (SP) = entry number
+20$:    MOV     (SP),R3
+        XOR     R5,R3
+        SUB     #1.,R3                  ; C set if this is the entry
+        MOV     #0,R3                   ; keeps C
+        ADC     R3
+        DEC     R3                      ; bits to clear: 0, or all
+        MOV     R4,R2
+        ADD     #CMSEL,R2
+        .REPT   32.
+        MOV     (R1)+,R0
+        BIC     R3,R0
+        BIS     R0,(R2)+
+        .ENDR
+        INC     (SP)
+        CMP     (SP),#15.
+        BLOS    20$
+        TST     (SP)+
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; P25CMB -- load the comb table: entry j (1..15) is the sum of
+; 2^(64*t) * G over the set bits t of j, affine x then y.  Constants are
+; immediates: a supervisor library may hold no data.
+;
+; Input:
+;   R0 = 960-byte destination (clobbered)
+;----------------------------------------------------------------------
+P25CMB:
+        .ENABL  LSB
+        ; entry 1.
+        MOV     #141226,(R0)+
+        MOV     #154230,(R0)+
+        MOV     #034505,(R0)+
+        MOV     #172241,(R0)+
+        MOV     #031640,(R0)+
+        MOV     #026753,(R0)+
+        MOV     #076601,(R0)+
+        MOV     #073403,(R0)+
+        MOV     #040362,(R0)+
+        MOV     #061644,(R0)+
+        MOV     #163345,(R0)+
+        MOV     #174274,(R0)+
+        MOV     #041107,(R0)+
+        MOV     #160454,(R0)+
+        MOV     #150762,(R0)+
+        MOV     #065427,(R0)+
+        MOV     #050765,(R0)+
+        MOV     #033677,(R0)+
+        MOV     #040150,(R0)+
+        MOV     #145666,(R0)+
+        MOV     #057316,(R0)+
+        MOV     #065461,(R0)+
+        MOV     #031527,(R0)+
+        MOV     #025716,(R0)+
+        MOV     #117026,(R0)+
+        MOV     #076017,(R0)+
+        MOV     #165512,(R0)+
+        MOV     #107347,(R0)+
+        MOV     #077633,(R0)+
+        MOV     #177032,(R0)+
+        MOV     #041342,(R0)+
+        MOV     #047743,(R0)+
+        ; entry 2.
+        MOV     #155543,(R0)+
+        MOV     #107024,(R0)+
+        MOV     #056264,(R0)+
+        MOV     #110347,(R0)+
+        MOV     #017576,(R0)+
+        MOV     #126545,(R0)+
+        MOV     #035652,(R0)+
+        MOV     #024511,(R0)+
+        MOV     #022736,(R0)+
+        MOV     #031156,(R0)+
+        MOV     #054456,(R0)+
+        MOV     #102222,(R0)+
+        MOV     #125245,(R0)+
+        MOV     #024021,(R0)+
+        MOV     #021274,(R0)+
+        MOV     #007650,(R0)+
+        MOV     #027347,(R0)+
+        MOV     #057506,(R0)+
+        MOV     #022124,(R0)+
+        MOV     #162021,(R0)+
+        MOV     #101365,(R0)+
+        MOV     #050376,(R0)+
+        MOV     #123120,(R0)+
+        MOV     #032261,(R0)+
+        MOV     #014213,(R0)+
+        MOV     #131737,(R0)+
+        MOV     #152274,(R0)+
+        MOV     #067512,(R0)+
+        MOV     #124015,(R0)+
+        MOV     #172733,(R0)+
+        MOV     #045350,(R0)+
+        MOV     #137764,(R0)+
+        ; entry 3.
+        MOV     #111257,(R0)+
+        MOV     #004571,(R0)+
+        MOV     #016342,(R0)+
+        MOV     #111471,(R0)+
+        MOV     #170772,(R0)+
+        MOV     #006465,(R0)+
+        MOV     #114375,(R0)+
+        MOV     #164554,(R0)+
+        MOV     #023611,(R0)+
+        MOV     #112740,(R0)+
+        MOV     #140336,(R0)+
+        MOV     #131127,(R0)+
+        MOV     #071157,(R0)+
+        MOV     #104726,(R0)+
+        MOV     #045674,(R0)+
+        MOV     #030012,(R0)+
+        MOV     #023640,(R0)+
+        MOV     #140201,(R0)+
+        MOV     #121221,(R0)+
+        MOV     #125124,(R0)+
+        MOV     #003245,(R0)+
+        MOV     #124730,(R0)+
+        MOV     #167255,(R0)+
+        MOV     #055661,(R0)+
+        MOV     #036157,(R0)+
+        MOV     #177436,(R0)+
+        MOV     #155445,(R0)+
+        MOV     #077435,(R0)+
+        MOV     #043104,(R0)+
+        MOV     #150233,(R0)+
+        MOV     #143740,(R0)+
+        MOV     #071252,(R0)+
+        ; entry 4.
+        MOV     #136605,(R0)+
+        MOV     #153611,(R0)+
+        MOV     #047711,(R0)+
+        MOV     #053710,(R0)+
+        MOV     #165303,(R0)+
+        MOV     #141227,(R0)+
+        MOV     #177575,(R0)+
+        MOV     #176065,(R0)+
+        MOV     #073156,(R0)+
+        MOV     #104306,(R0)+
+        MOV     #027725,(R0)+
+        MOV     #175630,(R0)+
+        MOV     #057147,(R0)+
+        MOV     #167333,(R0)+
+        MOV     #071633,(R0)+
+        MOV     #042175,(R0)+
+        MOV     #055462,(R0)+
+        MOV     #071342,(R0)+
+        MOV     #031711,(R0)+
+        MOV     #006176,(R0)+
+        MOV     #162400,(R0)+
+        MOV     #123772,(R0)+
+        MOV     #115625,(R0)+
+        MOV     #036464,(R0)+
+        MOV     #127767,(R0)+
+        MOV     #035112,(R0)+
+        MOV     #116625,(R0)+
+        MOV     #160456,(R0)+
+        MOV     #030756,(R0)+
+        MOV     #101501,(R0)+
+        MOV     #022653,(R0)+
+        MOV     #026510,(R0)+
+        ; entry 5.
+        MOV     #033177,(R0)+
+        MOV     #025035,(R0)+
+        MOV     #116223,(R0)+
+        MOV     #011624,(R0)+
+        MOV     #010667,(R0)+
+        MOV     #015012,(R0)+
+        MOV     #136453,(R0)+
+        MOV     #167577,(R0)+
+        MOV     #176140,(R0)+
+        MOV     #134435,(R0)+
+        MOV     #003213,(R0)+
+        MOV     #156706,(R0)+
+        MOV     #071377,(R0)+
+        MOV     #105234,(R0)+
+        MOV     #014462,(R0)+
+        MOV     #167625,(R0)+
+        MOV     #154250,(R0)+
+        MOV     #071566,(R0)+
+        MOV     #032647,(R0)+
+        MOV     #014540,(R0)+
+        MOV     #013500,(R0)+
+        MOV     #112712,(R0)+
+        MOV     #035410,(R0)+
+        MOV     #021430,(R0)+
+        MOV     #020634,(R0)+
+        MOV     #001054,(R0)+
+        MOV     #114007,(R0)+
+        MOV     #140756,(R0)+
+        MOV     #026233,(R0)+
+        MOV     #076673,(R0)+
+        MOV     #117703,(R0)+
+        MOV     #060436,(R0)+
+        ; entry 6.
+        MOV     #172274,(R0)+
+        MOV     #005527,(R0)+
+        MOV     #130622,(R0)+
+        MOV     #145342,(R0)+
+        MOV     #136066,(R0)+
+        MOV     #143311,(R0)+
+        MOV     #157536,(R0)+
+        MOV     #024466,(R0)+
+        MOV     #034277,(R0)+
+        MOV     #160422,(R0)+
+        MOV     #062202,(R0)+
+        MOV     #076752,(R0)+
+        MOV     #172730,(R0)+
+        MOV     #075521,(R0)+
+        MOV     #061571,(R0)+
+        MOV     #052406,(R0)+
+        MOV     #113114,(R0)+
+        MOV     #032212,(R0)+
+        MOV     #161026,(R0)+
+        MOV     #042377,(R0)+
+        MOV     #175741,(R0)+
+        MOV     #155736,(R0)+
+        MOV     #152566,(R0)+
+        MOV     #117663,(R0)+
+        MOV     #050345,(R0)+
+        MOV     #106635,(R0)+
+        MOV     #040001,(R0)+
+        MOV     #005372,(R0)+
+        MOV     #134121,(R0)+
+        MOV     #105354,(R0)+
+        MOV     #062204,(R0)+
+        MOV     #012561,(R0)+
+        ; entry 7.
+        MOV     #157001,(R0)+
+        MOV     #176134,(R0)+
+        MOV     #145377,(R0)+
+        MOV     #162216,(R0)+
+        MOV     #057446,(R0)+
+        MOV     #006561,(R0)+
+        MOV     #102347,(R0)+
+        MOV     #076315,(R0)+
+        MOV     #041621,(R0)+
+        MOV     #172076,(R0)+
+        MOV     #172203,(R0)+
+        MOV     #121350,(R0)+
+        MOV     #040752,(R0)+
+        MOV     #131021,(R0)+
+        MOV     #073505,(R0)+
+        MOV     #165535,(R0)+
+        MOV     #032171,(R0)+
+        MOV     #071432,(R0)+
+        MOV     #013742,(R0)+
+        MOV     #145311,(R0)+
+        MOV     #133105,(R0)+
+        MOV     #024104,(R0)+
+        MOV     #026376,(R0)+
+        MOV     #102762,(R0)+
+        MOV     #066356,(R0)+
+        MOV     #054000,(R0)+
+        MOV     #163241,(R0)+
+        MOV     #004620,(R0)+
+        MOV     #140573,(R0)+
+        MOV     #155754,(R0)+
+        MOV     #071353,(R0)+
+        MOV     #165375,(R0)+
+        ; entry 8.
+        MOV     #024276,(R0)+
+        MOV     #030467,(R0)+
+        MOV     #007773,(R0)+
+        MOV     #066362,(R0)+
+        MOV     #134512,(R0)+
+        MOV     #121706,(R0)+
+        MOV     #112621,(R0)+
+        MOV     #113103,(R0)+
+        MOV     #057705,(R0)+
+        MOV     #042061,(R0)+
+        MOV     #177603,(R0)+
+        MOV     #023466,(R0)+
+        MOV     #111166,(R0)+
+        MOV     #123604,(R0)+
+        MOV     #113167,(R0)+
+        MOV     #123323,(R0)+
+        MOV     #172764,(R0)+
+        MOV     #141527,(R0)+
+        MOV     #134063,(R0)+
+        MOV     #171272,(R0)+
+        MOV     #002633,(R0)+
+        MOV     #021204,(R0)+
+        MOV     #111014,(R0)+
+        MOV     #101112,(R0)+
+        MOV     #166337,(R0)+
+        MOV     #026447,(R0)+
+        MOV     #135275,(R0)+
+        MOV     #063270,(R0)+
+        MOV     #104026,(R0)+
+        MOV     #115413,(R0)+
+        MOV     #102164,(R0)+
+        MOV     #063517,(R0)+
+        ; entry 9.
+        MOV     #105076,(R0)+
+        MOV     #063574,(R0)+
+        MOV     #106004,(R0)+
+        MOV     #026764,(R0)+
+        MOV     #122553,(R0)+
+        MOV     #001003,(R0)+
+        MOV     #027410,(R0)+
+        MOV     #072340,(R0)+
+        MOV     #177333,(R0)+
+        MOV     #134307,(R0)+
+        MOV     #057575,(R0)+
+        MOV     #030605,(R0)+
+        MOV     #156655,(R0)+
+        MOV     #071311,(R0)+
+        MOV     #117166,(R0)+
+        MOV     #047166,(R0)+
+        MOV     #135660,(R0)+
+        MOV     #134044,(R0)+
+        MOV     #060545,(R0)+
+        MOV     #122303,(R0)+
+        MOV     #021245,(R0)+
+        MOV     #035621,(R0)+
+        MOV     #160557,(R0)+
+        MOV     #175632,(R0)+
+        MOV     #071201,(R0)+
+        MOV     #003224,(R0)+
+        MOV     #002562,(R0)+
+        MOV     #017300,(R0)+
+        MOV     #003143,(R0)+
+        MOV     #157203,(R0)+
+        MOV     #110202,(R0)+
+        MOV     #041271,(R0)+
+        ; entry 10.
+        MOV     #064271,(R0)+
+        MOV     #156650,(R0)+
+        MOV     #050520,(R0)+
+        MOV     #067371,(R0)+
+        MOV     #160461,(R0)+
+        MOV     #116014,(R0)+
+        MOV     #117171,(R0)+
+        MOV     #150770,(R0)+
+        MOV     #142170,(R0)+
+        MOV     #004241,(R0)+
+        MOV     #016240,(R0)+
+        MOV     #077734,(R0)+
+        MOV     #160115,(R0)+
+        MOV     #016154,(R0)+
+        MOV     #107366,(R0)+
+        MOV     #074207,(R0)+
+        MOV     #154566,(R0)+
+        MOV     #017740,(R0)+
+        MOV     #134422,(R0)+
+        MOV     #116142,(R0)+
+        MOV     #106517,(R0)+
+        MOV     #136740,(R0)+
+        MOV     #053416,(R0)+
+        MOV     #065316,(R0)+
+        MOV     #116757,(R0)+
+        MOV     #011060,(R0)+
+        MOV     #012054,(R0)+
+        MOV     #157123,(R0)+
+        MOV     #141441,(R0)+
+        MOV     #075562,(R0)+
+        MOV     #037535,(R0)+
+        MOV     #133313,(R0)+
+        ; entry 11.
+        MOV     #032563,(R0)+
+        MOV     #141432,(R0)+
+        MOV     #017322,(R0)+
+        MOV     #077631,(R0)+
+        MOV     #132226,(R0)+
+        MOV     #152517,(R0)+
+        MOV     #156533,(R0)+
+        MOV     #055602,(R0)+
+        MOV     #176256,(R0)+
+        MOV     #100457,(R0)+
+        MOV     #051040,(R0)+
+        MOV     #054534,(R0)+
+        MOV     #011207,(R0)+
+        MOV     #070553,(R0)+
+        MOV     #136115,(R0)+
+        MOV     #006210,(R0)+
+        MOV     #126250,(R0)+
+        MOV     #057510,(R0)+
+        MOV     #137543,(R0)+
+        MOV     #035127,(R0)+
+        MOV     #062363,(R0)+
+        MOV     #157445,(R0)+
+        MOV     #100764,(R0)+
+        MOV     #076201,(R0)+
+        MOV     #163252,(R0)+
+        MOV     #116004,(R0)+
+        MOV     #132663,(R0)+
+        MOV     #014321,(R0)+
+        MOV     #016706,(R0)+
+        MOV     #171620,(R0)+
+        MOV     #157243,(R0)+
+        MOV     #156535,(R0)+
+        ; entry 12.
+        MOV     #126414,(R0)+
+        MOV     #037162,(R0)+
+        MOV     #074773,(R0)+
+        MOV     #164552,(R0)+
+        MOV     #074457,(R0)+
+        MOV     #041272,(R0)+
+        MOV     #121214,(R0)+
+        MOV     #041640,(R0)+
+        MOV     #044763,(R0)+
+        MOV     #004076,(R0)+
+        MOV     #122043,(R0)+
+        MOV     #167740,(R0)+
+        MOV     #072146,(R0)+
+        MOV     #065461,(R0)+
+        MOV     #042257,(R0)+
+        MOV     #064363,(R0)+
+        MOV     #046512,(R0)+
+        MOV     #037662,(R0)+
+        MOV     #013733,(R0)+
+        MOV     #146776,(R0)+
+        MOV     #143046,(R0)+
+        MOV     #070765,(R0)+
+        MOV     #176042,(R0)+
+        MOV     #063213,(R0)+
+        MOV     #077763,(R0)+
+        MOV     #022326,(R0)+
+        MOV     #154474,(R0)+
+        MOV     #060116,(R0)+
+        MOV     #005040,(R0)+
+        MOV     #174124,(R0)+
+        MOV     #142005,(R0)+
+        MOV     #030671,(R0)+
+        ; entry 13.
+        MOV     #027177,(R0)+
+        MOV     #121130,(R0)+
+        MOV     #043611,(R0)+
+        MOV     #151553,(R0)+
+        MOV     #116050,(R0)+
+        MOV     #047303,(R0)+
+        MOV     #010024,(R0)+
+        MOV     #006432,(R0)+
+        MOV     #153640,(R0)+
+        MOV     #166672,(R0)+
+        MOV     #061303,(R0)+
+        MOV     #063074,(R0)+
+        MOV     #016671,(R0)+
+        MOV     #067506,(R0)+
+        MOV     #137513,(R0)+
+        MOV     #040122,(R0)+
+        MOV     #022753,(R0)+
+        MOV     #014215,(R0)+
+        MOV     #023703,(R0)+
+        MOV     #021532,(R0)+
+        MOV     #146133,(R0)+
+        MOV     #114677,(R0)+
+        MOV     #171471,(R0)+
+        MOV     #163444,(R0)+
+        MOV     #006310,(R0)+
+        MOV     #070727,(R0)+
+        MOV     #163275,(R0)+
+        MOV     #103053,(R0)+
+        MOV     #176141,(R0)+
+        MOV     #110260,(R0)+
+        MOV     #046521,(R0)+
+        MOV     #177317,(R0)+
+        ; entry 14.
+        MOV     #147654,(R0)+
+        MOV     #120724,(R0)+
+        MOV     #066020,(R0)+
+        MOV     #072064,(R0)+
+        MOV     #123644,(R0)+
+        MOV     #102446,(R0)+
+        MOV     #056300,(R0)+
+        MOV     #127737,(R0)+
+        MOV     #177572,(R0)+
+        MOV     #173053,(R0)+
+        MOV     #001250,(R0)+
+        MOV     #011062,(R0)+
+        MOV     #162032,(R0)+
+        MOV     #144002,(R0)+
+        MOV     #135342,(R0)+
+        MOV     #017335,(R0)+
+        MOV     #174104,(R0)+
+        MOV     #153003,(R0)+
+        MOV     #127455,(R0)+
+        MOV     #107640,(R0)+
+        MOV     #014427,(R0)+
+        MOV     #046160,(R0)+
+        MOV     #065576,(R0)+
+        MOV     #033340,(R0)+
+        MOV     #031640,(R0)+
+        MOV     #071733,(R0)+
+        MOV     #172122,(R0)+
+        MOV     #006105,(R0)+
+        MOV     #136374,(R0)+
+        MOV     #053016,(R0)+
+        MOV     #046606,(R0)+
+        MOV     #041420,(R0)+
+        ; entry 15.
+        MOV     #074345,(R0)+
+        MOV     #006435,(R0)+
+        MOV     #132421,(R0)+
+        MOV     #113025,(R0)+
+        MOV     #072113,(R0)+
+        MOV     #022704,(R0)+
+        MOV     #157062,(R0)+
+        MOV     #063260,(R0)+
+        MOV     #033072,(R0)+
+        MOV     #065257,(R0)+
+        MOV     #043373,(R0)+
+        MOV     #005112,(R0)+
+        MOV     #121034,(R0)+
+        MOV     #102367,(R0)+
+        MOV     #023264,(R0)+
+        MOV     #132216,(R0)+
+        MOV     #015455,(R0)+
+        MOV     #020640,(R0)+
+        MOV     #130366,(R0)+
+        MOV     #003353,(R0)+
+        MOV     #007630,(R0)+
+        MOV     #105573,(R0)+
+        MOV     #162004,(R0)+
+        MOV     #140004,(R0)+
+        MOV     #173150,(R0)+
+        MOV     #177326,(R0)+
+        MOV     #015715,(R0)+
+        MOV     #062023,(R0)+
+        MOV     #036653,(R0)+
+        MOV     #046515,(R0)+
+        MOV     #012500,(R0)+
+        MOV     #175300,(R0)+
+        RETURN
+        .DSABL  LSB
 
         .END

@@ -342,6 +342,127 @@
       ]
     },
     {
+      "name": "tstnperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/sha256.mac",
+        "src/hmsha256.mac",
+        "src/hmacdrbg.mac",
+        "src/p256fld.mac",
+        "src/p256sca.mac",
+        "src/p256pt.mac",
+        "src/p256scm.mac",
+        "src/p256sn.mac",
+        "test/tstnperf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstnperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256sn_perf",
+          "command": "run tstnperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 900000
+        }
+      ]
+    },
+    {
+      "name": "tstvperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/m32ops.mac",
+        "src/p256fld.mac",
+        "src/p256sca.mac",
+        "src/p256pt.mac",
+        "src/p256scm.mac",
+        "src/p256vr.mac",
+        "test/tstvperf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstvperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "p256vr_perf",
+          "command": "run tstvperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 1200000
+        }
+      ]
+    },
+    {
+      "name": "tstxperf",
+      "remoteRoot": "SY:[CRYPTO]",
+      "sources": [
+        "src/fldmath.mac",
+        "src/x25519.mac",
+        "test/tstxperf.mac"
+      ],
+      "includeFiles": [
+        "src/crypto.inc"
+      ],
+      "tkb": {
+        "task": "tstxperf",
+        "libs": [
+          "lb:[1,1]bqtlib"
+        ]
+      },
+      "configs": {
+        "DBG": {
+          "tkb": {
+            "taskSwitches": [
+              "DA"
+            ]
+          }
+        }
+      },
+      "tests": [
+        {
+          "name": "x25519_perf",
+          "command": "run tstxperf",
+          "expect": "Result: ALL TESTS PASSED",
+          "failIf": "FAIL",
+          "timeoutMs": 600000
+        }
+      ]
+    },
+    {
       "name": "tstp251",
       "remoteRoot": "SY:[CRYPTO]",
       "sources": [
@@ -1087,7 +1208,8 @@
       ],
       "includeFiles": [
         "src/crypto.inc",
-        "test/kemvec.inc"
+        "test/kemvec.inc",
+        "test/kemkvec.inc"
       ],
       "dependsOn": [
         "crypto"
@@ -2830,8 +2952,8 @@
         },
         {
           "name": "registration_lookup",
-          "command": "DNS -T A relic.home 192.168.0.20",
-          "expect": "relic.home has address 192.168.0.193",
+          "command": "DNS -T A host.example 192.0.2.20",
+          "expect": "host.example has address 192.0.2.193",
           "dependsOn": [
             "signed_a_update"
           ],
@@ -3071,6 +3193,9 @@
       "remoteRoot": "SY:[CRYPTO]",
       "sources": [
         "tools/crypto.rpm",
+        "tools/crpssh.rpm",
+        "tools/crptls.rpm",
+        "tools/crpsmb.rpm",
         "tools/dnsupd.rpm"
       ],
       "additionalFiles": []

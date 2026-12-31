@@ -38,6 +38,24 @@ VRT1    = 2104.
 VRT2    = 2136.
 VREND   = 2168.
 
+; The joint multiply in VRSSW (VRDSM).  P25JDB and P25JAD take the first
+; P25CSZ bytes as their workspace.
+DSWS    = 0.
+DSA     = 714.                  ; accumulator and spare, exchanged
+DSB     = 810.
+DSG     = 906.                  ; G and Q, Jacobian with Z = 1
+DSQ     = 1002.
+DSNEG   = 1098.                 ; negated point
+DSZERO  = 1194.
+DSN1    = 1226.                 ; 3*u1 and u1, 17 words each
+DSN2    = 1294.                 ; 3*u2 and u2
+DSEND   = 1362.
+NFK     = 34.                   ; offset of k after 3k
+
+        .IF GT, <DSEND-P25SSZ>
+        .ERROR ; P-256 joint multiply area overflows the scalar area
+        .ENDC
+
         .IF GT, <VREND-P25VSZ>
         .ERROR ; P-256 verify context size mismatch
         .ENDC
@@ -136,29 +154,6 @@ VREQ32:
         RETURN
 
 ;----------------------------------------------------------------------
-; VRJAC1 -- write affine X/Y plus Z=1 as Jacobian output
-;
-; Inputs:
-;   R1 = affine point
-;   R2 = Jacobian destination
-;----------------------------------------------------------------------
-VRJAC1:
-        .ENABL  LSB
-        MOV     R1,-(SP)
-        MOV     R2,-(SP)
-        JSR     PC,MPCPY
-        MOV     2.(SP),R1
-        ADD     #32.,R1
-        MOV     (SP),R2
-        ADD     #32.,R2
-        JSR     PC,MPCPY
-        MOV     (SP),R1
-        ADD     #64.,R1
-        JSR     PC,VRONE
-        ADD     #4.,SP
-        RETURN
-
-;----------------------------------------------------------------------
 ; VRREDN -- reduce a 256-bit value modulo n when value < 2n
 ;
 ; Inputs:
@@ -198,6 +193,225 @@ VRHLE:
         SUB     #32.,R1
         JSR     PC,BREV32
         RETURN
+
+;----------------------------------------------------------------------
+; VRSUM3 -- 17-word add, for the NAF of a scalar
+;
+; Inputs:
+;   R1 = source
+;   R2 = destination, added to in place
+;
+; Clobbers R0-R3.
+;----------------------------------------------------------------------
+VRSUM3:
+        .ENABL  LSB
+        CLR     R3                      ; carry
+        MOV     #17.,-(SP)
+10$:    MOV     (R2),R0
+        ADD     R3,R0
+        MOV     #0,R3                   ; keeps the carry, CLR would not
+        ADC     R3
+        ADD     (R1)+,R0
+        ADC     R3
+        MOV     R0,(R2)+
+        DEC     (SP)
+        BNE     10$
+        TST     (SP)+
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; VRNAFI -- prepare one scalar: k zero-extended to 17 words, and 3k
+;
+; Inputs:
+;   R1 = scalar, 16 words
+;   R5 = destination: 3k (17 words) then k (17 words)
+;
+; Clobbers R0-R3.
+;----------------------------------------------------------------------
+VRNAFI:
+        .ENABL  LSB
+        MOV     R5,R2
+        ADD     #NFK,R2
+        MOV     #16.,R0
+10$:    MOV     (R1)+,(R2)+
+        DEC     R0
+        BNE     10$
+        CLR     (R2)
+        MOV     R5,R2                   ; 3k = k
+        MOV     R5,R1
+        ADD     #NFK,R1
+        MOV     #17.,R0
+20$:    MOV     (R1)+,(R2)+
+        DEC     R0
+        BNE     20$
+        MOV     R5,R1                   ; + k
+        ADD     #NFK,R1
+        MOV     R5,R2
+        JSR     PC,VRSUM3
+        MOV     R5,R1                   ; + k
+        ADD     #NFK,R1
+        MOV     R5,R2
+        JSR     PC,VRSUM3
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; VRNAFA -- add one scalar's digit times its point to the accumulator
+;
+; The NAF digit of k at position i is bit i+1 of 3k less bit i+1 of k:
+; -1, 0 or +1.  Variable time: verification handles public data only.
+;
+; Inputs:
+;   R4 = workspace base
+;   R5 = 3k and k, from VRNAFI
+;   2.(SP) = i + 1
+;   4.(SP) = accumulator, 6.(SP) = spare; exchanged after an add
+;   R0 = point P (Jacobian)
+;
+; Clobbers R0-R3.
+;----------------------------------------------------------------------
+VRNAFA:
+        .ENABL  LSB
+        MOV     R0,-(SP)                ; P; the caller's words move up 2
+        MOV     R5,R1
+        MOV     4.(SP),R2
+        JSR     PC,EXTRBT
+        MOV     R0,-(SP)                ; bit of 3k
+        MOV     R5,R1
+        ADD     #NFK,R1
+        MOV     6.(SP),R2
+        JSR     PC,EXTRBT
+        SUB     (SP)+,R0                ; bit of k - bit of 3k
+        BEQ     90$
+        BMI     20$                     ; digit +1: P as it is
+        MOV     (SP),R1                 ; digit -1: (X, -Y, Z)
+        MOV     R4,R2
+        ADD     #DSNEG,R2
+        JSR     PC,MPCPY
+        MOV     R4,R2
+        ADD     #DSNEG+64.,R2
+        MOV     (SP),R1
+        ADD     #64.,R1
+        JSR     PC,MPCPY
+        MOV     R4,R1
+        ADD     #DSZERO,R1
+        MOV     (SP),R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        ADD     #DSNEG+32.,R3
+        JSR     PC,P256SUB
+        MOV     R4,(SP)
+        ADD     #DSNEG,(SP)
+20$:    MOV     R4,R0
+        ADD     #DSWS,R0
+        MOV     6.(SP),R1
+        MOV     (SP),R2
+        MOV     8.(SP),R3
+        JSR     PC,P25JAD
+        MOV     6.(SP),R0
+        MOV     8.(SP),6.(SP)
+        MOV     R0,8.(SP)
+90$:    TST     (SP)+
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; VRDSM -- u1*G + u2*Q in one pass (shared doublings, signed digits)
+;
+; Uses the scalar multiply area of the workspace.  No table is built:
+; only G, Q and, when a digit is -1, a negated copy.
+;
+; Inputs:
+;   R1 = u1, R2 = u2 (16 words each)
+;   R3 = affine Q
+;   R4 = workspace base
+;
+; Output:
+;   VRJ2 = the sum, Jacobian
+;----------------------------------------------------------------------
+VRDSM:
+        .ENABL  LSB
+        MOV     R0,-(SP)
+        MOV     R1,-(SP)
+        MOV     R2,-(SP)
+        MOV     R3,-(SP)
+        MOV     R5,-(SP)
+        MOV     R4,R5
+        ADD     #DSN1,R5
+        JSR     PC,VRNAFI               ; u1
+        MOV     4.(SP),R1
+        MOV     R4,R5
+        ADD     #DSN2,R5
+        JSR     PC,VRNAFI               ; u2
+
+        MOV     R4,R0
+        ADD     #DSNEG,R0
+        JSR     PC,P25GEN               ; affine G, then as Jacobian
+        MOV     R4,R1
+        ADD     #DSNEG,R1
+        MOV     R1,R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        ADD     #DSG,R3
+        JSR     PC,PTJAC1
+        MOV     2.(SP),R1
+        MOV     R1,R2
+        ADD     #32.,R2
+        MOV     R4,R3
+        ADD     #DSQ,R3
+        JSR     PC,PTJAC1
+
+        MOV     R4,R1
+        ADD     #DSZERO,R1
+        JSR     PC,MPZER
+        MOV     R4,R1                   ; accumulator = infinity (Z = 0)
+        ADD     #DSA,R1
+        JSR     PC,MPZER
+        JSR     PC,MPZER
+        JSR     PC,MPZER
+
+        MOV     R4,-(SP)                ; 4.(SP) = spare
+        ADD     #DSB,(SP)
+        MOV     R4,-(SP)                ; 2.(SP) = accumulator
+        ADD     #DSA,(SP)
+        MOV     #257.,-(SP)             ; (SP) = i + 1, i = 256 .. 0
+
+10$:    MOV     R4,R0
+        ADD     #DSWS,R0
+        MOV     2.(SP),R1
+        MOV     4.(SP),R3
+        JSR     PC,P25JDB
+        MOV     2.(SP),R0
+        MOV     4.(SP),2.(SP)
+        MOV     R0,4.(SP)
+        MOV     R4,R5
+        ADD     #DSN1,R5
+        MOV     R4,R0
+        ADD     #DSG,R0
+        JSR     PC,VRNAFA
+        MOV     R4,R5
+        ADD     #DSN2,R5
+        MOV     R4,R0
+        ADD     #DSQ,R0
+        JSR     PC,VRNAFA
+        DEC     (SP)
+        BNE     10$
+
+        MOV     2.(SP),R1
+        MOV     R4,R2
+        ADD     #VRJ2,R2
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        JSR     PC,MPCPY
+        ADD     #6.,SP
+        MOV     (SP)+,R5
+        MOV     (SP)+,R3
+        MOV     (SP)+,R2
+        MOV     (SP)+,R1
+        MOV     (SP)+,R0
+        RETURN
+        .DSABL  LSB
 
 ;----------------------------------------------------------------------
 ; P256VR -- ECDSA-P256-SHA256 raw signature verification
@@ -262,43 +476,12 @@ P256VR::
         ADD     #VRT1,R3
         JSR     PC,SCALMUL             ; u2 = r*w
 
-        MOV     R4,R0
-        ADD     #VRSSW,R0
         MOV     R4,R1
         ADD     #VRT0,R1
-        MOV     R4,R3
-        ADD     #VRP0,R3
-        JSR     PC,P25SCG
-
-        MOV     R4,R0
-        ADD     #VRSSW,R0
-        MOV     R4,R1
-        ADD     #VRT1,R1
-        MOV     8.(SP),R2
-        MOV     R4,R3
-        ADD     #VRP1,R3
-        JSR     PC,P25SCM
-
-        MOV     R4,R1
-        ADD     #VRP0,R1
         MOV     R4,R2
-        ADD     #VRJ0,R2
-        JSR     PC,VRJAC1
-        MOV     R4,R1
-        ADD     #VRP1,R1
-        MOV     R4,R2
-        ADD     #VRJ1,R2
-        JSR     PC,VRJAC1
-
-        MOV     R4,R0
-        ADD     #VRSSW,R0
-        MOV     R4,R1
-        ADD     #VRJ0,R1
-        MOV     R4,R2
-        ADD     #VRJ1,R2
-        MOV     R4,R3
-        ADD     #VRJ2,R3
-        JSR     PC,P25JAD
+        ADD     #VRT1,R2
+        MOV     8.(SP),R3
+        JSR     PC,VRDSM                ; VRJ2 = u1*G + u2*Q
 
         MOV     R4,R0
         ADD     #VRSSW,R0

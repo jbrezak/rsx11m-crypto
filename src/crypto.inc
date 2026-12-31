@@ -213,6 +213,8 @@ P25CSZ   = 714.
 ; SGEND); shrunk again to 1528 by O7's compaction pass (measured via
 ; test/tsthw1.mac). P25KSZ/P25NSZ/P25VSZ below track the same delta.
 P25SSZ   = 1528.
+; P25SC4 (four-tooth comb) workspace; P256SN lends it its RFC 6979 area
+P25MSZ   = 2026.
 ; P-256 ECDSA caller-owned workspaces
 P25KSZ   = 1656.
 P25NSZ   = 2856.

@@ -1,0 +1,2 @@
+rem CRPSSH/reg
+ins CRYPTO$LIB:CRPSSH/RON=YES

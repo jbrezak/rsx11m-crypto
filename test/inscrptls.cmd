@@ -1,0 +1,2 @@
+rem CRPTLS/reg
+ins CRYPTO$LIB:CRPTLS/RON=YES

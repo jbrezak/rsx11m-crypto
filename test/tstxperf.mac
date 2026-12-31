@@ -1,0 +1,367 @@
+;======================================================================
+;  TSTXPERF.MAC TSTXPERF
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  Curve25519 field and X25519 correctness gate and timing (TLS, SSH).
+;  Uses only the public ABI (FLDMUL, FLDSQR, FLDADD, X25SHR), so the
+;  same source measures every version.  Expected values were computed
+;  on the host with Python integer arithmetic modulo 2^255-19.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTXPERF
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTXPERF - X25519 performance
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP
+
+NMUL    =       20000.           ; chained operations per timed loop
+NDH     =       20.              ; chained X25519 operations
+NEDGE   =       16.
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+XINIT:  .WORD   030036,075125,142237,007351
+        .WORD   054063,121175,166307,033021
+        .WORD   100133,145245,012357,057071
+        .WORD   124203,171315,036027,003141
+YVAL:   .WORD   004300,137143,072031,025317
+        .WORD   160205,113073,046361,001247
+        .WORD   134135,067023,022311,155177
+        .WORD   110065,043353,176241,031127
+A24V:   .WORD   155501,000001,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+EXPMUL: .WORD   161453,041150,061116,176145
+        .WORD   052610,117067,043213,014311
+        .WORD   050222,072263,114711,106575
+        .WORD   125533,104633,013550,006327
+EXPSQR: .WORD   066061,104527,161212,176711
+        .WORD   074442,014645,010455,066654
+        .WORD   130205,150320,170311,166211
+        .WORD   160765,101156,033415,051442
+EXPA24: .WORD   017064,021575,003114,110416
+        .WORD   052002,154306,130677,105602
+        .WORD   165440,070344,071137,112736
+        .WORD   040074,052136,131056,057545
+EXPDH:  .WORD   163534,100747,004221,136221
+        .WORD   116100,150600,114073,065561
+        .WORD   125313,027047,077320,142223
+        .WORD   135470,171366,166641,057460
+EXPEDG: .WORD   163671,074367,000365,100323
+        .WORD   000300,100256,000233,100211
+        .WORD   133565,100152,000121,100077
+        .WORD   000054,100032,000007,037765
+EDGTB:  .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000001,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000002,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000023,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   177777,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   100000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,040000
+        .WORD   177753,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+        .WORD   177754,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+        .WORD   177755,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+        .WORD   177756,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,177777
+        .WORD   177777,177777,177777,077777
+        .WORD   100000,100000,100000,100000
+        .WORD   100000,100000,100000,100000
+        .WORD   100000,100000,100000,100000
+        .WORD   100000,100000,100000,000000
+        .WORD   077777,077777,077777,077777
+        .WORD   077777,077777,077777,077777
+        .WORD   077777,077777,077777,077777
+        .WORD   077777,077777,077777,077777
+        .WORD   155501,000001,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+        .WORD   000000,000000,000000,000000
+EDGEND:
+
+        .PSECT  DATA,D,RW
+        .EVEN
+FWORK:  .BLKB   FLDWSZ
+VAL:    .BLKW   16.
+PROD:   .BLKW   16.
+KBUF:   .BLKW   16.
+UBUF:   .BLKW   16.
+RBUF:   .BLKW   16.
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+NFAIL:  .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+
+        ; ---- Edge operands: sum of all pair products and squares.
+        MOV     #VAL,R0
+        JSR     PC,ZER32
+        MOV     #EDGTB,R4
+10$:    MOV     #EDGTB,R5
+20$:    MOV     #FWORK,R0
+        MOV     R4,R1
+        MOV     R5,R2
+        MOV     #PROD,R3
+        JSR     PC,FLDMUL
+        JSR     PC,ACCUM
+        ADD     #32.,R5
+        CMP     R5,#EDGEND
+        BLO     20$
+        MOV     #FWORK,R0
+        MOV     R4,R1
+        MOV     #PROD,R3
+        JSR     PC,FLDSQR
+        JSR     PC,ACCUM
+        ADD     #32.,R4
+        CMP     R4,#EDGEND
+        BLO     10$
+        MOV     #EXPEDG,R5
+        JSR     PC,CMP32
+        .MSG    <"Edge operands done">
+
+        ; ---- Timing: general field multiply.
+        JSR     PC,LDVAL
+        DIR$    #GTIMB
+        MOV     #NMUL,R5
+30$:    MOV     #FWORK,R0
+        MOV     #VAL,R1
+        MOV     #YVAL,R2
+        MOV     #VAL,R3
+        JSR     PC,FLDMUL
+        SOB     R5,30$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: FLDMUL x20000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #EXPMUL,R5
+        JSR     PC,CMP32
+
+        ; ---- Timing: field squaring, in place as the ladder does it.
+        JSR     PC,LDVAL
+        DIR$    #GTIMB
+        MOV     #NMUL,R5
+40$:    MOV     #FWORK,R0
+        MOV     #VAL,R1
+        MOV     #VAL,R3
+        JSR     PC,FLDSQR
+        SOB     R5,40$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: FLDSQR x20000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #EXPSQR,R5
+        JSR     PC,CMP32
+
+        ; ---- Timing: multiply by a24 = 121665, as DBLPT calls it today.
+        JSR     PC,LDVAL
+        DIR$    #GTIMB
+        MOV     #NMUL,R5
+50$:    MOV     #FWORK,R0
+        MOV     #A24V,R1
+        MOV     #VAL,R2
+        MOV     #VAL,R3
+        JSR     PC,FLDMUL
+        SOB     R5,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: MULA24 x20000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #EXPA24,R5
+        JSR     PC,CMP32
+
+        ; ---- Timing: X25519 shared secret, RFC 7748 iteration from 9.
+        MOV     #KBUF,R0
+        JSR     PC,ZER32
+        MOV     #9.,KBUF
+        MOV     #UBUF,R0
+        JSR     PC,ZER32
+        MOV     #9.,UBUF
+        DIR$    #GTIMB
+        MOV     #NDH,R5
+60$:    MOV     #KBUF,R1
+        MOV     #UBUF,R2
+        MOV     #RBUF,R3
+        JSR     PC,X25SHR
+        MOV     #KBUF,R0
+        MOV     #UBUF,R1
+        JSR     PC,CPY32
+        MOV     #RBUF,R0
+        MOV     #KBUF,R1
+        JSR     PC,CPY32
+        SOB     R5,60$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: X25SHR x20 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #KBUF,R0
+        MOV     #VAL,R1
+        JSR     PC,CPY32
+        MOV     #EXPDH,R5
+        JSR     PC,CMP32
+
+        TST     NFAIL
+        BNE     80$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+80$:    .MSG    <"Result: FAIL">
+        EXIT$S
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; ACCUM - VAL = (VAL + PROD) mod p.  Clobbers R0.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+ACCUM:
+        PUSH    <R1,R2,R3,R4>
+        MOV     #VAL,R1
+        MOV     #PROD,R2
+        MOV     #VAL,R3
+        JSR     PC,FLDADD
+        POP     <R4,R3,R2,R1>
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; LDVAL - VAL = XINIT.  Clobbers R0, R1.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+LDVAL:
+        MOV     #XINIT,R0
+        MOV     #VAL,R1
+        JMP     CPY32
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; ZER32 - zero 16 words at R0.  Clobbers R0.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+ZER32:
+        PUSH    <R1>
+        MOV     #16.,R1
+10$:    CLR     (R0)+
+        SOB     R1,10$
+        POP     <R1>
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CPY32 - copy 16 words from R0 to R1.  Clobbers R0, R1.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CPY32:
+        PUSH    <R2>
+        MOV     #16.,R2
+10$:    MOV     (R0)+,(R1)+
+        SOB     R2,10$
+        POP     <R2>
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CMP32 - compare VAL with the 16 words at R5; count a mismatch.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CMP32:
+        PUSH    <R0,R1,R2>
+        MOV     #VAL,R0
+        MOV     R5,R1
+        MOV     #16.,R2
+10$:    CMP     (R0)+,(R1)+
+        BNE     20$
+        SOB     R2,10$
+        BR      90$
+20$:    INC     NFAIL
+        .MSG    <"FAIL: value mismatch">
+90$:    POP     <R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+;----------------------------------------------------------------------
+; PRFTIM - elapsed ticks between the GTIMB and GTIME snapshots.
+;
+; Works on deltas of hour/minute/second/tick, so a measurement may cross
+; a minute or hour boundary.  (The CVTTK helper used by older tests folds
+; the minute into a high word and returns garbage across a minute
+; boundary.)  Midnight crossings are not handled.
+;
+; Output:
+;   R0 = low word of ticks, R1 = high word, R2 = ticks per second
+;----------------------------------------------------------------------
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1         ; hours delta
+        MUL     #60.,R1                 ; odd register: low product only
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1         ; minutes delta
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1         ; seconds delta (signed)
+        MOV     TMEND+G.TICP,R2         ; ticks per second
+        MOV     R1,R0
+        MUL     R2,R0                   ; R0:R1 = seconds * tps
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3         ; tick-of-second delta (signed)
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3                   ; return low in R0, high in R1
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+        .DSABL  LSB
+
+        .END    START

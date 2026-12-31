@@ -1,0 +1,2 @@
+rem CRPSHD/reg
+ins CRYPTO$LIB:CRPSHD/RON=YES

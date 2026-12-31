@@ -1,0 +1,598 @@
+;======================================================================
+;  TSTVPERF.MAC TSTVPERF
+;  DEC/RSX-11M MACRO-11 Test Module
+;
+;  P-256 ECDSA verify correctness gate and timing (TLS), with the field
+;  and point operations it is built from.  Uses only the public ABI, so
+;  the same source measures every version.  Key and signature are the
+;  RFC 6979 A.2.5 vector of tstp257; the other expected values were
+;  computed on the host with Python integer arithmetic.
+;
+;  (c) 2026 by John Brezak. All rights reserved.
+;  This software is licensed under the BSD-3-Clause License (see LICENSE).
+;----------------------------------------------------------------------
+;  MODULE:   TSTVPERF
+;  VERSION:  1.00
+;======================================================================
+
+        .TITLE  TSTVPERF - P-256 verify performance
+        .IDENT  /V01.00/
+
+        .INCLUDE /crypto.inc/
+
+        .LIBRARY /LB:[1,1]BQTMAC/
+        .LIBRARY /LB:[1,1]EXEMC/
+        .MCALL  .MSG, EXIT$S, DIR$, GTIM$, RETURN
+        .MCALL  PUSH, POP
+
+NMUL    =       20000.          ; chained field multiplies and squares
+NDBL    =       2000.           ; chained point doubles
+NADD    =       1000.           ; chained point adds
+NVR     =       5.              ; verifies and scalar multiplies
+
+        .PSECT  CONST,D,RO
+GTIMB:  GTIM$   TMSTA
+GTIME:  GTIM$   TMEND
+R69D:   .WORD   063441,011017,061053,075612
+        .WORD   115422,033350,141733,047120
+        .WORD   153223,063661,020527,065534
+        .WORD   072426,042672,124730,144657
+R69QX:  .WORD   117666,060362,061056,163151
+        .WORD   175154,035541,134222,140111
+        .WORD   066550,143065,165564,144541
+        .WORD   116461,022532,152272,060376
+R69QY:  .WORD   021231,152106,141224,073643
+        .WORD   117521,026576,131014,171361
+        .WORD   136144,053050,164751,122032
+        .WORD   136231,004270,177020,074403
+R69H:   .BYTE   ^X0AF,^X2B,^X0DB,^X0E1,^X0AA,^X9B,^X6E,^X0C1
+        .BYTE   ^X0E2,^X0AD,^X0E1,^X0D6,^X94,^X0F4,^X1F,^X0C7
+        .BYTE   ^X1A,^X83,^X1D,^X02,^X68,^X0E9,^X89,^X15
+        .BYTE   ^X62,^X11,^X3D,^X8A,^X62,^X0AD,^X0D1,^X0BF
+R69R:   .WORD   033426,047257,007250,141515
+        .WORD   174621,053252,103573,116454
+        .WORD   100726,152136,156634,010500
+        .WORD   124375,126266,105452,167724
+R69S:   .WORD   146650,102072,125457,046704
+        .WORD   172006,134657,000333,171751
+        .WORD   117545,133342,143641,152066
+        .WORD   076101,026545,016224,173713
+        .EVEN
+GX:     .WORD   141226,154230,034505,172241
+        .WORD   031640,026753,076601,073403
+        .WORD   040362,061644,163345,174274
+        .WORD   041107,160454,150762,065427
+GY:     .WORD   050765,033677,040150,145666
+        .WORD   057316,065461,031527,025716
+        .WORD   117026,076017,165512,107347
+        .WORD   077633,177032,041342,047743
+EXPMUL: .WORD   171334,131711,070744,143277
+        .WORD   140377,112610,007552,042622
+        .WORD   125706,070533,154405,166240
+        .WORD   066373,161104,160677,074230
+EXPSQR: .WORD   036204,172175,060533,145511
+        .WORD   014614,103073,163431,022720
+        .WORD   123272,105163,013250,177176
+        .WORD   011371,053172,164330,126050
+EXPJX:  .WORD   135131,104433,032761,044126
+        .WORD   117236,002653,143264,073564
+        .WORD   004106,034175,177333,114606
+        .WORD   033556,136730,047635,060142
+EXPJY:  .WORD   065341,131402,057651,144564
+        .WORD   027060,102003,017040,110542
+        .WORD   002322,047170,066453,020437
+        .WORD   033654,153136,151143,154006
+EXPJZ:  .WORD   173366,164006,121474,010663
+        .WORD   110654,151222,001015,054664
+        .WORD   064143,162346,040657,101464
+        .WORD   167606,115123,107777,014027
+EXPAX:  .WORD   077320,053402,142720,174212
+        .WORD   111601,012026,067230,137117
+        .WORD   157203,171247,003217,071430
+        .WORD   004215,110123,075425,042636
+EXPAY:  .WORD   176524,050700,150270,106603
+        .WORD   126127,170416,105333,035400
+        .WORD   133734,017617,067151,011777
+        .WORD   161636,037371,005246,162531
+VECTB:  .BYTE   226,302,230,330,105,071,241,364
+        .BYTE   240,063,353,055,201,175,003,167
+        .BYTE   362,100,244,143,345,346,274,370
+        .BYTE   107,102,054,341,362,321,027,153
+        .BYTE   365,121,277,067,150,100,266,313
+        .BYTE   316,136,061,153,127,063,316,053
+        .BYTE   026,236,017,174,112,353,347,216
+        .BYTE   233,177,032,376,342,102,343,117
+        .BYTE   361,102,303,324,040,327,367,354
+        .BYTE   213,120,054,032,075,231,123,103
+        .BYTE   136,350,233,315,315,156,374,066
+        .BYTE   255,046,315,236,104,115,247,122
+        .BYTE   046,333,265,340,240,373,147,155
+        .BYTE   022,071,242,241,271,236,277,175
+        .BYTE   343,012,063,113,175,121,257,175
+        .BYTE   032,127,162,115,112,141,121,224
+        .BYTE   067,353,302,122,161,260,002,111
+        .BYTE   337,053,210,355,207,234,337,146
+        .BYTE   252,332,157,321,365,034,032,132
+        .BYTE   312,204,057,114,074,347,177,203
+        .BYTE   226,302,230,330,105,071,241,364
+        .BYTE   240,063,353,055,201,175,003,167
+        .BYTE   362,100,244,143,345,346,274,370
+        .BYTE   107,102,054,341,362,321,027,153
+        .BYTE   012,256,100,310,227,277,111,064
+        .BYTE   061,241,316,224,251,314,061,324
+        .BYTE   351,141,360,203,265,024,030,161
+        .BYTE   145,200,345,001,034,275,034,260
+        .BYTE   047,255,052,341,023,331,032,122
+        .BYTE   047,363,110,372,245,002,336,147
+        .BYTE   302,304,055,312,277,253,323,312
+        .BYTE   250,335,251,174,160,047,000,307
+        .BYTE   032,101,047,316,342,106,135,143
+        .BYTE   340,235,136,352,357,315,235,341
+        .BYTE   163,254,145,352,210,353,065,360
+        .BYTE   050,273,206,046,334,315,374,266
+        .BYTE   207,321,255,352,100,151,236,224
+        .BYTE   064,365,226,067,263,214,211,173
+        .BYTE   363,136,256,060,214,106,376,227
+        .BYTE   366,167,021,164,001,307,105,372
+        .BYTE   226,302,230,330,105,071,241,364
+        .BYTE   240,063,353,055,201,175,003,167
+        .BYTE   362,100,244,143,345,346,274,370
+        .BYTE   107,102,054,341,362,321,027,153
+        .BYTE   365,121,277,067,150,100,266,313
+        .BYTE   316,136,061,153,127,063,316,053
+        .BYTE   026,236,017,174,112,353,347,216
+        .BYTE   233,177,032,376,342,102,343,117
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   370,176,265,172,324,265,142,004
+        .BYTE   020,024,350,101,061,332,044,237
+        .BYTE   165,060,336,120,161,353,320,007
+        .BYTE   225,263,334,063,247,334,266,333
+        .BYTE   046,121,214,210,034,262,375,272
+        .BYTE   261,314,172,242,136,151,233,241
+        .BYTE   317,123,067,260,233,121,240,057
+        .BYTE   000,260,136,212,301,144,261,043
+        .BYTE   226,302,230,330,105,071,241,364
+        .BYTE   240,063,353,055,201,175,003,167
+        .BYTE   362,100,244,143,345,346,274,370
+        .BYTE   107,102,054,341,362,321,027,153
+        .BYTE   012,256,100,310,227,277,111,064
+        .BYTE   061,241,316,224,251,314,061,324
+        .BYTE   351,141,360,203,265,024,030,161
+        .BYTE   145,200,345,001,034,275,034,260
+        .BYTE   377,377,377,377,000,000,000,000
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   274,346,372,255,247,027,236,204
+        .BYTE   363,271,312,302,374,143,045,120
+        .BYTE   345,151,324,176,353,111,001,217
+        .BYTE   356,050,320,304,140,155,032,160
+        .BYTE   136,020,322,305,064,011,236,106
+        .BYTE   152,146,322,013,210,047,111,321
+        .BYTE   074,257,244,063,250,202,066,126
+        .BYTE   121,066,241,204,323,210,306,315
+        .BYTE   354,322,306,321,225,077,366,072
+        .BYTE   123,055,233,277,121,143,060,253
+        .BYTE   010,041,136,116,275,072,152,120
+        .BYTE   300,247,015,341,064,006,075,334
+        .BYTE   250,114,202,022,124,220,026,363
+        .BYTE   012,364,253,342,201,321,266,241
+        .BYTE   031,200,264,002,371,065,230,010
+        .BYTE   103,071,163,150,270,067,367,171
+        .BYTE   223,347,226,024,117,310,221,337
+        .BYTE   264,343,224,044,141,147,266,027
+        .BYTE   261,141,376,326,070,177,333,311
+        .BYTE   063,231,262,275,266,114,266,256
+        .BYTE   167,135,354,234,107,056,104,240
+        .BYTE   163,064,201,375,103,105,346,123
+        .BYTE   031,362,130,321,034,246,246,264
+        .BYTE   043,363,271,027,251,313,020,102
+        .BYTE   320,230,026,017,137,212,307,146
+        .BYTE   335,365,301,100,332,161,271,320
+        .BYTE   007,341,141,240,075,001,254,055
+        .BYTE   210,134,341,170,336,350,157,355
+        .BYTE   073,332,261,057,036,363,316,215
+        .BYTE   354,042,005,067,250,137,006,324
+        .BYTE   276,275,343,155,330,273,016,322
+        .BYTE   022,075,336,312,177,123,114,331
+        .BYTE   206,221,233,022,365,116,052,215
+        .BYTE   113,051,134,052,337,045,043,220
+        .BYTE   332,304,223,141,150,077,077,135
+        .BYTE   000,274,124,067,037,042,254,215
+        .BYTE   340,124,037,274,030,220,337,032
+        .BYTE   226,104,001,300,346,147,100,264
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   377,377,377,377,377,377,377,377
+        .BYTE   306,102,063,102,036,023,054,003
+        .BYTE   361,175,364,154,245,322,256,133
+        .BYTE   246,135,135,174,164,243,330,115
+        .BYTE   374,351,365,114,310,117,215,220
+        .BYTE   333,363,100,315,016,263,364,211
+        .BYTE   073,105,166,257,070,362,156,216
+        .BYTE   005,261,353,156,066,302,073,077
+        .BYTE   266,255,114,317,112,007,220,006
+        .BYTE   170,231,146,107,374,110,013,246
+        .BYTE   065,033,362,167,342,151,211,300
+        .BYTE   303,032,265,004,003,070,122,212
+        .BYTE   176,117,003,215,030,173,362,174
+        .BYTE   321,163,170,042,235,267,004,236
+        .BYTE   051,202,351,074,346,255,175,272
+        .BYTE   333,060,164,237,306,232,075,051
+        .BYTE   100,320,216,333,020,125,167,007
+        .BYTE   051,051,347,355,316,260,377,350
+        .BYTE   077,262,375,024,350,301,247,211
+        .BYTE   212,340,041,253,207,161,125,154
+        .BYTE   351,314,167,230,150,264,240,335
+        .BYTE   041,366,132,062,363,142,206,005
+        .BYTE   257,235,045,054,306,370,366,302
+        .BYTE   273,134,072,341,073,353,274,371
+        .BYTE   356,027,171,002,050,262,357,372
+        .BYTE   333,015,362,142,130,251,272,172
+        .BYTE   254,361,313,220,162,025,307,106
+        .BYTE   034,255,360,211,012,203,022,153
+        .BYTE   050,165,042,271,353,230,070,161
+        .BYTE   127,365,275,114,122,164,111,377
+        .BYTE   361,103,032,340,365,105,074,006
+        .BYTE   367,030,227,102,010,000,322,365
+        .BYTE   314,122,045,177,145,236,251,207
+        .BYTE   361,221,275,371,304,210,335,067
+        .BYTE   236,343,263,340,356,371,377,036
+        .BYTE   311,072,240,350,022,026,156,374
+        .BYTE   024,266,234,315,001,247,353,106
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   000,000,000,000,000,000,000,000
+        .BYTE   326,057,024,121,312,170,333,074
+        .BYTE   164,353,210,252,341,054,056,025
+        .BYTE   035,004,145,200,340,011,162,276
+        .BYTE   042,012,166,106,163,027,336,304
+        .BYTE   336,376,155,153,121,170,372,246
+        .BYTE   152,211,347,211,120,201,222,331
+        .BYTE   267,040,140,342,274,232,303,266
+        .BYTE   366,016,306,060,071,003,374,031
+VECEND:
+
+        .PSECT  DATA,D,RW
+        .EVEN
+WS:     .BLKB   P25VSZ          ; largest workspace: verify
+VAL:    .BLKW   16.
+JP:     .BLKW   48.             ; Jacobian X, Y, Z
+JQ:     .BLKW   48.
+JT:     .BLKW   48.             ; point routines need a separate output
+AFF:    .BLKW   32.             ; affine x, y
+GPT:    .BLKW   32.
+SIG:    .BLKW   32.             ; r || s
+KEYB:   .BLKW   80.             ; one edge record
+TMSTA:  .BLKW   8.
+TMEND:  .BLKW   8.
+NFAIL:  .BLKW   1
+
+        .PSECT  CODE,I,RO
+
+        .ENABL  LSB
+START::
+        CLR     NFAIL
+        MOV     #R69R,R0
+        MOV     #SIG,R1
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        MOV     #R69S,R0
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        MOV     #GX,R0
+        MOV     #GPT,R1
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        MOV     #GY,R0
+        MOV     #16.,R2
+        JSR     PC,CPYW
+
+        ; ---- Edge keys and digests: each verifies, and not when changed.
+        ; Record: key x, y; digest (big-endian); r, s.
+        MOV     #VECTB,R4
+4$:     MOV     R4,R0
+        MOV     #KEYB,R1
+        MOV     #80.,R2         ; 160 bytes
+        JSR     PC,CPYW
+        JSR     PC,VERIF2
+        CMP     R0,#1.
+        BEQ     5$
+        INC     NFAIL
+        MOV     R4,R1
+        SUB     #VECTB,R1
+        .MSG    <"FAIL: edge signature rejected at byte %D">,<R1>
+5$:     INC     KEYB+96.        ; low word of r
+        JSR     PC,VERIF2
+        TST     R0
+        BEQ     6$
+        INC     NFAIL
+        .MSG    <"FAIL: changed edge signature accepted">
+6$:     ADD     #160.,R4
+        CMP     R4,#VECEND
+        BLO     4$
+        .MSG    <"Edge signatures done">
+
+        ; ---- Field multiply.
+        MOV     #R69QX,R0
+        MOV     #VAL,R1
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        DIR$    #GTIMB
+        MOV     #NMUL,R5
+10$:    MOV     #WS,R0
+        MOV     #VAL,R1
+        MOV     #R69QY,R2
+        MOV     #VAL,R3
+        JSR     PC,P256MUL
+        SOB     R5,10$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P256MUL x20000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #VAL,R0
+        MOV     #EXPMUL,R1
+        JSR     PC,CHECK
+
+        ; ---- Field square.
+        MOV     #R69QX,R0
+        MOV     #VAL,R1
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        DIR$    #GTIMB
+        MOV     #NMUL,R5
+20$:    MOV     #WS,R0
+        MOV     #VAL,R1
+        MOV     #VAL,R3
+        JSR     PC,P256SQR
+        SOB     R5,20$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P256SQR x20000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #VAL,R0
+        MOV     #EXPSQR,R1
+        JSR     PC,CHECK
+
+        ; ---- Point double, from (Qx, Qy, 1).
+        JSR     PC,LDQ
+        DIR$    #GTIMB
+        MOV     #NDBL/2.,R5     ; two per pass: output may not be input
+30$:    MOV     #WS,R0
+        MOV     #JP,R1
+        MOV     #JT,R3
+        JSR     PC,P25JDB
+        MOV     #WS,R0
+        MOV     #JT,R1
+        MOV     #JP,R3
+        JSR     PC,P25JDB
+        SOB     R5,30$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P25JDB x2000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #JP,R0
+        MOV     #EXPJX,R1
+        JSR     PC,CHECK
+        MOV     #JP+32.,R0
+        MOV     #EXPJY,R1
+        JSR     PC,CHECK
+        MOV     #JP+64.,R0
+        MOV     #EXPJZ,R1
+        JSR     PC,CHECK
+
+        ; ---- Point add: 2Q, then add Q repeatedly.
+        JSR     PC,LDQ
+        MOV     #WS,R0
+        MOV     #JQ,R1
+        MOV     #JP,R3
+        JSR     PC,P25JDB
+        DIR$    #GTIMB
+        MOV     #NADD/2.,R5
+40$:    MOV     #WS,R0
+        MOV     #JP,R1
+        MOV     #JQ,R2
+        MOV     #JT,R3
+        JSR     PC,P25JAD
+        MOV     #WS,R0
+        MOV     #JT,R1
+        MOV     #JQ,R2
+        MOV     #JP,R3
+        JSR     PC,P25JAD
+        SOB     R5,40$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P25JAD x1000 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        MOV     #WS,R0
+        MOV     #JP,R1
+        MOV     #AFF,R2
+        JSR     PC,P256AFF
+        MOV     #AFF,R0
+        MOV     #EXPAX,R1
+        JSR     PC,CHECK
+        MOV     #AFF+32.,R0
+        MOV     #EXPAY,R1
+        JSR     PC,CHECK
+
+        ; ---- Scalar multiply by the fixed generator: d*G = Q.
+        DIR$    #GTIMB
+        MOV     #NVR,R5
+50$:    MOV     #WS,R0
+        MOV     #R69D,R1
+        MOV     #AFF,R3
+        JSR     PC,P25SCG
+        SOB     R5,50$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P25SCG x5 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        JSR     PC,CHKQ
+
+        ; ---- Scalar multiply of a given point: d*G = Q.
+        DIR$    #GTIMB
+        MOV     #NVR,R5
+60$:    MOV     #WS,R0
+        MOV     #R69D,R1
+        MOV     #GPT,R2
+        MOV     #AFF,R3
+        JSR     PC,P25SCM
+        SOB     R5,60$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P25SCM x5 ticks=%P.%P tps=%D">,<R1,R0,R2>
+        JSR     PC,CHKQ
+
+        ; ---- Verify.
+        DIR$    #GTIMB
+        MOV     #NVR,R5
+70$:    JSR     PC,VERIF
+        CMP     R0,#1.
+        BEQ     75$
+        INC     NFAIL
+        .MSG    <"FAIL: good signature rejected">
+75$:    SOB     R5,70$
+        DIR$    #GTIME
+        JSR     PC,PRFTIM
+        .MSG    <"INFO: P256VR x5 ticks=%P.%P tps=%D">,<R1,R0,R2>
+
+        ; ---- A changed signature must be rejected.
+        INC     SIG
+        JSR     PC,VERIF
+        TST     R0
+        BEQ     80$
+        INC     NFAIL
+        .MSG    <"FAIL: bad signature accepted">
+80$:    TST     NFAIL
+        BNE     85$
+        .MSG    <"Result: ALL TESTS PASSED">
+        EXIT$S
+85$:    .MSG    <"Result: FAIL">
+        EXIT$S
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; VERIF - R0 = P256VR of SIG over the vector's digest and key.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+VERIF:
+        MOV     #WS,R0
+        MOV     #R69QX,R1
+        MOV     #R69H,R2
+        MOV     #SIG,R3
+        JSR     PC,P256VR
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; VERIF2 - R0 = P256VR of the record in KEYB.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+VERIF2:
+        MOV     #WS,R0
+        MOV     #KEYB,R1
+        MOV     #KEYB+64.,R2
+        MOV     #KEYB+96.,R3
+        JSR     PC,P256VR
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; LDQ - JP and JQ = (Qx, Qy, 1).  Clobbers R0-R2.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+LDQ:
+        MOV     #JP,R1
+        JSR     PC,10$
+        MOV     #JQ,R1
+10$:    MOV     #R69QX,R0
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        MOV     #R69QY,R0
+        MOV     #16.,R2
+        JSR     PC,CPYW
+        MOV     #1.,(R1)+
+        MOV     #15.,R2
+20$:    CLR     (R1)+
+        SOB     R2,20$
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CPYW - copy R2 words from R0 to R1; R0 and R1 advance.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CPYW:
+10$:    MOV     (R0)+,(R1)+
+        SOB     R2,10$
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CHKQ - AFF must equal the public key.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHKQ:
+        MOV     #AFF,R0
+        MOV     #R69QX,R1
+        JSR     PC,CHECK
+        MOV     #AFF+32.,R0
+        MOV     #R69QY,R1
+        JSR     PC,CHECK
+        RETURN
+        .DSABL  LSB
+
+;----------------------------------------------------------------------
+; CHECK - compare 16 words at R0 and R1; count a mismatch.
+;----------------------------------------------------------------------
+        .ENABL  LSB
+CHECK:
+        PUSH    <R0,R1,R2>
+        MOV     #16.,R2
+10$:    CMP     (R0)+,(R1)+
+        BNE     20$
+        SOB     R2,10$
+        BR      90$
+20$:    INC     NFAIL
+        .MSG    <"FAIL: value mismatch">
+90$:    POP     <R2,R1,R0>
+        RETURN
+        .DSABL  LSB
+
+        .ENABL  LSB
+;----------------------------------------------------------------------
+; PRFTIM - elapsed ticks between the GTIMB and GTIME snapshots.
+;
+; Works on deltas of hour/minute/second/tick, so a measurement may cross
+; a minute or hour boundary.  (The CVTTK helper used by older tests folds
+; the minute into a high word and returns garbage across a minute
+; boundary.)  Midnight crossings are not handled.
+;
+; Output:
+;   R0 = low word of ticks, R1 = high word, R2 = ticks per second
+;----------------------------------------------------------------------
+PRFTIM:
+        PUSH    <R3,R4>
+        MOV     TMEND+G.TIHR,R1
+        SUB     TMSTA+G.TIHR,R1         ; hours delta
+        MUL     #60.,R1                 ; odd register: low product only
+        ADD     TMEND+G.TIMI,R1
+        SUB     TMSTA+G.TIMI,R1         ; minutes delta
+        MUL     #60.,R1
+        ADD     TMEND+G.TISC,R1
+        SUB     TMSTA+G.TISC,R1         ; seconds delta (signed)
+        MOV     TMEND+G.TICP,R2         ; ticks per second
+        MOV     R1,R0
+        MUL     R2,R0                   ; R0:R1 = seconds * tps
+        MOV     TMEND+G.TICT,R3
+        SUB     TMSTA+G.TICT,R3         ; tick-of-second delta (signed)
+        SXT     R4
+        ADD     R3,R1
+        ADC     R0
+        ADD     R4,R0
+        MOV     R0,R3                   ; return low in R0, high in R1
+        MOV     R1,R0
+        MOV     R3,R1
+        POP     <R4,R3>
+        RETURN
+        .DSABL  LSB
+
+        .END    START

@@ -28,7 +28,7 @@ Install one protected `TSIG.KEY` file with protection
 identity for the host's A record.
 
 ```text
-key "relic-key.home." {
+key "example-key." {
     algorithm hmac-sha256;
     secret "<base64-secret>";
 };
