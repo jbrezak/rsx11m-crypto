@@ -472,24 +472,70 @@ The crypto project depends on an RSX-11M system with the BQT TCPIP stack.
 Build targets, their sources and their tests are declared in
 [rsx11m.build.json](rsx11m.build.json).
 
-1. Download the current release `crypto.dsk` from this project's GitHub Releases page. 
-  Be sure to transfer it using binary and block mode to preserve Files-11 attributes.
-2. Attach and mount the disk in your RSX-11M machine:
-   - Under SIMH, attach the disk image to a drive and mount it.
-   - In RSX11, connect using VCP and mount it using the label `CRYPTO`.
-3. Define the global logical name `CRYPTO$LIB` to reference the location of the
-   crypto libraries and the `crypto.inc` / `crypto.mlb` files, so dependent projects
-   can find them without hardcoding a device/UIC. For example, add to
+The release `crypto.dsk.gz` (GitHub Releases page) is an ODS-1 disk image, label
+`CRYPTO`, holding the sources and a makefile per target. You can build on the RSX-11M
+system itself, without a cross toolchain:
+
+1. Unpack it (`gunzip crypto.dsk.gz`) and transfer `crypto.dsk` to the RSX-11M
+   system with FTP in **binary** type and **block** mode (`bin`, then `quote block`)
+   to preserve the Files-11 file attributes. Put it in a directory with room for
+   a 20 MB file.
+2. Connect and mount it. With SIMH, attach the image to a drive instead.
+
+   ```
+   VCP CONN CRYPTO.DSK        ! prints the unit, for example VF0:
+   ALLOCATE VF0:
+   MOUNT VF0:CRYPTO
+   SET DEFAULT VF0:[CRYPTO]
+   ```
+
+   `VCP CONN` lasts only as long as your login session, so run the whole build in
+   one session. Add `/RO` to connect the image read-only.
+3. Point the logical name `CRYPTO$LIB` at the directory holding `crypto.olb`, the
+   `crypto.inc` / `crypto.mlb` files and the other products, so dependent projects
+   (and `rndrv`) find them without a hard-coded device or UIC. For the build a
+   session-local definition is enough, and it needs no privilege:
+
+   ```
+   DFL VF0:[CRYPTO]=CRYPTO$LIB
+   ```
+
+   To keep it permanently for all users, make it global once the image or a copy
+   of the directory is installed (requires privilege), for example in
    `LB:[IP]IPINS.CMD`:
 
    ```
-   dfl LB:[CRYPTO]=CRYPTO$LIB/GBL
+   DFL LB:[CRYPTO]=CRYPTO$LIB/GBL
    ```
-4. Use `mke` to build each target (`crypto.mke`, `crpsmb.mke`, `crpssh.mke`,
-   `crptls.mke`, `rndrv.mke` - the `RN0:` entropy driver (`rndrv`) and its `rngcli` persistence
-   utility., The full `makefile.xxx` is provided as an example for building other targets such as
-   the test targets) from the sources on the mounted disk. However, that makefile is too
-   large to use as-is with mke. Edit as needed to build the test targets.
+
+   `DFL =CRYPTO$LIB` deletes a session-local definition.
+4. Use `MKE` to build each target from its own makefile. One makefile per target keeps
+   each within the memory limits of the native `MKE`:
+
+   ```
+   MKE/MAKEFILE:CRYPTO.MKE/SUMMARY      ! CRYPTO.OLB, the library
+   MKE/MAKEFILE:CRPSMB.MKE/SUMMARY
+   MKE/MAKEFILE:CRPSSH.MKE/SUMMARY      ! CRPSSH and CRPSHD
+   MKE/MAKEFILE:CRPTLS.MKE/SUMMARY
+   MKE/MAKEFILE:RNDRV.MKE/SUMMARY       ! the RN0: entropy driver and its RNGCLI utility
+   MKE/MAKEFILE:DNSUPD.MKE/SUMMARY
+   ```
+
+   The complete `makefile.xxx` is provided as an example for building other targets
+   such as the test targets. It is too large for the native `MKE` as it is, so edit it
+   as needed and do not rely on it.
+5. When done, leave the disk and release the unit:
+
+   ```
+   SET DEFAULT SY:
+   DFL =CRYPTO$LIB
+   DISMOUNT VF0:
+   DEALLOCATE VF0:
+   VCP DISCONNECT VF0:
+   ```
+
+The release image is built without assembler listings (`mkegen.py --no-listing`):
+`MAC` writes a listing for every module otherwise, which fills a 20 MB disk.
 
 ## Test
 

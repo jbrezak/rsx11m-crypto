@@ -3221,20 +3221,6 @@
         "test/ipcustom.cmd"
       ],
       "additionalFiles": []
-    },
-    {
-      "name": "readme.txt",
-      "type": "bundle",
-      "remoteRoot": "SY:[CRYPTO]",
-      "hostBuild": {
-        "command": "python3 tools/md2txt.py README.md build/host/readme.txt",
-        "inputs": [
-          "README.md"
-        ],
-        "outputs": [
-          "build/host/readme.txt"
-        ]
-      }
     }
   ],
   "release": {

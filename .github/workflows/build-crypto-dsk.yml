@@ -2,6 +2,12 @@ name: Build crypto.dsk.gz
 
 on:
   push:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -19,21 +25,35 @@ jobs:
       - name: Install Python dependencies
         run: pip install puremagic
 
+      - name: Get the release tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The newest release of rsx11m-tools whose tag starts with release-tools
+          tag=$(gh release list --repo jbrezak/rsx11m-tools --json tagName --jq '[.[] | select(.tagName | startswith("release-tools"))][0].tagName')
+          test -n "$tag"
+          echo "release tools: $tag"
+          mkdir -p /tmp/release-tools
+          gh release download "$tag" --repo jbrezak/rsx11m-tools --pattern release-tools.tar.gz --dir /tmp/release-tools
+          tar xzf /tmp/release-tools/release-tools.tar.gz -C /tmp/release-tools
+          ls /tmp/release-tools/tools
+
       - name: Build release tree
         run: |
           mkdir -p /tmp/release
-          python3 tools/releasegen.py --release-root /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target crypto --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target crpssh,crpshd --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target crpsmb --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target crptls --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target rndrv,rngcli --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --target dnsupd --outputRoot /tmp/release --model rsx11m.build.json
-          python3 tools/mkegen.py --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/releasegen.py --release-root /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target crypto --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target crpssh,crpshd --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target crpsmb --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target crptls --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target rndrv,rngcli --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --target dnsupd --outputRoot /tmp/release --model rsx11m.build.json
+          python3 /tmp/release-tools/tools/mkegen.py --no-listing --outputRoot /tmp/release --model rsx11m.build.json
           mv /tmp/release/crypto/makefile /tmp/release/crypto/makefile.xxx
+          python3 /tmp/release-tools/tools/md2txt.py README.md /tmp/release/crypto/README.TXT
 
       - name: Create ODS-1 disk image
-        run: python3 tools/ods1_create.py --size 20m --label CRYPTO /tmp/release /tmp/crypto.dsk
+        run: python3 /tmp/release-tools/tools/ods1_create.py --size 20m --label CRYPTO /tmp/release /tmp/crypto.dsk
 
       - name: Package and generate hashes
         run: |
@@ -51,3 +71,11 @@ jobs:
             /tmp/crypto.dsk.gz
             /tmp/crypto.dsk.gz.md5
             /tmp/crypto.dsk.gz.sha256
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            /tmp/crypto.dsk.gz /tmp/crypto.dsk.gz.md5 /tmp/crypto.dsk.gz.sha256 --clobber
